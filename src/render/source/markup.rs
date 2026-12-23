@@ -574,16 +574,21 @@ impl Writer {
         depth: usize,
         alternate_marker: bool,
     ) -> String {
-        let bodies: Vec<(String, bool)> = items
+        let mut bodies: Vec<(String, bool)> = items
             .iter()
-            .filter_map(|item| {
+            .map(|item| {
                 let (mut body, tight) = self.item(&item.blocks, depth);
                 if let Some(checked) = item.checked {
                     body.insert_str(0, if checked { "[x] " } else { "[ ] " });
                 }
-                (!body.trim().is_empty()).then_some((body, tight))
+                (body, tight)
             })
             .collect();
+        // An empty item still counts, so the ones after it keep their numbers.
+        let is_empty = |(body, _): &(String, bool)| body.trim().is_empty();
+        let end = bodies.iter().rposition(|body| !is_empty(body));
+        bodies.truncate(end.map_or(0, |last| last + 1));
+        bodies.retain(|body| start.is_some() || !is_empty(body));
         let separator = if bodies.iter().all(|(_, tight)| *tight) {
             "\n"
         } else {

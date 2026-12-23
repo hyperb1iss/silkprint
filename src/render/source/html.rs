@@ -737,18 +737,24 @@ impl Reader<'_> {
                 last.blocks.extend(blocks);
                 continue;
             }
-            if let Some(value) = number(item, "value").filter(|_| ordered && name == "li") {
-                let next = u64::try_from(items.len())
-                    .unwrap_or(0)
-                    .saturating_add(start);
-                if !items.is_empty() && value != next {
+            let next = u64::try_from(items.len())
+                .unwrap_or(0)
+                .saturating_add(start);
+            // Notes are printed elsewhere, and the items around them keep
+            // their numbers.
+            let is_note = self.notes.bodies.contains(&child.id());
+            let value = number(item, "value").filter(|_| ordered && name == "li");
+            let value = value.unwrap_or(next);
+            if is_note || value != next {
+                if !items.is_empty() {
                     let items = std::mem::take(&mut items);
-                    let start = Some(start);
+                    let start = ordered.then_some(start);
                     flow.push(Block::List { start, items });
                 }
-                if items.is_empty() {
-                    start = value;
-                }
+                start = value.saturating_add(u64::from(is_note));
+            }
+            if is_note {
+                continue;
             }
             items.push(ListItem { checked, blocks });
         }
@@ -2337,6 +2343,8 @@ mod tests {
                 "<ol><li>one<li value=5>five<li>six</ol>",
                 "1. one\n\n5) five\n6) six\n",
             ),
+            ("<ol><li>a<li><li>c<li></ol>", "1. a\n2.\n3. c\n"),
+            ("<ul><li>a<li><li>c</ul>", "- a\n- c\n"),
             (
                 "<ol start=18446744073709551615><li>a<li>b</ol>",
                 "999999997. a\n999999998. b\n",
@@ -2503,6 +2511,17 @@ mod tests {
         ] {
             assert_eq!(body(html), "Claim[^1]\n\n[^1]: Source\n", "{html}");
         }
+    }
+
+    #[test]
+    fn references_that_nothing_cites_keep_their_numbers() {
+        assert_eq!(
+            body(
+                "<p>Text<sup class=reference><a href=#n2>[2]</a></sup></p><ol class=references>
+                 <li id=n1>One</li><li id=n2>Two</li><li id=n3>Three</li></ol>"
+            ),
+            "Text[^1]\n\n1. One\n\n3) Three\n\n[^1]: Two\n"
+        );
     }
 
     #[test]
