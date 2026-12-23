@@ -67,6 +67,8 @@ pub struct RenderOptions {
     pub font_dirs: Vec<PathBuf>,
     pub toc: Option<bool>,
     pub title_page: Option<bool>,
+    /// In-memory images the body refers to as `asset:<key>`.
+    pub assets: render::assets::Assets,
 }
 
 impl Default for RenderOptions {
@@ -78,6 +80,7 @@ impl Default for RenderOptions {
             font_dirs: Vec::new(),
             toc: None,
             title_page: None,
+            assets: render::assets::Assets::default(),
         }
     }
 }

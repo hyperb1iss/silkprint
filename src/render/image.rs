@@ -7,6 +7,7 @@ use typst::visualize::{ExchangeFormat, ImageFormat, RasterFormat, VectorFormat};
 
 use crate::warnings::{SilkprintWarning, WarningCollector};
 
+use super::assets::Assets;
 use super::paths::{NO_SUCH_FILE, resolve_in_project};
 use super::semantics::is_http_url;
 use super::typst::{Fonts, check_snippet};
@@ -46,6 +47,7 @@ pub struct ImageSources<'a> {
     /// Directory that relative paths resolve against, and whose project limits
     /// how far a path may reach.
     pub root_dir: Option<&'a Path>,
+    pub assets: &'a Assets,
     pub fonts: &'a Fonts,
 }
 
@@ -131,7 +133,11 @@ impl PreparedImages {
                 ImageMode::TypstOnly => skip_remote(src, warnings),
             }
         } else {
-            match read_local(src, sources.root_dir) {
+            let bytes = match sources.assets.get(src) {
+                Some(bytes) => Ok(bytes.to_vec()),
+                None => read_local(src, sources.root_dir),
+            };
+            match bytes {
                 Ok(bytes) => match sources.mode {
                     ImageMode::Compile => self.embed(src, bytes, sources, warnings),
                     // Dumped source keeps the author's own path.
@@ -156,16 +162,16 @@ impl PreparedImages {
         sources: ImageSources<'_>,
         warnings: &mut WarningCollector,
     ) -> PreparedImage {
-        let checked = image_extension(src, &bytes)
+        let checked = typst_readable(src, bytes)
             .ok_or_else(|| "unsupported image format".to_string())
-            .and_then(|ext| {
+            .and_then(|(bytes, ext)| {
                 let path = format!("{IMAGE_VPATH_PREFIX}{}.{ext}", self.embedded.len());
                 let markup = format!("#image(\"{path}\")");
                 check_snippet(&markup, sources.fonts, Some((&path, &bytes)))?;
-                Ok(path)
+                Ok((path, bytes))
             });
         match checked {
-            Ok(typst_path) => {
+            Ok((typst_path, bytes)) => {
                 self.embedded.insert(typst_path.clone(), bytes);
                 PreparedImage::Available { typst_path }
             }
@@ -238,6 +244,32 @@ fn read_local(src: &str, root_dir: Option<&Path>) -> Result<Vec<u8>, SilkprintWa
         return Err(unreadable("not a file".to_string()));
     }
     std::fs::read(&path).map_err(|err: io::Error| unreadable(err.to_string()))
+}
+
+/// Image bytes Typst can read, with the extension that names their format.
+fn typst_readable(src: &str, bytes: Vec<u8>) -> Option<(Vec<u8>, &'static str)> {
+    match image_extension(src, &bytes) {
+        Some(ext) => Some((bytes, ext)),
+        None => Some((transcode_to_png(&bytes)?, "png")),
+    }
+}
+
+/// Convert formats Typst cannot read (BMP, ICO, TIFF) to PNG.
+#[cfg(feature = "formats")]
+fn transcode_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let image = image::ImageReader::new(io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?;
+    let mut png = io::Cursor::new(Vec::new());
+    image.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    Some(png.into_inner())
+}
+
+#[cfg(not(feature = "formats"))]
+fn transcode_to_png(_bytes: &[u8]) -> Option<Vec<u8>> {
+    None
 }
 
 /// The extension that tells Typst an image's real format, whatever the file
@@ -375,6 +407,7 @@ mod tests {
         let sources = ImageSources {
             mode: ImageMode::TypstOnly,
             root_dir: None,
+            assets: &Assets::default(),
             fonts: &Fonts::load(&[]),
         };
         let images = PreparedImages::prepare(root, sources, &mut warnings);
@@ -393,12 +426,21 @@ mod tests {
     const PIXEL: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>";
 
     fn prepare(body: &str, root_dir: &Path) -> (PreparedImages, Vec<SilkprintWarning>) {
+        prepare_with(body, root_dir, &Assets::default())
+    }
+
+    fn prepare_with(
+        body: &str,
+        root_dir: &Path,
+        assets: &Assets,
+    ) -> (PreparedImages, Vec<SilkprintWarning>) {
         let arena = Arena::new();
         let root = markdown::parse(&arena, body);
         let mut warnings = WarningCollector::new();
         let sources = ImageSources {
             mode: ImageMode::Compile,
             root_dir: Some(root_dir),
+            assets,
             fonts: &Fonts::load(&[]),
         };
         let images = PreparedImages::prepare(root, sources, &mut warnings);
@@ -473,6 +515,34 @@ mod tests {
         let (images, warnings) = prepare("![](logo.png)", dir.path());
 
         assert_eq!(images.typst_path("logo.png"), Some("/__image_0.svg"));
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn asset_images_come_from_memory() {
+        let dir = tempdir().expect("tempdir");
+        let mut assets = Assets::default();
+        let url = assets.insert("cover.svg", PIXEL.as_bytes());
+
+        let (images, warnings) = prepare_with(&format!("![cover]({url})"), dir.path(), &assets);
+
+        assert_eq!(images.typst_path(&url), Some("/__image_0.svg"));
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[cfg(feature = "formats")]
+    #[test]
+    fn bitmap_formats_typst_lacks_are_transcoded() {
+        let dir = tempdir().expect("tempdir");
+        let mut bmp = io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(2, 2)
+            .write_to(&mut bmp, image::ImageFormat::Bmp)
+            .expect("encode bmp");
+        std::fs::write(dir.path().join("dot.bmp"), bmp.into_inner()).expect("write");
+
+        let (images, warnings) = prepare("![](dot.bmp)", dir.path());
+
+        assert_eq!(images.typst_path("dot.bmp"), Some("/__image_0.png"));
         assert!(warnings.is_empty(), "{warnings:?}");
     }
 }

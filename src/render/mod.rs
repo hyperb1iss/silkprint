@@ -1,3 +1,4 @@
+pub mod assets;
 pub mod csv;
 pub mod emoji;
 pub mod escape;
@@ -51,6 +52,7 @@ pub fn render_pipeline(
         mode: image::ImageMode::Compile,
         root_dir: input_path.and_then(Path::parent),
         fonts: &fonts,
+        assets: &options.assets,
     };
     let prepared_images = image::PreparedImages::prepare(root, sources, warnings);
     markdown::check_content(root, warnings);
@@ -111,6 +113,7 @@ pub fn render_to_typst_source(
         mode: image::ImageMode::TypstOnly,
         root_dir: input_path.and_then(Path::parent),
         fonts: &fonts,
+        assets: &options.assets,
     };
     let prepared_images = image::PreparedImages::prepare(root, sources, warnings);
     markdown::check_content(root, warnings);

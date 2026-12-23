@@ -2754,6 +2754,18 @@ dependencies = [
 
 [[package]]
 name = "nix"
+version = "0.31.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
+name = "nix"
 version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
@@ -4349,11 +4361,13 @@ dependencies = [
  "ab_glyph",
  "assert_cmd",
  "aws-lc-rs",
+ "base64 0.22.1",
  "clap",
  "comrak",
  "crossterm",
  "directories",
  "ego-tree",
+ "encoding_rs",
  "flate2",
  "ignore",
  "image",
@@ -4374,9 +4388,11 @@ dependencies = [
  "ratatui",
  "ratatui-image",
  "resvg",
+ "roxmltree",
  "rust-embed",
  "scraper",
  "serde",
+ "serde_json",
  "serde_yaml_ng",
  "signal-hook",
  "syntect",
@@ -4395,6 +4411,7 @@ dependencies = [
  "unicode-width 0.2.2",
  "ureq",
  "url",
+ "zip",
 ]
 
 [[package]]
@@ -5154,6 +5171,12 @@ name = "typed-arena"
 version = "2.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6af6ae20167a9ece4bcb41af5b80f8a1f1df981f6391189ce00fd257af04126a"
+
+[[package]]
+name = "typed-path"
+version = "0.12.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "54ec2755506471f54baf5e4bb5499d8e510cc1caf271270e778a736bd2d7336c"
 
 [[package]]
 name = "typenum"
@@ -6468,6 +6491,20 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "zip"
+version = "9.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e04976da629d3b04204ba8105b396a193af8ad2583b2c79bfb3ab8af580a11e"
+dependencies = [
+ "crc32fast",
+ "flate2",
+ "indexmap",
+ "memchr",
+ "nix 0.31.4",
+ "typed-path",
 ]
 
 [[package]]

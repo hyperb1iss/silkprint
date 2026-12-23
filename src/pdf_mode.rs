@@ -291,6 +291,7 @@ pub(crate) fn build_render_options(cli: &Cli) -> miette::Result<RenderOptions> {
         font_dirs,
         toc: cli.toc_override(),
         title_page: cli.title_page_override(),
+        ..RenderOptions::default()
     })
 }
 

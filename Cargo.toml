@@ -26,6 +26,7 @@ required-features = ["cli"]
 [features]
 default = ["cli", "terminal"]
 cli = [
+    "formats",
     "dep:clap",
     "dep:directories",
     "dep:indicatif",
@@ -37,6 +38,7 @@ cli = [
 # Terminal/TUI reader. Off for `default-features = false` consumers
 # (silkprint-wasm) so ratatui/syntect/opaline never reach the wasm target.
 terminal = [
+    "formats",
     "dep:syntect",
     "dep:two-face",
     "dep:unicode-properties",
@@ -58,6 +60,23 @@ terminal = [
     "dep:resvg",
     "dep:typst-svg",
     "dep:nix",
+]
+
+# Opening anything that isn't Markdown. Off for `default-features = false`
+# consumers, which hand the library Markdown directly.
+formats = [
+    "dep:base64",
+    "dep:encoding_rs",
+    "dep:image",
+    "dep:roxmltree",
+    "dep:serde_json",
+    "dep:syntect",
+    "dep:two-face",
+    "dep:zip",
+    "image/bmp",
+    "image/ico",
+    "image/png",
+    "image/tiff",
 ]
 
 [dependencies]
@@ -108,6 +127,16 @@ ignore = { version = "0.4.33", optional = true }
 flate2 = { version = "1", optional = true }
 opaline = { version = "0.5", default-features = false, features = ["builtin-themes", "gradients", "widgets"], optional = true }
 nix = { version = "0.32", default-features = false, features = ["poll"], optional = true }
+
+# Document formats (feature = "formats"). All pure Rust, and everything but zip
+# and encoding_rs is already in the tree through typst.
+base64 = { version = "0.22", optional = true }
+encoding_rs = { version = "0.8.44", default-features = false, features = ["alloc"], optional = true }
+roxmltree = { version = "0.21", optional = true }
+serde_json = { version = "1", optional = true }
+# 9.0.5 clears every zip advisory; later 9.x releases add dependencies for
+# extracting to disk, which never happens here.
+zip = { version = "~9.0.5", default-features = false, features = ["deflate-flate2"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 signal-hook = { version = "0.3", optional = true }
