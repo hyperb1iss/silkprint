@@ -58,6 +58,7 @@ const SPREADSHEET: &str = "a spreadsheet";
 const SLIDES: &str = "a slide deck";
 const OPEN_DOCUMENT: &str = "an OpenDocument file";
 const RTF: &str = "an RTF file";
+const POSTSCRIPT: &str = "a PostScript file";
 
 /// Leading bytes that identify a format, with the offset they sit at.
 const SIGNATURES: &[(usize, &[u8], SourceKind)] = &[
@@ -123,7 +124,7 @@ const SIGNATURES: &[(usize, &[u8], SourceKind)] = &[
     ),
     (0, b"{\\rtf", SourceKind::Unsupported(RTF)),
     (60, b"BOOKMOBI", SourceKind::Unsupported("a Kindle book")),
-    (0, b"%!PS", SourceKind::Unsupported("a PostScript file")),
+    (0, b"%!PS", SourceKind::Unsupported(POSTSCRIPT)),
     (0, b"AT&TFORM", SourceKind::Unsupported("a DjVu scan")),
 ];
 
@@ -194,6 +195,15 @@ pub fn detect(path: &Path, bytes: &[u8]) -> SourceKind {
         Some(SourceKind::Code(lang)) if lang == "c" && language::is_cpp_header(path, &head) => {
             SourceKind::Code("c++".to_string())
         }
+        // Markdeep, which turns its own Markdown into a page in the browser.
+        Some(SourceKind::Html)
+            if markup.is_none()
+                && path
+                    .file_stem()
+                    .is_some_and(|stem| by_name(Path::new(stem)) == Some(SourceKind::Markdown)) =>
+        {
+            SourceKind::Markdown
+        }
         // A picture or an archive by name whose content is plain text.
         Some(SourceKind::Image | SourceKind::Epub | SourceKind::Docx | SourceKind::Pdf) => {
             markup.unwrap_or(SourceKind::Text)
@@ -224,10 +234,14 @@ fn by_signature(path: &Path, bytes: &[u8]) -> Option<SourceKind> {
     }
     SIGNATURES
         .iter()
-        .find(|(offset, magic, _)| {
-            bytes
+        .find(|(offset, magic, kind)| {
+            let is_there = bytes
                 .get(*offset..)
-                .is_some_and(|rest| rest.starts_with(magic))
+                .is_some_and(|rest| rest.starts_with(magic));
+            // "# About WEBP images" has the letters in the right place too.
+            let could_be_text = magic.iter().all(|byte| matches!(byte, b' '..=b'~'));
+            let is_text = matches!(kind, SourceKind::Unsupported(RTF | POSTSCRIPT));
+            is_there && (!could_be_text || is_text || text::is_binary(bytes))
         })
         .map(|(_, _, kind)| kind.clone())
 }
@@ -382,6 +396,42 @@ mod tests {
         assert_eq!(
             kind("data.csv", b"ab\0\x01\x02\x03"),
             SourceKind::Unsupported(BINARY)
+        );
+    }
+
+    #[test]
+    fn prose_about_a_format_is_not_that_format() {
+        for text in [
+            "# Sound WAVE basics\n",
+            "# Using AVI files\n",
+            "# About WEBP images\n",
+            "The ftyp box in MP4\n",
+            "ID3 is a decision tree algorithm.\n",
+            "OggS pages\n",
+            "GIF89a is a format.\n",
+            "BZhang wrote this.\n",
+        ] {
+            assert_eq!(
+                kind("a.md", text.as_bytes()),
+                SourceKind::Markdown,
+                "{text}"
+            );
+        }
+        assert_eq!(
+            kind("a.md", b"RIFF\x24\0\0\0WAVEfmt \x10\0\0\0"),
+            SourceKind::Unsupported("an audio file")
+        );
+        assert_eq!(kind("a.txt", b"GIF89a\x01\0\x01\0"), SourceKind::Image);
+    }
+
+    #[test]
+    fn markdeep_is_markdown_until_it_is_a_page() {
+        let source = b"<meta charset=\"utf-8\">\n **Title**\n\n# One\n";
+        assert_eq!(kind("a.md.html", source), SourceKind::Markdown);
+        assert_eq!(kind("a.html", source), SourceKind::Html);
+        assert_eq!(
+            kind("a.md.html", b"<!DOCTYPE html><p>One"),
+            SourceKind::Html
         );
     }
 
