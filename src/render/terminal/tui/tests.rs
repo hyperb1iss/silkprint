@@ -8,6 +8,7 @@ use std::sync::mpsc::channel;
 use pretty_assertions::assert_eq;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use ratatui::buffer::{Buffer, CellDiffOption};
 use ratatui::crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::style::Color;
 
@@ -1008,4 +1009,30 @@ fn titles_with_links_or_on_a_tinted_background_stay_text() {
     let body = "# See [docs](https://example.com)\n\n> [!NOTE]\n> # Inside\n";
     let reader = Reader::with(opened(body), settings(), Some(kitty()));
     assert!(reader.app.tab().layout.figures.is_empty());
+}
+
+#[test]
+fn emoji_never_print_their_hidden_cell() {
+    let body = "a\n\nb\n\nlove \u{2764}\u{fe0f} x\n";
+    let mut reader = Reader::body(body).resize(60, 5);
+    let before = reader.terminal.backend().buffer().clone();
+    reader.press("j");
+    reader.press("j");
+    let after = reader.terminal.backend().buffer().clone();
+    let heart = |buffer: &Buffer| {
+        let at = |idx: &usize| buffer.content[*idx].symbol().contains('\u{fe0f}');
+        (0..buffer.content.len()).find(at)
+    };
+    assert_ne!(heart(&before), heart(&after), "the page should have moved");
+    let tail = heart(&after).expect("a heart") + 1;
+    let app = &mut reader.app;
+    let mut drawn = CellDiffOption::None;
+    reader
+        .terminal
+        .draw(|frame| {
+            app.draw(frame);
+            drawn = frame.buffer_mut().content[tail].diff_option;
+        })
+        .expect("draw");
+    assert_eq!(drawn, CellDiffOption::Skip);
 }

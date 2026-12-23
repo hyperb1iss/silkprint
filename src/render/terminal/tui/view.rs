@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use ratatui::Frame;
-use ratatui::buffer::Buffer;
+use ratatui::buffer::{Buffer, CellDiffOption};
 use ratatui::layout::{Position as Cell, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Clear, Widget as _};
@@ -82,6 +82,7 @@ impl App {
             cursor = Some(self.draw_finder(&mut finder, area, buf));
             self.finder = Some(finder);
         }
+        skip_emoji_tails(frame.buffer_mut());
         if let Some(cursor) = cursor {
             frame.set_cursor_position(cursor);
         }
@@ -898,6 +899,20 @@ fn keep_visible(offset: usize, selected: Option<usize>, height: usize, len: usiz
             .max((selected + margin + 1).saturating_sub(height));
     }
     offset.min(len.saturating_sub(height))
+}
+
+/// Keep ratatui from printing the second cell of emoji with a variation
+/// selector, such as a red heart. It does so as an explicit clear, without
+/// moving the cursor, which the terminal has already advanced past both cells.
+/// The blank then lands on the next cell over and stays there.
+fn skip_emoji_tails(buf: &mut Buffer) {
+    let width = usize::from(buf.area.width);
+    for idx in 0..buf.content.len() {
+        let symbol = buf.content[idx].symbol();
+        if symbol.contains('\u{fe0f}') && display_width(symbol) > 1 && (idx + 1) % width != 0 {
+            buf.content[idx + 1].set_diff_option(CellDiffOption::Skip);
+        }
+    }
 }
 
 fn centered(area: Rect, width: u16, height: u16) -> Rect {
