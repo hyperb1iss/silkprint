@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use comrak::Options;
@@ -21,7 +21,7 @@ pub fn comrak_options() -> Options<'static> {
     options.extension.autolink = true;
     options.extension.tasklist = true;
     options.extension.superscript = true;
-    options.extension.subscript = true;
+    // `subscript` stays off: `mark_subscripts` derives it from strikethrough.
     options.extension.footnotes = true;
     options.extension.description_lists = true;
     options.extension.highlight = true;
@@ -158,7 +158,30 @@ fn promote_display_math_block(lines: &[&str]) -> Vec<String> {
 pub fn parse<'a>(arena: &'a comrak::Arena<'a>, input: &str) -> &'a AstNode<'a> {
     let options = comrak_options();
     let normalized = normalize_markdown(input);
-    comrak::parse_document(arena, &normalized, &options)
+    let root = comrak::parse_document(arena, &normalized, &options);
+    mark_subscripts(root);
+    root
+}
+
+/// Turn single-tilde strikethroughs (`H~2~O`) into subscripts.
+///
+/// Comrak's own subscript extension ignores punctuation when it pairs tildes,
+/// so "~5 ms (~9 ms peak)" becomes one long subscript. Strikethrough pairs them
+/// by the GFM rules, which leave an "approximately" tilde alone.
+fn mark_subscripts<'a>(root: &'a AstNode<'a>) {
+    for node in root.descendants() {
+        let is_subscript = {
+            let data = node.data.borrow();
+            let start = data.sourcepos.start;
+            matches!(data.value, NodeValue::Strikethrough(_))
+                && node.first_child().is_some_and(|child| {
+                    child.data.borrow().sourcepos.start.column == start.column + 1
+                })
+        };
+        if is_subscript {
+            node.data.borrow_mut().value = NodeValue::Subscript;
+        }
+    }
 }
 
 /// Walk a comrak AST and emit Typst markup.
@@ -318,6 +341,9 @@ enum ExtractedNode {
     SpoileredText,
     Subtext,
     Raw(String),
+    Unsupported {
+        kind: &'static str,
+    },
 }
 
 /// Extract all needed data from a node value, cloning strings so we can
@@ -330,13 +356,13 @@ fn extract_node(node: &AstNode<'_>) -> ExtractedNode {
         NodeValue::FrontMatter(_) => ExtractedNode::FrontMatter,
         NodeValue::Paragraph => ExtractedNode::Paragraph,
         NodeValue::Heading(h) => ExtractedNode::Heading { level: h.level },
-        NodeValue::ThematicBreak => ExtractedNode::ThematicBreak,
+        NodeValue::ThematicBreak(_) => ExtractedNode::ThematicBreak,
         NodeValue::Text(t) => ExtractedNode::Text(t.to_string()),
         NodeValue::SoftBreak => ExtractedNode::SoftBreak,
         NodeValue::LineBreak => ExtractedNode::LineBreak,
-        NodeValue::Strong => ExtractedNode::Strong,
-        NodeValue::Emph => ExtractedNode::Emph,
-        NodeValue::Strikethrough => ExtractedNode::Strikethrough,
+        NodeValue::Strong(_) => ExtractedNode::Strong,
+        NodeValue::Emph(_) => ExtractedNode::Emph,
+        NodeValue::Strikethrough(_) => ExtractedNode::Strikethrough,
         NodeValue::Underline => ExtractedNode::Underline,
         NodeValue::Superscript => ExtractedNode::Superscript,
         NodeValue::Subscript => ExtractedNode::Subscript,
@@ -376,8 +402,8 @@ fn extract_node(node: &AstNode<'_>) -> ExtractedNode {
             alignments: t.alignments.clone(),
             num_columns: t.num_columns,
         },
-        NodeValue::TableRow(is_header) => ExtractedNode::TableRow {
-            is_header: *is_header,
+        NodeValue::TableRow(row) => ExtractedNode::TableRow {
+            is_header: row.header,
         },
         NodeValue::TableCell => ExtractedNode::TableCell,
         NodeValue::FootnoteDefinition(_) => ExtractedNode::FootnoteDefinition,
@@ -409,6 +435,10 @@ fn extract_node(node: &AstNode<'_>) -> ExtractedNode {
         NodeValue::SpoileredText => ExtractedNode::SpoileredText,
         NodeValue::Subtext => ExtractedNode::Subtext,
         NodeValue::Raw(r) => ExtractedNode::Raw(r.clone()),
+        // `NodeValue` is non-exhaustive; the rest need extensions we leave off.
+        other => ExtractedNode::Unsupported {
+            kind: other.xml_node_name(),
+        },
     }
 }
 
@@ -710,7 +740,7 @@ fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
                 // Skip the empty header row entirely
                 if empty_header {
                     let data = child.data.borrow();
-                    if matches!(&data.value, NodeValue::TableRow(true)) {
+                    if matches!(&data.value, NodeValue::TableRow(row) if row.header) {
                         continue;
                     }
                 }
@@ -789,6 +819,14 @@ fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
         // ─── Raw output node (programmatic only) ─────────────────
         ExtractedNode::Raw(raw_str) => {
             ctx.push(&raw_str);
+        }
+
+        ExtractedNode::Unsupported { kind } => {
+            tracing::warn!(
+                kind,
+                "unsupported Markdown node, emitting its children only"
+            );
+            emit_children(node, ctx);
         }
     }
 }
@@ -1187,49 +1225,86 @@ fn render_fragment(ctx: &mut EmitContext<'_>, render: impl FnOnce(&mut EmitConte
 // Footnote collection
 // ═══════════════════════════════════════════════════════════════════
 
-/// First-pass: walk the tree and collect footnote definitions.
+/// First-pass: walk the tree and render footnote definitions.
 ///
 /// Returns a map from footnote name to the Typst-rendered content of
-/// the definition body. These are inlined at `#footnote[...]` reference sites.
+/// the definition body. These are inlined at `#footnote[...]` reference sites,
+/// so a definition renders after the ones it references.
 fn collect_footnote_definitions<'a>(
     root: &'a AstNode<'a>,
     images: &'a PreparedImages,
     warnings: &mut WarningCollector,
 ) -> HashMap<String, String> {
-    let mut map = HashMap::new();
+    let definitions: Vec<(String, &'a AstNode<'a>)> = root
+        .descendants()
+        .filter_map(|node| match &node.data.borrow().value {
+            NodeValue::FootnoteDefinition(def) => Some((def.name.clone(), node)),
+            _ => None,
+        })
+        .collect();
+    let by_name: HashMap<&str, &'a AstNode<'a>> = definitions
+        .iter()
+        .map(|(name, node)| (name.as_str(), *node))
+        .collect();
 
-    for node in root.descendants() {
-        let name = {
-            let data = node.data.borrow();
-            if let NodeValue::FootnoteDefinition(def) = &data.value {
-                Some(def.name.clone())
-            } else {
-                None
-            }
-        };
+    let mut rendered = HashMap::new();
+    let mut started = HashSet::new();
+    for (name, _) in &definitions {
+        render_footnote(
+            name,
+            &by_name,
+            &mut started,
+            &mut rendered,
+            images,
+            warnings,
+        );
+    }
+    rendered
+}
 
-        if let Some(name) = name {
-            // Render the footnote body into a standalone Typst fragment.
-            // Pass already-collected footnotes so nested refs can resolve.
-            let mut fn_ctx = EmitContext {
-                out: String::new(),
-                indent: 0,
-                footnotes: map.clone(),
-                table_alignments: Vec::new(),
-                table_cell_index: 0,
-                in_table_header: false,
-                in_tight_list: false,
-                images,
-                warnings,
-                mermaid_sources: Vec::new(),
-                mermaid_counter: 0,
-            };
-            emit_children(node, &mut fn_ctx);
-            map.insert(name, fn_ctx.out);
-        }
+/// Render one definition, first rendering every definition it references.
+///
+/// `started` breaks reference cycles: a footnote that leads back to itself
+/// finds no rendered body and falls back to a plain marker.
+fn render_footnote<'a>(
+    name: &str,
+    definitions: &HashMap<&str, &'a AstNode<'a>>,
+    started: &mut HashSet<String>,
+    rendered: &mut HashMap<String, String>,
+    images: &PreparedImages,
+    warnings: &mut WarningCollector,
+) {
+    let Some(&node) = definitions.get(name) else {
+        return;
+    };
+    if !started.insert(name.to_string()) {
+        return;
     }
 
-    map
+    for descendant in node.descendants() {
+        let reference = match &descendant.data.borrow().value {
+            NodeValue::FootnoteReference(reference) => reference.name.clone(),
+            _ => continue,
+        };
+        render_footnote(&reference, definitions, started, rendered, images, warnings);
+    }
+
+    let mut ctx = EmitContext {
+        out: String::new(),
+        indent: 0,
+        footnotes: rendered.clone(),
+        table_alignments: Vec::new(),
+        table_cell_index: 0,
+        in_table_header: false,
+        in_tight_list: false,
+        images,
+        warnings,
+        mermaid_sources: Vec::new(),
+        mermaid_counter: 0,
+    };
+    emit_children(node, &mut ctx);
+    let body = ctx.out;
+    rendered.insert(name.to_string(), body);
 }
 
 // ═══════════════════════════════════════════════════════════════════
@@ -1246,7 +1321,7 @@ fn has_empty_header<'a>(table_node: &'a AstNode<'a>) -> bool {
         return false;
     };
     let data = first_row.data.borrow();
-    if !matches!(&data.value, NodeValue::TableRow(true)) {
+    if !matches!(&data.value, NodeValue::TableRow(row) if row.header) {
         return false;
     }
     drop(data);
@@ -1379,11 +1454,12 @@ fn decode_html_entity(s: &str) -> String {
 fn alert_icon_and_color(alert_type: comrak::nodes::AlertType) -> (&'static str, &'static str) {
     use comrak::nodes::AlertType;
     match alert_type {
-        AlertType::Note => ("\u{2139}\u{FE0F}", "note_color"),
         AlertType::Tip => ("\u{1F4A1}", "tip_color"),
         AlertType::Important => ("\u{2757}", "important_color"),
         AlertType::Warning => ("\u{26A0}\u{FE0F}", "warning_color"),
         AlertType::Caution => ("\u{1F6D1}", "caution_color"),
+        // Note, and any kind comrak adds later.
+        _ => ("\u{2139}\u{FE0F}", "note_color"),
     }
 }
 
@@ -1429,7 +1505,7 @@ mod tests {
         assert!(opts.extension.autolink);
         assert!(opts.extension.tasklist);
         assert!(opts.extension.superscript);
-        assert!(opts.extension.subscript);
+        assert!(!opts.extension.subscript, "mark_subscripts owns this");
         assert!(opts.extension.footnotes);
         assert!(opts.extension.description_lists);
         assert!(opts.extension.highlight);
@@ -1586,6 +1662,40 @@ mod tests {
     fn emit_strikethrough() {
         let result = emit("~~struck~~");
         assert!(result.contains("#strike[struck]"));
+    }
+
+    #[test]
+    fn emit_subscript_from_single_tildes() {
+        let result = emit("H~2~O and ~**bold**~ and ~~gone~~");
+        assert!(result.contains("H#sub[2]O"), "got: {result}");
+        assert!(result.contains("#sub[*bold*]"), "got: {result}");
+        assert!(result.contains("#strike[gone]"), "got: {result}");
+    }
+
+    #[test]
+    fn emit_approximate_tildes_as_text() {
+        let result = emit("Runs in ~5 ms (~9 ms peak), or **~72 characters** a line.");
+        assert!(!result.contains("#sub"), "got: {result}");
+        assert!(result.contains("(\\~9 ms peak)"), "got: {result}");
+        assert!(result.contains("*\\~72 characters*"), "got: {result}");
+    }
+
+    #[test]
+    fn emit_footnote_referenced_from_another_footnote() {
+        let result = emit("One[^a].\n\n[^a]: Outer[^b].\n[^b]: Inner.\n");
+        assert!(
+            result.contains("One#footnote[Outer#footnote[Inner.].]"),
+            "got: {result}"
+        );
+    }
+
+    #[test]
+    fn emit_cyclic_footnotes_terminates() {
+        let result = emit("One[^a].\n\n[^a]: Outer[^b].\n[^b]: Back[^a].\n");
+        assert!(
+            result.contains("One#footnote[Outer#footnote[Back#super[a].].]"),
+            "got: {result}"
+        );
     }
 
     #[test]

@@ -100,7 +100,7 @@ impl<'a> Walker<'a, '_> {
                 });
             }
 
-            NodeValue::ThematicBreak => out.push(Block::Rule),
+            NodeValue::ThematicBreak(_) => out.push(Block::Rule),
 
             NodeValue::CodeBlock(cb) => {
                 let lang_token = code_fence_language(&cb.info);
@@ -260,7 +260,8 @@ impl<'a> Walker<'a, '_> {
         let mut rows = Vec::new();
 
         for row in node.children() {
-            let is_header = matches!(&row.data.borrow().value, NodeValue::TableRow(true));
+            let is_header =
+                matches!(&row.data.borrow().value, NodeValue::TableRow(row) if row.header);
             let cells: Vec<Vec<Span>> = row
                 .children()
                 .map(|cell| self.inline_children(cell))
@@ -379,9 +380,9 @@ impl<'a> Walker<'a, '_> {
                 mods,
                 link,
             }),
-            NodeValue::Strong => self.inline_kids(node, role, mods.with_bold(), link, out),
-            NodeValue::Emph => self.inline_kids(node, role, mods.with_italic(), link, out),
-            NodeValue::Strikethrough | NodeValue::SpoileredText => {
+            NodeValue::Strong(_) => self.inline_kids(node, role, mods.with_bold(), link, out),
+            NodeValue::Emph(_) => self.inline_kids(node, role, mods.with_italic(), link, out),
+            NodeValue::Strikethrough(_) | NodeValue::SpoileredText => {
                 self.inline_kids(node, role, mods.with_strikethrough(), link, out);
             }
             NodeValue::Underline => self.inline_kids(node, role, mods.with_underline(), link, out),
@@ -635,11 +636,12 @@ fn pad_row(mut row: Vec<String>, columns: usize) -> Vec<String> {
 fn alert_kind(t: comrak::nodes::AlertType) -> AlertKind {
     use comrak::nodes::AlertType;
     match t {
-        AlertType::Note => AlertKind::Note,
         AlertType::Tip => AlertKind::Tip,
         AlertType::Important => AlertKind::Important,
         AlertType::Warning => AlertKind::Warning,
         AlertType::Caution => AlertKind::Caution,
+        // Note, and any kind comrak adds later.
+        _ => AlertKind::Note,
     }
 }
 
@@ -781,7 +783,7 @@ fn line_starts_with_label<'a>(line: &[&'a AstNode<'a>]) -> bool {
     }) else {
         return false;
     };
-    if !matches!(&first.data.borrow().value, NodeValue::Strong) {
+    if !matches!(&first.data.borrow().value, NodeValue::Strong(_)) {
         return false;
     }
     let mut label = String::new();
