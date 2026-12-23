@@ -50,6 +50,7 @@ terminal = [
     "dep:notify",
     "dep:nucleo-matcher",
     "dep:ignore",
+    "dep:ab_glyph",
     "dep:resvg",
     "dep:typst-svg",
     "dep:nix",
@@ -91,6 +92,7 @@ ratatui = { version = "0.30.2", optional = true }
 # probe); ratatui-image keeps Kitty/iTerm2/Sixel + its own halfblock fallback.
 ratatui-image = { version = "12", default-features = false, features = ["crossterm", "image-defaults"], optional = true }
 image = { version = "0.25", default-features = false, optional = true }
+ab_glyph = { version = "0.2", optional = true }
 # Rasterizes mermaid SVGs for the reader. Tracks the release typst pins, so the
 # tree carries one copy.
 resvg = { version = "0.47", optional = true }

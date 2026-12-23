@@ -72,6 +72,15 @@ impl Line {
         Self::default()
     }
 
+    /// Cells of padding and gutters before the content.
+    pub fn indent(&self) -> usize {
+        self.runs
+            .iter()
+            .take_while(|run| run.decor)
+            .map(Run::width)
+            .sum()
+    }
+
     pub fn of(runs: Vec<Run>) -> Self {
         Self {
             runs,
@@ -139,7 +148,13 @@ pub enum FigureSource {
     Image(String),
     Mermaid(String),
     Math(String),
-    Heading { level: u8, text: String },
+    /// A title in the theme's heading font, at most `width` cells wide. The
+    /// same text is in the lines it covers.
+    Heading {
+        level: u8,
+        text: String,
+        width: usize,
+    },
 }
 
 /// A raster placed in the text flow, sized in cells.

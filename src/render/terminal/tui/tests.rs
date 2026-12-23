@@ -11,6 +11,8 @@ use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::style::Color;
 
+use ratatui_image::picker::ProtocolType;
+
 use super::finder::Kind;
 use super::tab::View;
 use super::*;
@@ -143,6 +145,19 @@ impl Reader {
 
     fn screen(&self) -> String {
         self.rows().join("\n")
+    }
+
+    /// The screen without the sidebar and the status line.
+    fn screen_page(&self) -> String {
+        let page = self.app.areas.page;
+        let buffer = self.terminal.backend().buffer();
+        page.rows()
+            .flat_map(|row| row.columns().chain([Rect::default()]))
+            .map(|cell| match cell.as_size() {
+                size if size.width == 0 => "\n",
+                _ => buffer[(cell.x, cell.y)].symbol(),
+            })
+            .collect()
     }
 
     /// Where `text` is drawn on the page (not in the sidebar or status line).
@@ -959,4 +974,38 @@ fn contents_open_over_a_narrow_page_and_leave_when_done() {
     assert_eq!(reader.app.areas.side, None);
     reader.press("o o");
     assert_eq!(reader.app.areas.side, None);
+}
+
+// ─── Titles ──────────────────────────────────────────────────────
+
+/// A terminal with real graphics, ten by twenty pixel cells.
+fn kitty() -> Picker {
+    let mut picker = Picker::halfblocks();
+    picker.set_protocol_type(ProtocolType::Kitty);
+    picker
+}
+
+#[test]
+fn titles_reserve_their_rows_and_keep_their_text() {
+    let body = "# Big title\n\nprose\n\n### Small\n\nmore\n";
+    let mut reader = Reader::with(opened(body), settings(), Some(kitty()));
+    let layout = &reader.app.tab().layout;
+    assert_eq!(layout.figures.len(), 1);
+    // Two rows of title and the rule under it.
+    assert_eq!(layout.blocks[0].len(), 3);
+    let before = layout.lines.len();
+    reader.wait_until("the title", |reader| !reader.app.figures.busy());
+    assert_eq!(reader.app.tab().layout.lines.len(), before);
+    assert!(!reader.screen_page().contains("Big title"));
+
+    // Found text has to be visible as text.
+    reader.press("/").type_text("title").press("enter");
+    assert!(reader.screen_page().contains("Big title"));
+}
+
+#[test]
+fn titles_with_links_or_on_a_tinted_background_stay_text() {
+    let body = "# See [docs](https://example.com)\n\n> [!NOTE]\n> # Inside\n";
+    let reader = Reader::with(opened(body), settings(), Some(kitty()));
+    assert!(reader.app.tab().layout.figures.is_empty());
 }

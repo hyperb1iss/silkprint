@@ -75,6 +75,7 @@ pub fn compose(doc: &RenderedDoc, theme: &ResolvedTheme, options: &ComposeOption
         options,
         out: LaidOut::default(),
         depth: 0,
+        tinted: false,
     };
     composer.document(doc);
     composer.out
@@ -94,6 +95,7 @@ pub fn compose_source(
         options,
         out: LaidOut::default(),
         depth: 0,
+        tinted: false,
     };
     let digits = code.len().max(1).to_string().len();
     let number = fg(composer.palette.muted);
@@ -123,6 +125,8 @@ pub(super) struct Composer<'a> {
     out: LaidOut,
     /// List nesting, for bullet shapes.
     depth: usize,
+    /// Inside a block with its own background.
+    tinted: bool,
 }
 
 impl Composer<'_> {
@@ -213,11 +217,13 @@ impl Composer<'_> {
     }
 
     fn line_width(&self, line: &Line) -> usize {
-        let figure = match line.tag {
-            Tag::Figure { id, .. } => usize::from(self.out.figures[id].cols),
-            _ => 0,
-        };
-        line.width() + figure
+        match line.tag {
+            Tag::Figure { id, .. } => {
+                let cols = usize::from(self.out.figures[id].cols);
+                line.width().max(line.indent() + cols)
+            }
+            _ => line.width(),
+        }
     }
 
     pub(super) fn blocks(&mut self, blocks: &[Block], width: usize) -> Vec<Line> {
@@ -298,15 +304,23 @@ impl Composer<'_> {
     // ─── Headings ────────────────────────────────────────────────
 
     fn heading(&mut self, level: u8, spans: &[Span], width: usize) -> Vec<Line> {
-        let source = FigureSource::Heading {
-            level,
-            text: spans.iter().map(|s| s.text.as_str()).collect(),
-        };
-        let mut lines = if let Some(figure) = self.figure(source, width) {
-            figure
-        } else {
-            self.text(spans, width)
-        };
+        let mut lines = self.text(spans, width);
+        if !self.tinted && spans.iter().all(|span| span.link.is_none()) {
+            let source = FigureSource::Heading {
+                level,
+                text: spans.iter().map(|s| sanitize(&s.text)).collect(),
+                width,
+            };
+            if let Some(mut figure) = self.figure(source, width)
+                && figure.len() >= lines.len()
+            {
+                for (row, line) in figure.iter_mut().zip(lines) {
+                    row.runs = line.runs;
+                    row.glue = line.glue;
+                }
+                lines = figure;
+            }
+        }
         match level {
             1 => lines.push(self.gradient_rule(width)),
             2 => lines.push(
@@ -514,7 +528,9 @@ impl Composer<'_> {
         let bar = self.bar(color);
         let inset = bar.width() + 2;
         let mut lines = vec![Line::of(head)];
+        let outer = std::mem::replace(&mut self.tinted, true);
         lines.extend(self.blocks(body, width.saturating_sub(inset)));
+        self.tinted = outer;
         for line in &mut lines {
             line.prepend(bar.clone());
         }

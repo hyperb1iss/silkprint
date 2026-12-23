@@ -18,15 +18,17 @@ use std::time::{Duration, Instant};
 use image::{DynamicImage, GenericImageView, Rgba, RgbaImage, imageops};
 use ratatui::layout::Size;
 use ratatui_image::Resize;
-use ratatui_image::picker::Picker;
+use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::sliced::SlicedProtocol;
 
 use crate::render::terminal::lines::{FigureSizes, FigureSource};
 use crate::render::terminal::model::Rgb;
+use crate::render::terminal::palette::Palette;
 use crate::theme::ResolvedTheme;
 
 use super::diagrams::{SVG_LIMITS, mermaid_image, raster_svg};
 use super::math::math_image;
+use super::titles::{set_title, title_image};
 
 /// Name prefix of the worker threads; the panic hook leaves these alone.
 pub(super) const WORKER_NAME: &str = "silkprint-figures";
@@ -92,7 +94,11 @@ impl FigureContext {
             FigureSource::Math(source) => {
                 math_image(source, &self.theme, &self.font_dirs, self.page, self.cell)
             }
-            FigureSource::Heading { .. } => None,
+            FigureSource::Heading { level, text, width } => {
+                let title = set_title(text, *level, *width, &self.theme, self.cell)?;
+                let ink = Palette::new(&self.theme).heading(*level);
+                title_image(&title, &self.theme, self.cell, self.page, ink)
+            }
         }
     }
 }
@@ -100,7 +106,12 @@ impl FigureContext {
 enum Pixels {
     Loading,
     Failed,
-    Ready { image: Arc<DynamicImage>, used: u64 },
+    Ready {
+        image: Arc<DynamicImage>,
+        used: u64,
+        /// Titles are cheap to draw again, so their pixels go once encoded.
+        keep: bool,
+    },
 }
 
 enum Job {
@@ -109,7 +120,7 @@ enum Job {
 }
 
 enum Done {
-    Loaded(FigureKey, Option<DynamicImage>),
+    Loaded(FigureKey, Option<DynamicImage>, bool),
     Encoded(Slot, Option<SlicedProtocol>),
 }
 
@@ -243,7 +254,7 @@ impl FigureStore {
             .pixels
             .iter()
             .filter_map(|(key, pixels)| match pixels {
-                Pixels::Ready { image, used } => Some((*used, *key, pixel_bytes(image))),
+                Pixels::Ready { image, used, .. } => Some((*used, *key, pixel_bytes(image))),
                 _ => None,
             })
             .collect();
@@ -284,11 +295,14 @@ impl FigureStore {
 
     fn accept(&mut self, done: Done, progress: &mut Progress) {
         match done {
-            Done::Loaded(key, image) => {
-                progress.layout |= image.is_some();
+            Done::Loaded(key, image, keep) => {
+                // Layout already knows how large titles are.
+                progress.layout |= keep && image.is_some();
+                progress.paint |= image.is_some();
                 let pixels = image.map_or(Pixels::Failed, |image| Pixels::Ready {
                     image: Arc::new(image),
                     used: self.tick,
+                    keep,
                 });
                 self.pixels.insert(key, pixels);
             }
@@ -296,6 +310,9 @@ impl FigureStore {
                 self.shared.with(|queue| queue.encoding.remove(&slot));
                 progress.paint |= self.wanted.contains(&slot);
                 self.encoded.insert(slot, protocol);
+                if let Some(Pixels::Ready { keep: false, .. }) = self.pixels.get(&slot.key) {
+                    self.pixels.remove(&slot.key);
+                }
                 self.recency.push_back(slot);
                 self.evict();
             }
@@ -362,6 +379,11 @@ impl FigureStore {
         }
     }
 
+    /// Whether nothing has been done yet towards drawing this slot.
+    pub(super) fn untouched(&self, slot: Slot) -> bool {
+        !self.encoded.contains_key(&slot) && !self.pixels.contains_key(&slot.key)
+    }
+
     pub(super) fn protocol(&self, slot: Slot) -> Option<&SlicedProtocol> {
         self.encoded.get(&slot).and_then(Option::as_ref)
     }
@@ -410,9 +432,14 @@ impl Sizes<'_> {
 
 impl FigureSizes for Sizes<'_> {
     fn cells(&self, source: &FigureSource, max_cols: usize) -> Option<(u16, u16)> {
-        self.store.picker.as_ref()?;
-        if matches!(source, FigureSource::Heading { .. }) {
-            return None;
+        let picker = self.store.picker.as_ref()?;
+        if let FigureSource::Heading { level, text, width } = source {
+            if picker.protocol_type() == ProtocolType::Halfblocks {
+                return None;
+            }
+            let context = self.context;
+            return set_title(text, *level, *width, &context.theme, context.cell)
+                .map(|title| (title.cols, title.rows));
         }
         let key = self.context.key(source);
         match self.store.pixels.get(&key) {
@@ -497,7 +524,8 @@ fn run(picker: &Picker, job: Job) -> Done {
     match job {
         Job::Load(key, source, context) => {
             let image = catch_unwind(AssertUnwindSafe(|| context.load(&source)));
-            Done::Loaded(key, image.ok().flatten())
+            let keep = !matches!(source, FigureSource::Heading { .. });
+            Done::Loaded(key, image.ok().flatten(), keep)
         }
         Job::Encode(slot, image) => {
             let protocol = catch_unwind(AssertUnwindSafe(|| encode(picker, slot, &image)));
@@ -676,6 +704,7 @@ mod tests {
                 Pixels::Ready {
                     image: Arc::new(DynamicImage::new_rgba8(1, 1)),
                     used: 0,
+                    keep: true,
                 },
             );
         }

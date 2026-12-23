@@ -27,6 +27,27 @@ mod native {
         }
         fonts
     }
+
+    /// The bundled face of `family` closest to `weight`, upright.
+    #[cfg(feature = "terminal")]
+    pub fn bundled_face(family: &str, weight: u16) -> Option<Vec<u8>> {
+        let prefix = format!("{}-", family.replace(' ', ""));
+        let weight_of = |name: &str| match name {
+            "Regular" => Some(400_u16),
+            "Medium" => Some(500),
+            "SemiBold" => Some(600),
+            "Bold" => Some(700),
+            _ => None,
+        };
+        let (_, path) = CoreFonts::iter()
+            .filter_map(|path| {
+                let file = path.rsplit('/').next()?.strip_suffix(".ttf")?;
+                let found = weight_of(file.strip_prefix(&prefix)?)?;
+                Some((found.abs_diff(weight), path.clone()))
+            })
+            .min()?;
+        CoreFonts::get(&path).map(|file| file.data.into_owned())
+    }
 }
 
 // ── WASM: fonts loaded externally via register_font() ───────────────
@@ -66,6 +87,9 @@ mod wasm {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::load_bundled_fonts;
+
+#[cfg(all(feature = "terminal", not(target_arch = "wasm32")))]
+pub use native::bundled_face;
 
 #[cfg(target_arch = "wasm32")]
 pub use wasm::load_bundled_fonts;

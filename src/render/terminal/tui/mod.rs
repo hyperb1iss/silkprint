@@ -21,6 +21,7 @@ mod math;
 mod select;
 mod tab;
 mod text;
+mod titles;
 mod view;
 
 #[cfg(test)]

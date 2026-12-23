@@ -10,13 +10,14 @@ use ratatui::widgets::{Clear, Widget as _};
 use ratatui_image::sliced::{SignedPosition, SlicedImage};
 
 use crate::render::terminal::layout::display_width;
-use crate::render::terminal::lines::{Line, Tag};
+use crate::render::terminal::lines::{FigureSource, Line, Tag};
 use crate::render::terminal::model::{LinkTarget, Rgb};
 
 use super::actions::{ACTIONS, key_label};
 use super::figures::Slot;
 use super::find::Stretch;
 use super::finder::{Finder, Item, Kind, Row};
+use super::select::Selection;
 use super::tab::View;
 use super::text::truncate_plain;
 use super::{App, Side};
@@ -205,6 +206,7 @@ impl App {
         let near = screen.start.saturating_sub(tab.height)..screen.end + tab.height;
         let mut placed = Vec::new();
         let mut upcoming = Vec::new();
+        let mut unloaded = Vec::new();
         for idx in near {
             let Some(line) = tab.layout.lines.get(idx) else {
                 break;
@@ -219,11 +221,20 @@ impl App {
                 rows: figure.rows,
                 page: self.skin.palette.page,
             };
+            if matches!(figure.source, FigureSource::Heading { .. }) {
+                let top = idx - usize::from(row);
+                if self.reads_as_text(top..top + usize::from(figure.rows)) {
+                    continue;
+                }
+                if self.figures.untouched(slot) {
+                    unloaded.push((slot.key, figure.source.clone()));
+                }
+            }
             if !screen.contains(&idx) {
                 upcoming.push(slot);
             } else if placed.last().is_none_or(|(_, last, _)| *last != id) {
                 self.figures.want(slot);
-                let x = i16::try_from(line.width()).unwrap_or(i16::MAX);
+                let x = i16::try_from(line.indent()).unwrap_or(i16::MAX);
                 // Lines from the figure's top down to the top of the screen
                 // are above it, hence negative.
                 let down = i16::try_from(idx - tab.scroll).unwrap_or(i16::MAX);
@@ -234,6 +245,10 @@ impl App {
         for slot in upcoming {
             self.figures.want(slot);
         }
+        if !unloaded.is_empty() {
+            let context = self.figure_context();
+            self.figures.load(unloaded, &context);
+        }
         self.figures.end_frame();
         for (slot, _, at) in placed {
             let fits = u16::try_from(at.x).is_ok_and(|x| x < page.width);
@@ -241,6 +256,19 @@ impl App {
                 SlicedImage::new(protocol, at).render(page, buf);
             }
         }
+    }
+
+    /// Whether the text under a title is in use, so the picture must not cover
+    /// it.
+    fn reads_as_text(&self, lines: Range<usize>) -> bool {
+        let matches = &self.tab().search.matches;
+        let next = matches.partition_point(|hit| hit.line() < lines.start);
+        let selected = |selection: Selection| {
+            let (a, b) = (selection.anchor.line, selection.head.line);
+            a.min(b) < lines.end && a.max(b) >= lines.start
+        };
+        matches.get(next).is_some_and(|hit| hit.line() < lines.end)
+            || self.selection.is_some_and(selected)
     }
 
     fn draw_scrollbar(&self, buf: &mut Buffer) {
