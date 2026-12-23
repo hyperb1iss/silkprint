@@ -845,6 +845,6 @@ mod tests {
             KeyCode::Char('u'),
             KeyModifiers::CONTROL
         ));
-        assert!(text.is_empty());
+        assert_eq!(text, "");
     }
 }

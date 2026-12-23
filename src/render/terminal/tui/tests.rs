@@ -358,7 +358,7 @@ fn search_runs_as_you_type_and_escape_returns() {
     assert!(reader.screen().contains("1 of 2"));
     reader.press("esc");
     assert_eq!(reader.app.tab().scroll, 3);
-    assert!(reader.app.tab().search.query.is_empty());
+    assert_eq!(reader.app.tab().search.query, "");
 }
 
 #[test]
@@ -1008,7 +1008,7 @@ fn titles_reserve_their_rows_and_keep_their_text() {
 fn titles_with_links_or_on_a_tinted_background_stay_text() {
     let body = "# See [docs](https://example.com)\n\n> [!NOTE]\n> # Inside\n";
     let reader = Reader::with(opened(body), settings(), Some(kitty()));
-    assert!(reader.app.tab().layout.figures.is_empty());
+    assert_eq!(reader.app.tab().layout.figures.len(), 0);
 }
 
 #[test]

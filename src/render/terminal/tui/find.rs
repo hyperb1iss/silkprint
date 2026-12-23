@@ -166,14 +166,14 @@ mod tests {
 
     #[test]
     fn separate_paragraphs_do_not_run_together() {
-        assert!(find(&[text("brown"), text("fox")], "brown fox").is_empty());
+        assert_eq!(find(&[text("brown"), text("fox")], "brown fox").len(), 0);
     }
 
     #[test]
     fn decoration_offsets_columns_but_never_matches() {
         let mut line = text("bar");
         line.prepend(Run::decor("| ", Style::default()));
-        assert!(find(std::slice::from_ref(&line), "|").is_empty());
+        assert_eq!(find(std::slice::from_ref(&line), "|").len(), 0);
         assert_eq!(find(&[line], "bar")[0].stretches[0].start, 2);
     }
 
