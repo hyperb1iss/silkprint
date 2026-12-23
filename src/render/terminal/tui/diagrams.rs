@@ -81,6 +81,11 @@ pub(super) fn text_px(cell: (u32, u32)) -> f32 {
 pub(super) fn raster_svg(svg: &[u8], bg: Rgb, limits: RasterLimits) -> Option<DynamicImage> {
     let options = usvg::Options {
         fontdb: FONTDB.clone(),
+        // By default an image in a drawing may name any file on the computer.
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _| None),
+            ..usvg::ImageHrefResolver::default()
+        },
         ..usvg::Options::default()
     };
 
@@ -128,6 +133,30 @@ mod tests {
             let image = mermaid_image(source, &theme, bg, (10, 20)).expect("diagram");
             assert!(shows(&image, ink), "{} has no labels", info.name);
         }
+    }
+
+    #[test]
+    fn svg_cannot_show_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let secret = dir.path().join("secret.png");
+        let ink = Rgb(200, 40, 90);
+        RgbaImage::from_pixel(50, 50, image::Rgba([ink.0, ink.1, ink.2, 255]))
+            .save(&secret)
+            .expect("save");
+        let png = std::fs::read(&secret).expect("read");
+        let draw = |href: &str| {
+            let svg = format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='50' height='50'>\
+                 <image width='50' height='50' href='{href}'/></svg>"
+            );
+            raster_svg(svg.as_bytes(), Rgb(255, 255, 255), SVG_LIMITS).expect("svg")
+        };
+        let path = secret.display().to_string();
+        assert!(!shows(&draw(&path), ink));
+        assert!(!shows(&draw(&format!("file://{path}")), ink));
+        // Pictures inside the drawing are part of it.
+        let data = url::form_urlencoded::byte_serialize(&png).collect::<String>();
+        assert!(shows(&draw(&format!("data:image/png,{data}")), ink));
     }
 
     #[test]
