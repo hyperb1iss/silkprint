@@ -22,7 +22,7 @@ mod xml;
 
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::Path;
 
 pub use detect::{Pace, SourceKind, by_name, detect, pace};
@@ -31,6 +31,11 @@ pub use language::syntax_set;
 pub use super::assets::Assets;
 use crate::error::{SilkprintError, printable};
 use markup::{Block, to_markdown};
+
+/// Piped text past this is left in the pipe.
+pub const MAX_STREAM: usize = 16 * 1024 * 1024;
+/// The same for files that make no sense in part, such as PDFs.
+pub const MAX_PIPED: usize = 512 * 1024 * 1024;
 
 /// Bytes enough to recognise any format that is recognisable from its start.
 const HEAD_BYTES: u64 = 16 * 1024;
@@ -160,16 +165,51 @@ pub fn read(path: &Path) -> Result<(Option<String>, Vec<u8>), SilkprintError> {
         .take(HEAD_BYTES)
         .read_to_end(&mut bytes)
         .map_err(unreadable)?;
-    // Turn away a disk image or a film before reading gigabytes of it.
     let name = document_name(path);
+    // Notes may well be empty. These can only be broken.
+    if bytes.is_empty()
+        && let Some(SourceKind::Pdf | SourceKind::Epub | SourceKind::Docx | SourceKind::Image) =
+            by_name(Path::new(name.as_deref().unwrap_or_default()))
+    {
+        let error = io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "there is nothing in this file",
+        );
+        return Err(unreadable(error));
+    }
+    // Turn away a disk image or a film before reading gigabytes of it.
     if let kind @ SourceKind::Unsupported(_) =
         detect(Path::new(name.as_deref().unwrap_or_default()), &bytes)
         && !detect::is_zip(&bytes)
     {
         return Err(unsupported(&display_name(name.as_deref()), &kind));
     }
-    file.read_to_end(&mut bytes).map_err(unreadable)?;
+    if file.metadata().is_ok_and(|meta| meta.is_file()) {
+        file.read_to_end(&mut bytes).map_err(unreadable)?;
+    } else {
+        bytes = read_pipe(io::Cursor::new(bytes).chain(file)).map_err(unreadable)?;
+    }
     Ok((name, bytes))
+}
+
+/// Read what comes through a pipe. Some commands never stop writing, so text
+/// ends at [`MAX_STREAM`], and a file has to fit in [`MAX_PIPED`].
+pub fn read_pipe(mut pipe: impl Read) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    pipe.by_ref().take(HEAD_BYTES).read_to_end(&mut bytes)?;
+    let is_text = pace(&bytes) != Pace::Whole;
+    let limit = if is_text { MAX_STREAM } else { MAX_PIPED };
+    let left = u64::try_from(limit.saturating_sub(bytes.len())).unwrap_or(u64::MAX);
+    pipe.by_ref().take(left).read_to_end(&mut bytes)?;
+    if bytes.len() >= limit && pipe.read(&mut [0])? > 0 {
+        let limit = limit / (1024 * 1024);
+        if !is_text {
+            let message = format!("this is over {limit} MB, too much for a pipe");
+            return Err(io::Error::new(io::ErrorKind::FileTooLarge, message));
+        }
+        tracing::warn!("this goes on, showing the first {limit} MB");
+    }
+    Ok(bytes)
 }
 
 /// Open bytes that came from standard input or the network.
@@ -260,6 +300,23 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    #[test]
+    fn a_pipe_that_never_ends_is_cut() {
+        let text = read_pipe(io::repeat(b'y')).expect("text");
+        assert_eq!(text.len(), MAX_STREAM);
+        let short = read_pipe(io::Cursor::new(b"# Hi")).expect("text");
+        assert_eq!(short, b"# Hi");
+        let just = vec![b'y'; MAX_STREAM];
+        assert_eq!(
+            read_pipe(io::Cursor::new(&just)).expect("text").len(),
+            MAX_STREAM
+        );
+        // A PDF is needed whole.
+        let long = vec![b' '; MAX_STREAM];
+        let pdf = read_pipe(b"%PDF-1.7\n".chain(io::Cursor::new(&long)));
+        assert!(pdf.expect("a PDF").len() > MAX_STREAM);
+    }
 
     #[test]
     fn odd_characters_in_metadata_do_not_break_the_front_matter() {

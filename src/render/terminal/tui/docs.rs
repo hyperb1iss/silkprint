@@ -14,7 +14,7 @@ use crate::error::SilkprintError;
 use crate::render::document::Document;
 use crate::render::origin::{DocumentOrigin, local_base_dir, same_remote_origin};
 use crate::render::remote::{RemoteInput, fetch_remote_document};
-use crate::render::source::{self, Pace, SourceKind};
+use crate::render::source::{self, MAX_PIPED, MAX_STREAM, Pace, SourceKind};
 use crate::render::terminal::config::{ReaderSession, SavedPosition};
 use crate::render::terminal::layout::sanitize;
 use crate::render::terminal::model::LinkTarget;
@@ -31,12 +31,6 @@ const MAX_POSITIONS: usize = 200;
 
 /// How often to look for more piped text.
 pub(super) const STREAM_PATIENCE: Duration = Duration::from_millis(30);
-
-/// Piped text past this is left in the pipe. Some commands never stop writing.
-const MAX_STREAM: usize = 16 * 1024 * 1024;
-
-/// The same for a document that has to be there in full before it opens.
-const MAX_PIPED: usize = 512 * 1024 * 1024;
 
 /// The document to show for a directory: its README, else its index.
 pub(super) fn landing_document(dir: &Path) -> Option<PathBuf> {

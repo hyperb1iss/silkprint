@@ -1,10 +1,11 @@
-use std::io::{self, IsTerminal, Read};
+use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use tracing::debug;
 
 use silkprint::cli::Cli;
+use silkprint::error::SilkprintError;
 use silkprint::render::source::{self, Assets, SourceDocument};
 use silkprint::warnings::SilkprintWarning;
 use silkprint::{PaperSize, RenderOptions, ThemeSource};
@@ -330,16 +331,17 @@ pub(crate) fn stdin_has_document() -> bool {
     }
 }
 
+pub(crate) fn read_standard_input() -> Result<Vec<u8>, SilkprintError> {
+    source::read_pipe(io::stdin()).map_err(|source| SilkprintError::InputRead {
+        path: "standard input".to_string(),
+        source,
+    })
+}
+
 /// Read the document from standard input. `asked` is whether the user named
 /// it, or we only noticed it.
 fn read_stdin(asked: bool) -> miette::Result<SourceDocument> {
-    let mut body = Vec::new();
-    io::stdin().read_to_end(&mut body).map_err(|source| {
-        silkprint::error::SilkprintError::InputRead {
-            path: "standard input".to_string(),
-            source,
-        }
-    })?;
+    let body = read_standard_input()?;
     if body.is_empty() && !asked {
         crate::require_input(None)?;
     }

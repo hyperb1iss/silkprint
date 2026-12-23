@@ -1,4 +1,4 @@
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -8,7 +8,9 @@ use silkprint::render::document::Document;
 use silkprint::render::origin::DocumentOrigin;
 
 use crate::cli_ui::{arguments, display_warnings, write_out};
-use crate::pdf_mode::{build_render_options, resolve_theme_source, stdin_has_document};
+use crate::pdf_mode::{
+    build_render_options, read_standard_input, resolve_theme_source, stdin_has_document,
+};
 use crate::unlock::unlock;
 
 fn long_flag_explicit(name: &str) -> bool {
@@ -111,13 +113,7 @@ fn handle_read_stdin(cli: &Cli, asked: bool) -> miette::Result<()> {
         };
         return handle_read_source(cli, source);
     }
-    let mut bytes = Vec::new();
-    io::stdin().read_to_end(&mut bytes).map_err(|source| {
-        silkprint::error::SilkprintError::InputRead {
-            path: "standard input".to_string(),
-            source,
-        }
-    })?;
+    let bytes = read_standard_input()?;
     if bytes.is_empty() && !asked {
         return crate::require_input(None).map(drop);
     }
