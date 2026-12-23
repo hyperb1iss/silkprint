@@ -29,7 +29,7 @@ struct List {
 }
 
 /// The number of one paragraph.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Number {
     pub level: usize,
     /// `None` for bullets.

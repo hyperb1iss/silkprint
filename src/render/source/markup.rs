@@ -83,6 +83,17 @@ pub struct Run {
     pub link: Option<Link>,
 }
 
+impl Run {
+    /// Whether nothing would be printed.
+    pub fn is_blank(&self) -> bool {
+        match &self.piece {
+            Piece::Text(text) | Piece::Code(text) | Piece::Math(text) => text.trim().is_empty(),
+            Piece::Break => true,
+            Piece::Image { .. } | Piece::Footnote(_) => false,
+        }
+    }
+}
+
 /// A line of inline content.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Inlines(pub Vec<Run>);
@@ -100,11 +111,7 @@ impl Inlines {
 
     /// Whether nothing would be printed.
     pub fn is_blank(&self) -> bool {
-        self.0.iter().all(|run| match &run.piece {
-            Piece::Text(text) | Piece::Code(text) | Piece::Math(text) => text.trim().is_empty(),
-            Piece::Break => true,
-            Piece::Image { .. } | Piece::Footnote(_) => false,
-        })
+        self.0.iter().all(Run::is_blank)
     }
 
     /// Text without formatting, as a heading outline shows it.

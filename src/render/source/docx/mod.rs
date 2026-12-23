@@ -10,7 +10,7 @@ use roxmltree::{Document, Node, ParsingOptions};
 
 use super::archive::{Archive, parent, resolve};
 use super::html::{flatten, safe_url};
-use super::markup::{Align, Block, Inlines, Link, Piece, Style, to_markdown};
+use super::markup::{Align, Block, Inlines, Link, Piece, Run, Style, to_markdown};
 use super::table::{Cell, build_table};
 use super::{Assets, Converted, Malformed, Metadata, omml, text, xml};
 use assemble::{Flat, assemble, promote_headings};
@@ -329,8 +329,10 @@ enum Part {
 
 impl Line {
     fn text(&mut self, text: &str, look: &Look, link: Option<&Link>) {
+        // Word ticks its boxes with a cross, which hardly any font has.
+        let text = text.replace('☒', "☑");
         let visible = text.chars().filter(|ch| !ch.is_whitespace()).count();
-        self.typed.push_str(text);
+        self.typed.push_str(&text);
         self.visible += visible;
         let size = look.size.unwrap_or(DEFAULT_SIZE);
         *self.sizes.entry(size).or_default() += visible;
@@ -348,13 +350,13 @@ impl Line {
                 && last.link.as_ref() == link
                 && let Piece::Code(code) = &mut last.piece
             {
-                code.push_str(text);
+                code.push_str(&text);
                 return;
             }
-            let piece = Piece::Code(text.to_string());
+            let piece = Piece::Code(text);
             self.content.push(piece, style, link.cloned());
         } else {
-            let piece = Piece::Text(text.to_string());
+            let piece = Piece::Text(text);
             self.content.push(piece, style, link.cloned());
         }
     }
@@ -505,6 +507,14 @@ impl Reader<'_, '_> {
         }
 
         let size = line.size();
+        let ticked = tick_box(&mut line.content).filter(|_| !is_heading);
+        let number = match ticked {
+            Some(_) => Some(Number {
+                checked: ticked,
+                ..number.unwrap_or_default()
+            }),
+            None => number,
+        };
         let mut parts = line.finish().into_iter().peekable();
         if is_heading
             && let Some(Part::Line(content)) = parts.next_if(|part| matches!(part, Part::Line(_)))
@@ -978,6 +988,38 @@ fn heading(content: Inlines, role: Option<Role>, number: Option<&Number>) -> Fla
         Some(Role::ContentsTitle) => Flat::ContentsTitle(line),
         _ => Flat::Title(line),
     }
+}
+
+/// Take the box off a line that starts with one and holds no other.
+fn tick_box(line: &mut Inlines) -> Option<bool> {
+    let boxes = |text: &str| text.matches(['☐', '☑']).count();
+    let count: usize = line
+        .0
+        .iter()
+        .map(|run| match &run.piece {
+            Piece::Text(text) => boxes(text),
+            _ => 0,
+        })
+        .sum();
+    let has_label = line.plain().chars().any(char::is_alphanumeric);
+    let Some(Run {
+        piece: Piece::Text(first),
+        ..
+    }) = line.0.iter_mut().find(|run| !run.is_blank())
+    else {
+        return None;
+    };
+    let rest = first.trim_start();
+    let checked = match rest.chars().next() {
+        Some('☑') => true,
+        Some('☐') => false,
+        _ => return None,
+    };
+    if count > 1 || !has_label {
+        return None;
+    }
+    *first = rest.trim_start_matches(['☐', '☑']).to_string();
+    Some(checked)
 }
 
 fn place_picture(alt: &str, src: String, alone: bool, href: Option<&Link>, line: &mut Line) {

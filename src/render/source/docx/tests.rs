@@ -165,6 +165,25 @@ fn only_entries_of_the_contents_are_left_out() {
 }
 
 #[test]
+fn boxes_in_front_of_a_line_make_it_a_task() {
+    let body = [
+        p("", "☒ done"),
+        format!(
+            "<w:p><w:r><w:sym w:font='Wingdings' w:char='F0A8'/></w:r>{}</w:p>",
+            r("", " to do")
+        ),
+        p("", "☐ yes ☒ no"),
+        p("", "☒"),
+    ]
+    .concat();
+
+    assert_eq!(
+        Package::new(&body).body(),
+        "- [x] done\n- [ ] to do\n\n☐ yes ☑ no\n\n☑\n"
+    );
+}
+
+#[test]
 fn lists_nest_count_and_continue() {
     let body = [
         item(1, 0, "one"),
