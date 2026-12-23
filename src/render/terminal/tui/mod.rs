@@ -166,8 +166,12 @@ pub fn run(
         super::config::save(&app.reader_config());
     }
     app.save_session();
-    // Last, because it panics when the terminal is gone.
-    ratatui::restore();
+    if ratatui::try_restore().is_err() {
+        // The window was closed. Dropping this would show the cursor again,
+        // and panic because there's nobody to tell that it failed.
+        std::mem::forget(terminal);
+        return Ok(());
+    }
     result
 }
 
