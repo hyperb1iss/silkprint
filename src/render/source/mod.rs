@@ -5,9 +5,14 @@
 //! typesets as a PDF without either renderer knowing where it came from.
 
 mod archive;
+mod article;
+mod css;
 mod detect;
+mod html;
 mod language;
 pub mod markup;
+mod mathml;
+mod table;
 mod text;
 
 use std::fmt::Write as _;
@@ -136,13 +141,13 @@ pub fn from_bytes(name: Option<&str>, bytes: Vec<u8>) -> Result<SourceDocument, 
         .map(|stem| stem.to_string_lossy().into_owned());
     let converted = match &kind {
         SourceKind::Markdown => Ok(text::decode(&bytes, None).into()),
+        SourceKind::Html => Ok(html::convert(&bytes)),
         SourceKind::Csv => Ok(text::table(&bytes).into()),
         SourceKind::Json => Ok(text::json(&bytes).into()),
         SourceKind::Code(lang) => Ok(text::code(lang, &bytes).into()),
         SourceKind::Text => Ok(text::plain(&bytes).into()),
         SourceKind::Image => Ok(image(path, stem.as_deref(), bytes)),
         SourceKind::Pdf
-        | SourceKind::Html
         | SourceKind::Epub
         | SourceKind::Docx
         | SourceKind::Notebook
