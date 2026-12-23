@@ -252,7 +252,7 @@ impl Tex<'_> {
         if stop == Stop::End {
             unescape_outermost(&mut parts);
         }
-        Some(parts.join(" "))
+        Some(join(&parts))
     }
 
     /// `\\[2pt]` asks for extra space between rows.
@@ -740,6 +740,21 @@ fn is_row_end(name: &str) -> bool {
     matches!(name, "\\" | "cr" | "newline")
 }
 
+/// Blanks between the parts of a formula mean nothing, except next to text.
+/// There Typst shows them, and LaTeX doesn't.
+fn join(parts: &[String]) -> String {
+    let mut out = String::new();
+    for part in parts {
+        let is_text = out.ends_with('"') || part.starts_with('"');
+        // A backslash would escape the quote that comes after it.
+        if !(out.is_empty() || is_text && !out.ends_with('\\')) {
+            out.push(' ');
+        }
+        out.push_str(part);
+    }
+    out
+}
+
 fn quoted(text: &str) -> String {
     format!("\"{}\"", escape_typst_string(text))
 }
@@ -1198,8 +1213,9 @@ mod tests {
                 "lr(\\( frac(a, b) \\))^(2)",
             ),
             (r"\sum_{i=0}^{\infty} x_i", "∑_(i = 0)^(∞) x_(i)"),
-            (r"\text{if } x > 0", "\"if \" x > 0"),
-            (r"\mathrm{softmax}(z)", "\"softmax\" ( z )"),
+            (r"\text{if } x > 0", "\"if \"x > 0"),
+            (r"15\,\mu\text{m}", "15 thin μ\"m\""),
+            (r"\mathrm{softmax}(z)", "\"softmax\"( z )"),
             (r"\mathrm{d}x", "upright(d) x"),
             (
                 r"\operatorname*{argmin}_x f",
