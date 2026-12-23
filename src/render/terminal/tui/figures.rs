@@ -25,7 +25,9 @@ use ratatui_image::Resize;
 use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::sliced::SlicedProtocol;
 
-use crate::render::pages::{Highlight, PageStyle, PagedDocument, Paper, Rect as PageRect};
+use crate::render::pages::{
+    Figure as PageFigure, Highlight, PageStyle, PagedDocument, Paper, Rect as PageRect,
+};
 use crate::render::terminal::lines::{FigureSizes, FigureSource};
 use crate::render::terminal::model::Rgb;
 use crate::render::terminal::palette::Palette;
@@ -82,17 +84,21 @@ pub(super) struct Sheet {
     pub(super) paper: Paper,
 }
 
+fn hash_paper(paper: Paper, hasher: &mut impl Hasher) {
+    if let Paper::Night {
+        background,
+        foreground,
+    } = paper
+    {
+        (background.0, foreground.0).hash(hasher);
+    }
+}
+
 impl Sheet {
     pub(super) fn key(&self) -> FigureKey {
         let mut hasher = DefaultHasher::new();
         (self.id, self.page, self.width).hash(&mut hasher);
-        if let Paper::Night {
-            background,
-            foreground,
-        } = self.paper
-        {
-            (background.0, foreground.0).hash(&mut hasher);
-        }
+        hash_paper(self.paper, &mut hasher);
         hasher.finish()
     }
 
@@ -118,13 +124,48 @@ pub(super) struct FigureContext {
     pub(super) font_dirs: Arc<[PathBuf]>,
     pub(super) page: Rgb,
     pub(super) cell: (u32, u32),
+    /// Where the pictures are, if the text was read from pages.
+    pub(super) cuttings: Option<Cuttings>,
+}
+
+/// Figures on the pages of a document, to show in its text.
+#[derive(Clone)]
+pub(super) struct Cuttings {
+    pub(super) doc: PagedDocument,
+    /// Tells `doc` from every other document.
+    pub(super) id: u64,
+    pub(super) figures: Arc<[PageFigure]>,
+    pub(super) paper: Paper,
+}
+
+impl Cuttings {
+    /// What an image in the text stands for, and how wide to draw it.
+    fn find(&self, src: &str, cell: (u32, u32)) -> Option<(&PageFigure, u32)> {
+        /// Points in a cell, so that a figure keeps its size relative to the
+        /// text: half the size of common body text.
+        const CELL_WIDTH: f32 = 5.0;
+        let number: usize = src.strip_prefix(PageFigure::SCHEME)?.parse().ok()?;
+        let figure = self.figures.get(number)?;
+        let cells = figure.rect.width() / CELL_WIDTH;
+        let cell_px = u16::try_from(cell.0).map_or(f32::from(u16::MAX), f32::from);
+        Some((figure, whole_pixel(cells * cell_px).clamp(1, MAX_IMAGE_DIM)))
+    }
+
+    fn draw(&self, src: &str, cell: (u32, u32)) -> Option<DynamicImage> {
+        let (figure, width) = self.find(src, cell)?;
+        let image = self.doc.render_figure(figure, width, self.paper).ok()?;
+        Some(DynamicImage::from(image))
+    }
 }
 
 impl FigureContext {
     pub(super) fn key(&self, source: &FigureSource) -> FigureKey {
         let mut hasher = DefaultHasher::new();
         source.hash(&mut hasher);
-        if let FigureSource::Image(src) = source {
+        if let (FigureSource::Image(_), Some(cuttings)) = (source, &self.cuttings) {
+            (cuttings.id, self.cell).hash(&mut hasher);
+            hash_paper(cuttings.paper, &mut hasher);
+        } else if let FigureSource::Image(src) = source {
             // A changed file gets a new key, so live reload refreshes it.
             let path = resolve(src, self.base_dir.as_deref());
             path.as_ref()
@@ -144,7 +185,10 @@ impl FigureContext {
             FigureSource::Mermaid(source) => {
                 return mermaid_image(source, &self.theme, self.page, self.cell).map_err(Some);
             }
-            FigureSource::Image(src) => load_image(src, self),
+            FigureSource::Image(src) => match &self.cuttings {
+                Some(cuttings) => cuttings.draw(src, self.cell),
+                None => load_image(src, self),
+            },
             FigureSource::Math(source) => {
                 math_image(source, &self.theme, &self.font_dirs, self.page, self.cell)
             }
@@ -873,6 +917,7 @@ mod tests {
             font_dirs: Arc::from([]),
             page: Rgb(255, 255, 255),
             cell: CELL,
+            cuttings: None,
         })
     }
 

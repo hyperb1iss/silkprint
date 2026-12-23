@@ -11,6 +11,7 @@
 //! memory a compressed stream takes to unpack: the decoder has no limit, so a
 //! decompression bomb has to be stopped from outside the process.
 
+mod figures;
 #[cfg(test)]
 pub(crate) mod fixtures;
 mod geometry;
@@ -42,7 +43,7 @@ use crate::error::SilkprintError;
 
 pub use geometry::{Point, Rect};
 pub use raster::{Highlight, PageStyle, Paper};
-pub use reflow::Reflowed;
+pub use reflow::{Figure, Reflowed};
 pub use structure::{Link, LinkTarget, OutlineEntry};
 pub use text::{Line, Match, PageText, Selection, Word};
 pub use worker::shield_panic_hook;
@@ -96,6 +97,7 @@ struct Inner {
 /// What a scan found out about a page.
 struct Contents {
     text: Arc<PageText>,
+    figures: Vec<Rect>,
     images: Vec<ImageArea>,
     refusal: Option<Refusal>,
 }
@@ -272,6 +274,23 @@ impl PagedDocument {
         Ok(image)
     }
 
+    /// Draws a figure on its own, `width_px` wide.
+    pub fn render_figure(
+        &self,
+        figure: &Figure,
+        width_px: u32,
+        paper: Paper,
+    ) -> Result<RgbaImage, SilkprintError> {
+        let (page_width, _) = self.page_size(figure.page);
+        let share = (figure.rect.width() / page_width).max(f32::EPSILON);
+        let style = PageStyle {
+            paper,
+            highlights: Vec::new(),
+        };
+        let page = self.render(figure.page, raster::enlarged(width_px, share), &style)?;
+        Ok(raster::cut(&page, &figure.rect, page_width))
+    }
+
     /// Draws one page, once at a time: a page that never finishes would take a
     /// worker for every size it is asked for.
     fn draw(&self, page: usize, size: (u32, u32)) -> Result<Option<RgbaImage>, Failure> {
@@ -314,7 +333,8 @@ impl PagedDocument {
                         };
                         slot.get_or_init(|| {
                             let contents = self.contents(page)?;
-                            Ok(reflow::Page::new(&contents.text, self.page_size(page)))
+                            let size = self.page_size(page);
+                            Ok(reflow::Page::new(&contents.text, size, &contents.figures))
                         });
                     }
                 });
@@ -346,8 +366,10 @@ impl PagedDocument {
         let scanned = self.0.pool.run(guard::PAGE_LIMIT, move |engine| {
             let raw = engine.pdf.pages().get(page)?;
             let scan = scan::scan_page(engine, raw);
+            let text = PageText::new(&layout::arrange(&scan.chars, &scan.faces));
             Some(Contents {
-                text: Arc::new(PageText::new(&layout::arrange(&scan.chars, &scan.faces))),
+                figures: figures::find(geometry::page_size(raw), &scan.marks, &text),
+                text: Arc::new(text),
                 images: scan.images,
                 refusal: scan.refusal,
             })
@@ -358,6 +380,7 @@ impl PagedDocument {
             // would only lose another worker.
             Ok(None) | Err(Failure::Panicked | Failure::TimedOut) => Contents {
                 text: Arc::default(),
+                figures: Vec::new(),
                 images: Vec::new(),
                 refusal: Some(Refusal("content too broken to interpret".to_owned())),
             },

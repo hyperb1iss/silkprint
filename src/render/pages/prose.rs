@@ -196,6 +196,9 @@ impl Margin {
             .iter()
             .filter(|line| line.end - line.start > (right - left) * 0.75)
             .count();
+        // Lines this short are names or table cells, one to a line, more often
+        // than a paragraph.
+        let is_list = |width: f32| width < block[0].size * 12.0;
         if block.len() >= 3 && full * 2 >= block.len() {
             let reaching = block
                 .iter()
@@ -204,7 +207,7 @@ impl Margin {
             return Self {
                 left,
                 right,
-                is_certain: reaching * 2 >= block.len(),
+                is_certain: reaching * 2 >= block.len() && !is_list(right - left),
             };
         }
 
@@ -228,7 +231,7 @@ impl Margin {
             right,
             // Titles wrap wherever they please, and lists of points are rarely
             // as wide as a page of prose.
-            is_certain: reaching >= 4
+            is_certain: (reaching >= 4 && !is_list(right - left))
                 || first.size > body * 1.12
                 || right - left > first.size * 32.0,
         }
@@ -316,7 +319,12 @@ fn cuts_address(line: &Line, next: &Line) -> bool {
 }
 
 fn carries_on(line: &Line, next: &Line) -> bool {
-    !ends_sentence(line) && first_char(next).is_some_and(char::is_lowercase)
+    // Web addresses are lowercase wherever they are.
+    let is_address = next.words.first().is_some_and(|word| {
+        let start: String = word.chars.iter().take(4).map(|c| c.ch).collect();
+        matches!(start.as_str(), "www." | "http")
+    });
+    !ends_sentence(line) && !is_address && first_char(next).is_some_and(char::is_lowercase)
 }
 
 /// Whether the line after `at` starts a new paragraph by its indentation.

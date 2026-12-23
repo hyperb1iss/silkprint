@@ -21,7 +21,7 @@ use super::figures::{Part, Sheet, Slot};
 use super::find::Stretch;
 use super::finder::{Finder, Item, Kind, Row};
 use super::select::Selection;
-use super::sheets::Placed;
+use super::sheets::{Placed, Sheets};
 use super::tab::{Destination, LinkRef, View};
 use super::text::truncate_plain;
 use super::{App, Side};
@@ -277,6 +277,18 @@ impl App {
         }
     }
 
+    /// The colors a document's pages are drawn in.
+    pub(super) fn paper(&self, sheets: &Sheets) -> Paper {
+        // A preview is in the theme's colors already.
+        if sheets.made_from.is_some() || self.original_colors {
+            return Paper::Original;
+        }
+        Paper::Night {
+            background: to_image(self.skin.palette.page),
+            foreground: to_image(self.skin.palette.text),
+        }
+    }
+
     /// Draw the pages on screen, and get the ones around them ready.
     fn draw_sheets(&mut self, buf: &mut Buffer) {
         let page = self.areas.page;
@@ -284,17 +296,8 @@ impl App {
         let Some(sheets) = &tab.sheets else { return };
         self.figures.begin_frame();
         let palette = &self.skin.palette;
-        // A preview is in the theme's colors already.
-        let night = sheets.made_from.is_none() && !self.original_colors;
-        let paper = if night {
-            Paper::Night {
-                background: to_image(palette.page),
-                foreground: to_image(palette.text),
-            }
-        } else {
-            Paper::Original
-        };
-        let blank = if tab.came_as_pages() && !night {
+        let paper = self.paper(sheets);
+        let blank = if tab.came_as_pages() && paper == Paper::Original {
             Rgb(255, 255, 255)
         } else {
             palette.page

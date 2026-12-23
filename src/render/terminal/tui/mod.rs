@@ -54,7 +54,7 @@ use self::actions::{Chord, Keymap};
 use self::chrome::Chrome;
 use self::colors::Colorist;
 use self::docs::{Stream, Watch};
-use self::figures::{FigureContext, FigureStore, Progress};
+use self::figures::{Cuttings, FigureContext, FigureStore, Progress};
 use self::files::{Bookmark, Entry, bookmarks_from_config};
 use self::finder::Finder;
 use self::placeholders::Placeholders;
@@ -712,7 +712,15 @@ impl App {
     // ─── Layout ──────────────────────────────────────────────────
 
     fn figure_context(&self) -> Arc<FigureContext> {
+        let tab = self.tab();
+        let pages = tab.sheets.as_ref().filter(|_| tab.came_as_pages());
         Arc::new(FigureContext {
+            cuttings: pages.map(|sheets| Cuttings {
+                doc: sheets.doc.clone(),
+                id: sheets.id,
+                figures: Arc::clone(&sheets.figures),
+                paper: self.paper(sheets),
+            }),
             base_dir: self.tab().base_dir.clone(),
             theme: Arc::clone(&self.skin.theme),
             theme_key: self.skin.key,

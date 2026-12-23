@@ -16,9 +16,10 @@ use hayro::hayro_interpret::{
     Paint, SoftMask, TransformExt, interpret_page,
 };
 use hayro::hayro_syntax::page::Page;
-use hayro::kurbo::{self, Affine, BezPath, Shape};
+use hayro::kurbo::{self, Affine, BezPath, PathEl, Shape};
 use unicode_normalization::UnicodeNormalization;
 
+use super::figures::{Kind, Mark};
 use super::geometry::cast::{count, f32_from, pixels};
 use super::geometry::{Point, Rect, page_size};
 use super::guard::{self, Refusal};
@@ -27,6 +28,10 @@ use super::worker::Engine;
 
 /// Glyph space units per em.
 const EM: f64 = 1000.0;
+/// Marks kept per page. A figure with more than that has been found by then.
+const MARK_LIMIT: usize = 50_000;
+/// What to add around a path for the width of its stroke, in points.
+const LINE: f64 = 0.75;
 /// Drawing operations between two looks at the clock.
 const OPS_PER_CHECK: u32 = 256;
 
@@ -117,6 +122,8 @@ pub(super) struct Scan {
     pub chars: Vec<RawChar>,
     pub faces: Vec<Face>,
     pub images: Vec<ImageArea>,
+    /// Everything drawn that isn't text, up to a limit.
+    pub marks: Vec<Mark>,
     pub refusal: Option<Refusal>,
 }
 
@@ -211,6 +218,7 @@ struct Scanner {
     probes: Vec<FaceProbe>,
     face_ids: HashMap<u128, u16>,
     images: Vec<ImageArea>,
+    marks: Vec<Mark>,
     clips: Vec<Rect>,
     /// Depth inside patterns, masks and glyph programs, whose contents are
     /// vetted but are not page content.
@@ -231,6 +239,7 @@ impl Scanner {
             probes: Vec::new(),
             face_ids: HashMap::new(),
             images: Vec::new(),
+            marks: Vec::new(),
             clips: Vec::new(),
             nested: 0,
             vetted: HashSet::new(),
@@ -256,6 +265,7 @@ impl Scanner {
         Scan {
             chars: self.chars,
             faces,
+            marks: self.marks,
             images: self.images,
             refusal: self.refusal,
         }
@@ -284,6 +294,17 @@ impl Scanner {
         let bounds = rect_from(bounds);
         let clip = self.clip().intersect(&bounds).unwrap_or_default();
         self.clips.push(clip);
+    }
+
+    fn sees_marks(&self) -> bool {
+        self.nested == 0 && self.marks.len() < MARK_LIMIT
+    }
+
+    /// Notes something that was drawn, as far as it can be seen.
+    fn mark(&mut self, bounds: Rect, kind: Kind) {
+        if let Some(rect) = self.clip().intersect(&bounds) {
+            self.marks.push(Mark { rect, kind });
+        }
     }
 
     fn vet_mask(&mut self, mask: Option<&SoftMask<'_>>) {
@@ -566,6 +587,25 @@ fn readable(unicode: Option<BfString>) -> String {
     out
 }
 
+/// Whether a path only runs along the edges of the page, like a rule or a box.
+fn is_straight(path: &BezPath, transform: Affine) -> bool {
+    let mut last = kurbo::Point::ZERO;
+    path.elements().iter().all(|element| match element {
+        PathEl::MoveTo(to) => {
+            last = transform * *to;
+            true
+        }
+        PathEl::LineTo(to) => {
+            let to = transform * *to;
+            let step = to - last;
+            last = to;
+            step.x.abs().min(step.y.abs()) < 0.5
+        }
+        PathEl::ClosePath => true,
+        PathEl::QuadTo(..) | PathEl::CurveTo(..) => false,
+    })
+}
+
 fn rect_from(rect: kurbo::Rect) -> Rect {
     Rect::new(
         f32_from(rect.x0),
@@ -576,14 +616,27 @@ fn rect_from(rect: kurbo::Rect) -> Rect {
 }
 
 impl<'a> Device<'a> for Scanner {
-    fn draw_path(&mut self, _: &BezPath, props: DrawProps<'a>, _: &DrawMode) {
+    fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, _: &DrawMode) {
         self.tick();
+        if self.sees_marks() {
+            let kind = if is_straight(path, props.transform) {
+                Kind::Straight
+            } else {
+                Kind::Shape
+            };
+            let bounds = props.transform.transform_rect_bbox(path.bounding_box());
+            self.mark(rect_from(bounds.inflate(LINE, LINE)), kind);
+        }
         self.vet_mask(props.soft_mask.as_ref());
         self.vet_paint(&props.paint);
     }
 
-    fn draw_rect(&mut self, _: &kurbo::Rect, props: DrawProps<'a>, _: &DrawMode) {
+    fn draw_rect(&mut self, rect: &kurbo::Rect, props: DrawProps<'a>, _: &DrawMode) {
         self.tick();
+        if self.sees_marks() {
+            let bounds = props.transform.transform_rect_bbox(*rect);
+            self.mark(rect_from(bounds.inflate(LINE, LINE)), Kind::Straight);
+        }
         self.vet_mask(props.soft_mask.as_ref());
         self.vet_paint(&props.paint);
     }
@@ -656,6 +709,7 @@ impl<'a> Device<'a> for Scanner {
             let area = rect_from(props.transform.transform_rect_bbox(size.to_rect()));
             if let Some(rect) = self.clip().intersect(&area) {
                 self.images.push(ImageArea { rect });
+                self.mark(rect, Kind::Image);
             }
         }
     }

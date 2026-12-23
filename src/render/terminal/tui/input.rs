@@ -232,6 +232,7 @@ impl App {
             return;
         }
         self.original_colors = !self.original_colors;
+        self.tab_mut().invalidate();
         self.say(if self.original_colors {
             "original colors"
         } else {

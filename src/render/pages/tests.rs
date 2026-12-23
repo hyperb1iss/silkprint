@@ -1016,6 +1016,54 @@ mod reflowing {
     use crate::render::pages::geometry::cast::count;
 
     #[test]
+    fn an_address_stays_together_and_is_no_heading() {
+        let title = show(150.0, 740.0, 24.0, "The Title Of It All")
+            + &show(240.0, 690.0, 16.0, "Someone's Name")
+            + &show(245.0, 670.0, 16.0, "Their Street 5")
+            + &show(235.0, 650.0, 16.0, "12345 Their Town")
+            + &show(238.0, 630.0, 16.0, "www.example.com");
+        let body = show_lines(
+            72.0,
+            560.0,
+            &["Then there is body text, a lot smaller and much longer than that."; 8],
+        );
+        let markdown = open(pages(&[title + &body]))
+            .reflow()
+            .expect("pages should be readable")
+            .markdown;
+        let blocks: Vec<&str> = markdown.split("\n\n").collect();
+        assert_eq!(blocks[0], "# The Title Of It All");
+        assert_eq!(
+            blocks[1],
+            "Someone's Name\\\nTheir Street 5\\\n12345 Their Town\\\nwww.example.com"
+        );
+    }
+
+    #[test]
+    fn names_below_each_other_are_not_a_paragraph() {
+        let names = [
+            "Ada Lovelace",
+            "Grace Hopper",
+            "Alan Turing",
+            "Mary Shaw",
+            "Karen Jones",
+            "Barbara Liskov",
+            "Edsger Dijkstra",
+        ];
+        let page = show_lines(72.0, 700.0, &names)
+            + &show_lines(
+                72.0,
+                500.0,
+                &["Prose that goes all the way across the page to show how wide it is."; 4],
+            );
+        let markdown = open(pages(&[page]))
+            .reflow()
+            .expect("pages should be readable")
+            .markdown;
+        assert!(markdown.starts_with(&names.join("\\\n")), "{markdown}");
+    }
+
+    #[test]
     fn columns_become_paragraphs() {
         let markdown = open(pages(&[two_columns()]))
             .reflow()
@@ -1530,5 +1578,136 @@ mod right_to_left {
             false,
         )])]));
         assert_eq!(doc.text(0).search("\u{3BF}\u{3B4}\u{3BF}\u{3C2}").len(), 1);
+    }
+}
+
+mod figures {
+    use std::fmt::Write as _;
+
+    use super::*;
+    use crate::render::pages::Figure;
+
+    /// A caption, a plot with labels on its axis above it, and prose around.
+    fn plot() -> String {
+        show_lines(
+            72.0,
+            740.0,
+            &[
+                "Prose before the figure that runs all the way across the page",
+                "so that it cannot be taken for a label of anything at all.",
+            ],
+        ) + "0 0 1 RG 2 w 100 500 m 150 560 200 540 250 600 c S \n\
+             100 500 m 160 520 l S 160 520 m 200 610 l S 200 610 m 300 640 l S \n\
+             0 0 0 RG 1 w 100 500 m 100 650 l S 100 500 m 300 500 l S \n"
+            + &show(88.0, 500.0, 7.0, "0")
+            + &show(82.0, 640.0, 7.0, "150")
+            + &show(180.0, 490.0, 7.0, "Steps")
+            + &show(72.0, 460.0, 10.0, "Figure 1: How it went.")
+            + &show_lines(
+                72.0,
+                430.0,
+                &[
+                    "Prose after the figure that runs all the way across the page",
+                    "so that it cannot be taken for a label of anything at all.",
+                ],
+            )
+    }
+
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::as_conversions
+    )]
+    fn to_px(value: f32) -> u32 {
+        value.round() as u32
+    }
+
+    fn reflow(page: String) -> (PagedDocument, Reflowed) {
+        let doc = open(pages(&[page]));
+        let text = doc.reflow().expect("pages should be readable");
+        (doc, text)
+    }
+
+    #[test]
+    fn a_plot_is_a_picture_between_the_paragraphs_around_it() {
+        let (_, text) = reflow(plot());
+        let blocks: Vec<&str> = text.markdown.trim_end().split("\n\n").collect();
+        assert_eq!(blocks.len(), 4, "{blocks:#?}");
+        assert!(blocks[0].starts_with("Prose before"), "{blocks:#?}");
+        assert_eq!(blocks[1], "![figure on page 1](figure:0)");
+        assert_eq!(blocks[2], "Figure 1: How it went.");
+        assert!(blocks[3].starts_with("Prose after"), "{blocks:#?}");
+
+        // The labels are part of the picture.
+        let [Figure { page: 0, rect }] = text.figures[..] else {
+            panic!("{:?}", text.figures);
+        };
+        assert!(rect.x0 < 86.0 && rect.x1 > 300.0, "{rect:?}");
+        assert!(
+            rect.y0 < 792.0 - 640.0 && rect.y1 > 792.0 - 492.0,
+            "{rect:?}"
+        );
+        assert!(rect.y1 < 792.0 - 470.0, "without the caption: {rect:?}");
+    }
+
+    #[test]
+    fn a_figure_is_drawn_on_its_own() {
+        let (doc, text) = reflow(plot());
+        let figure = text.figures[0];
+        let image = doc
+            .render_figure(&figure, 400, Paper::Original)
+            .expect("the page should draw");
+        assert!(image.width().abs_diff(400) <= 1, "{}", image.width());
+        let aspect = figure.rect.height() / figure.rect.width();
+        assert!(image.height().abs_diff(to_px(400.0 * aspect)) <= 2);
+        let blue = image
+            .pixels()
+            .filter(|pixel| pixel.0[2] > 200 && pixel.0[0] < 60)
+            .count();
+        assert!(blue > 300, "{blue} blue pixels");
+    }
+
+    #[test]
+    fn tables_and_boxes_around_text_are_not_figures() {
+        let mut table = String::from("1 w ");
+        for row in 0_u8..6 {
+            let y = 700.0 - f32::from(row) * 20.0;
+            let _ = write!(table, "72 {y} m 400 {y} l S ");
+        }
+        for column in 0_u8..5 {
+            let x = 72.0 + f32::from(column) * 82.0;
+            let _ = write!(table, "{x} 600 m {x} 700 l S ");
+        }
+        for row in 0_u8..5 {
+            for column in 0_u8..4 {
+                let (x, y) = (f32::from(column) * 82.0, f32::from(row) * 20.0);
+                table += &show(80.0 + x, 686.0 - y, 10.0, &format!("{row}{column}"));
+            }
+        }
+        let (_, text) = reflow(table);
+        assert_eq!(text.figures, []);
+        assert!(text.markdown.contains("43"), "{}", text.markdown);
+
+        // Boxes with rounded corners, around a lot of text and very little.
+        for (bottom, lines) in [(630, 6), (700, 1)] {
+            let note = format!(
+                "1 w 60 {} m 60 720 l 60 730 70 730 80 730 c 500 730 l 510 730 510 720 \
+                 510 710 c 510 {bottom} l S ",
+                bottom + 10
+            )
+            .repeat(4)
+                + &show_lines(
+                    72.0,
+                    710.0,
+                    &vec!["A note in a box with rounded corners, which is made of curves"; lines],
+                );
+            let (_, text) = reflow(note);
+            assert_eq!(text.figures, []);
+            assert!(
+                text.markdown.starts_with("A note in a box"),
+                "{}",
+                text.markdown
+            );
+        }
     }
 }

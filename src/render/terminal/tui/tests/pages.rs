@@ -406,3 +406,34 @@ fn a_smaller_window_keeps_the_page() {
     reader.press("+ + -");
     assert_eq!(reader.page(), Some(3));
 }
+
+#[test]
+fn the_text_of_a_pdf_shows_its_figures_in_either_colors() {
+    let mut builder = Builder::new();
+    let drawing = "0 0 1 RG 2 w 100 500 m 150 560 200 540 250 600 c S \
+                   100 500 m 160 620 l S 160 620 m 200 510 l S 200 510 m 300 640 l S ";
+    let text = show_lines(72.0, 700.0, &["Something to read before the figure."])
+        + drawing
+        + &show(72.0, 460.0, 10.0, "Figure 1: How it went.");
+    let page = builder.page(&text, LETTER, "");
+    let mut reader = Reader::with(
+        opened_pdf(builder.finish(&[page], "")),
+        narrow(),
+        Some(kitty()),
+    );
+    reader.settle();
+    reader.press("p");
+    reader.settle();
+    assert_eq!(reader.app.tab().view, View::Rendered);
+    let [figure] = &reader.app.tab().layout.figures[..] else {
+        panic!("{}", reader.screen());
+    };
+    // 200 points, 5 to a cell.
+    assert!((38..=44).contains(&figure.cols), "{}", figure.cols);
+    let themed = reader.app.tab().figure_keys.clone();
+
+    reader.press("i");
+    reader.settle();
+    assert_eq!(reader.app.tab().layout.figures.len(), 1);
+    assert_ne!(reader.app.tab().figure_keys, themed);
+}

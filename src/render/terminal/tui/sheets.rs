@@ -7,10 +7,11 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::TryRecvError;
 
-use crate::render::pages::{self, Link, PagedDocument, Rect};
+use crate::render::pages::{self, Figure, Link, PagedDocument, Rect};
 use crate::render::terminal::layout::sanitize;
 use crate::render::terminal::lines::{LaidOut, Line};
 use crate::render::terminal::model::{OutlineItem, RenderedDoc};
@@ -91,6 +92,8 @@ pub(super) struct Sheets {
     /// Identifies the text and theme a preview was made from. `None` for a
     /// document that came as pages.
     pub(super) made_from: Option<u64>,
+    /// Pictures the text refers to, once it has been read.
+    pub(super) figures: Arc<[Figure]>,
     pub(super) outline: Vec<OutlineItem>,
     /// How far down its page each outline entry points, from 0 to 1.
     depths: Vec<f32>,
@@ -123,6 +126,7 @@ impl Sheets {
             doc,
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             made_from,
+            figures: Arc::from([]),
             outline,
             depths,
             ruler: Vec::new(),

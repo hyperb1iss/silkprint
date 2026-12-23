@@ -4,8 +4,11 @@
 //! shaky, as with tables, the text is kept in its printed arrangement instead.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fmt::Write as _;
 use std::ops::Range;
 
+use super::figures;
+use super::geometry::Rect;
 use super::geometry::cast::{cell, count, index};
 use super::prose::{self, Join};
 use super::scan::Flow;
@@ -21,6 +24,8 @@ const HEADING_SCALE: f32 = 1.12;
 #[derive(Debug, Default)]
 pub(super) struct Page {
     lines: Vec<Line>,
+    /// Figures, and the line each of them goes in front of.
+    figures: Vec<(usize, Rect)>,
     /// Extent of the page across its lines.
     across: (f32, f32),
 }
@@ -42,15 +47,27 @@ struct Line {
 }
 
 impl Page {
-    pub fn new(text: &PageText, (width, height): (f32, f32)) -> Self {
+    pub fn new(text: &PageText, (width, height): (f32, f32), figures: &[Rect]) -> Self {
+        let in_figure = |line: &Rect| figures.iter().any(|f| figures::contains(f, line));
         // Lines come sorted by how common their direction is. Text running any
         // other way is a margin stamp or a rotated label.
         let Some(flow) = text.lines().next().map(|line| line.flow()) else {
-            return Self::default();
+            return Self {
+                figures: figures.iter().map(|figure| (0, *figure)).collect(),
+                ..Self::default()
+            };
         };
-        let lines = text
-            .lines()
-            .take_while(|line| line.flow() == flow)
+        let kept = || {
+            text.lines()
+                .take_while(|line| line.flow() == flow)
+                .filter(|line| !in_figure(&line.rect()))
+        };
+        let boxes: Vec<Rect> = kept().map(|line| line.rect()).collect();
+        let figures = figures
+            .iter()
+            .map(|figure| (place_among(figure, &boxes), *figure))
+            .collect();
+        let lines = kept()
             .map(|line| {
                 let mut at = 0;
                 let words = line
@@ -83,17 +100,51 @@ impl Page {
             Flow::Left => (-height, 0.0),
             Flow::Up => (0.0, width),
         };
-        Self { lines, across }
+        Self {
+            lines,
+            figures,
+            across,
+        }
     }
 }
 
+/// The line a figure comes before: the first one under it. Failing that, it
+/// follows the last one over it.
+fn place_among(figure: &Rect, lines: &[Rect]) -> usize {
+    let shares_column = |line: &Rect| line.x0 < figure.x1 && line.x1 > figure.x0;
+    let under = lines
+        .iter()
+        .position(|line| shares_column(line) && line.y1 > figure.y1);
+    under.unwrap_or_else(|| {
+        lines
+            .iter()
+            .rposition(|line| shares_column(line) && line.y0 < figure.y0)
+            .map_or(lines.len(), |line| line + 1)
+    })
+}
+
+/// A picture on one of the pages.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Figure {
+    pub page: usize,
+    pub rect: Rect,
+}
+
+impl Figure {
+    /// What images that stand for figures have for an address, before their
+    /// number.
+    pub const SCHEME: &str = "figure:";
+}
+
 /// A document's text as Markdown.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Reflowed {
     pub markdown: String,
     /// The line of `markdown`, counted from 1, where each page starts. A page
     /// that opens in the middle of a paragraph starts at the next one.
     pub page_lines: Vec<usize>,
+    /// What the images in `markdown` show; see [`Figure::SCHEME`].
+    pub figures: Vec<Figure>,
 }
 
 /// Writes the pages out as one Markdown document.
@@ -104,15 +155,24 @@ pub(super) fn reflow(pages: &[Page], outline: &[OutlineEntry]) -> Reflowed {
     let mut firsts = Vec::with_capacity(pages.len());
     for (number, page) in pages.iter().enumerate() {
         firsts.push(draft.blocks.len());
-        let kept: Vec<&Line> = page
+        let (numbers, kept): (Vec<usize>, Vec<&Line>) = page
             .lines
             .iter()
             .enumerate()
             .filter(|(line, _)| !skipped.contains(&(number, *line)))
-            .map(|(_, line)| line)
-            .collect();
+            .unzip();
+        let mut waiting = page.figures.iter().peekable();
         let mut region = None;
-        for lines in paragraphs(&kept) {
+        let mut at = 0;
+        let groups: Vec<&[&Line]> = paragraphs(&kept).collect();
+        for (group, lines) in groups.iter().enumerate() {
+            while let Some((_, rect)) = waiting.next_if(|(line, _)| *line <= numbers[at]) {
+                draft.figure(Figure {
+                    page: number,
+                    rect: *rect,
+                });
+            }
+            at += lines.len();
             let first = lines[0];
             if region != Some(first.region) {
                 region = Some(first.region);
@@ -123,10 +183,16 @@ pub(super) fn reflow(pages: &[Page], outline: &[OutlineEntry]) -> Reflowed {
                     .fold(f32::NEG_INFINITY, f32::max);
                 draft.enter_column(right);
             }
-            draft.add(number, lines);
+            draft.add(number, lines, is_stacked(&groups, group));
+        }
+        for (_, rect) in waiting {
+            draft.figure(Figure {
+                page: number,
+                rect: *rect,
+            });
         }
     }
-    let (markdown, lines) = write(&draft.blocks);
+    let (markdown, lines) = write(&draft.blocks, &draft.figures);
     let last = lines.last().copied().unwrap_or(1);
     let page_lines = firsts
         .into_iter()
@@ -135,6 +201,7 @@ pub(super) fn reflow(pages: &[Page], outline: &[OutlineEntry]) -> Reflowed {
     Reflowed {
         markdown,
         page_lines,
+        figures: draft.figures,
     }
 }
 
@@ -145,6 +212,8 @@ enum Block {
         text: String,
     },
     Paragraph(String),
+    /// Short lines right below each other, such as an address or names.
+    Stack(Vec<String>),
     Item {
         depth: usize,
         marker: String,
@@ -152,19 +221,27 @@ enum Block {
     },
     /// Text whose arrangement matters: code and tables.
     Verbatim(Vec<String>),
+    /// Index into the figures.
+    Figure(usize),
 }
 
 /// The document so far.
 struct Draft<'a> {
     style: &'a Style,
     blocks: Vec<Block>,
+    figures: Vec<Figure>,
     /// The last body paragraph, while it might go on in the next column.
     cut: Option<Cut>,
+    /// The last block and its line, while more might be stacked below it.
+    stacked: Option<(usize, Place)>,
     /// Right edge of the current column.
     right: f32,
     /// Where the items of the current list start, one entry per level.
     indents: Vec<f32>,
 }
+
+/// Page, region, baseline and size of a line.
+type Place = (usize, usize, f32, f32);
 
 struct Cut {
     block: usize,
@@ -190,6 +267,30 @@ fn paragraphs<'a>(lines: &'a [&'a Line]) -> impl Iterator<Item = &'a [&'a Line]>
             false
         }
     })
+}
+
+/// Whether a line follows one of the same size without any extra space.
+fn is_right_below(base: f32, size: f32, line: &Line) -> bool {
+    (size - line.size).abs() < size * 0.05 && line.base > base && line.base - base < size * 1.6
+}
+
+/// Whether a paragraph is one of at least three set right below each other, such as an address on a title page. Headings don't come so.
+fn is_stacked(groups: &[&[&Line]], at: usize) -> bool {
+    let follows = |below: usize| {
+        let pair = below
+            .checked_sub(1)
+            .map(|above| (groups[above], groups.get(below)));
+        matches!(
+            pair,
+            Some(([.., above], Some([line, ..])))
+                if above.region == line.region && is_right_below(above.base, above.size, line)
+        )
+    };
+    if follows(at) {
+        follows(at + 1) || follows(at - 1)
+    } else {
+        follows(at + 1) && follows(at + 2)
+    }
 }
 
 /// Document-wide measurements that turn sizes into structure.
@@ -316,7 +417,13 @@ impl Style {
             .map(|(_, level)| *level)
     }
 
-    fn heading_level(&self, page: usize, lines: &[&Line], text: &str) -> Option<u8> {
+    fn heading_level(
+        &self,
+        page: usize,
+        lines: &[&Line],
+        text: &str,
+        is_stacked: bool,
+    ) -> Option<u8> {
         let first = lines.first()?;
         let length = text.chars().count();
         if first.mono
@@ -329,6 +436,9 @@ impl Style {
         }
         if let Some(level) = self.outline_level(page, text) {
             return Some(level);
+        }
+        if is_stacked {
+            return None;
         }
         if self.is_large(first.size) {
             return self
@@ -419,7 +529,9 @@ impl<'a> Draft<'a> {
         Self {
             style,
             blocks: Vec::new(),
+            figures: Vec::new(),
             cut: None,
+            stacked: None,
             right: 0.0,
             indents: Vec::new(),
         }
@@ -433,7 +545,13 @@ impl<'a> Draft<'a> {
         }
     }
 
-    fn add(&mut self, page: usize, lines: &[&Line]) {
+    fn figure(&mut self, figure: Figure) {
+        self.blocks.push(Block::Figure(self.figures.len()));
+        self.figures.push(figure);
+    }
+
+    /// `is_stacked` is for lines with others right above and below them.
+    fn add(&mut self, page: usize, lines: &[&Line], is_stacked: bool) {
         let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
             return;
         };
@@ -446,13 +564,13 @@ impl<'a> Draft<'a> {
         }
 
         let text = self.style.flow(lines);
-        if let Some(level) = self.style.heading_level(page, lines, &text) {
+        if let Some(level) = self.style.heading_level(page, lines, &text, is_stacked) {
             self.indents.clear();
             self.cut = None;
             self.blocks.push(Block::Heading { level, text });
             return;
         }
-        if self.resume(first, &text) {
+        if self.resume(first, &text) || self.stack(page, lines, &text, is_stacked) {
             return;
         }
 
@@ -506,6 +624,45 @@ impl<'a> Draft<'a> {
         };
         self.style.append(earlier, text, None);
         self.cut = None;
+        true
+    }
+
+    /// Adds a short line to the one right above it. Remembers it for the next
+    /// one either way.
+    fn stack(&mut self, page: usize, lines: &[&Line], text: &str, is_stacked: bool) -> bool {
+        let above = self.stacked.take();
+        let [line] = lines else {
+            return false;
+        };
+        let is_short = is_stacked
+            || line.end - line.start < (self.right - line.start) * 0.6
+            || self.right - line.start < line.size * 12.0;
+        if !is_short || is_caption(text) || item(line, text).is_some() {
+            return false;
+        }
+        let place = (page, line.region, line.base, line.size);
+        let Some((block, (page, region, base, size))) = above.filter(|above| {
+            // Something else may have come between them, such as a figure.
+            above.0 + 1 == self.blocks.len()
+        }) else {
+            self.stacked = Some((self.blocks.len(), place));
+            return false;
+        };
+        let is_below = (page, region) == (place.0, place.1) && is_right_below(base, size, line);
+        if !is_below {
+            self.stacked = Some((self.blocks.len(), place));
+            return false;
+        }
+        let earlier = &mut self.blocks[block];
+        match earlier {
+            Block::Stack(lines) => lines.push(text.to_owned()),
+            Block::Paragraph(first) => {
+                *earlier = Block::Stack(vec![std::mem::take(first), text.to_owned()]);
+            }
+            _ => return false,
+        }
+        self.cut = None;
+        self.stacked = Some((block, place));
         true
     }
 
@@ -564,7 +721,7 @@ fn ends_sentence(text: &str) -> bool {
 }
 
 /// `Figure 3: ...` and the like, which float between unrelated paragraphs.
-fn is_caption(text: &str) -> bool {
+pub(super) fn is_caption(text: &str) -> bool {
     let mut words = text.split(' ');
     let label = words.next().unwrap_or_default().to_lowercase();
     let number = words.next().unwrap_or_default();
@@ -572,7 +729,11 @@ fn is_caption(text: &str) -> bool {
         label.as_str(),
         "figure" | "fig." | "table" | "listing" | "algorithm"
     ) && number.starts_with(|c: char| c.is_ascii_digit())
-        && number.ends_with([':', '.'])
+        && (number.ends_with([':', '.'])
+            || matches!(
+                words.next(),
+                Some("|" | ":" | "-" | "\u{2013}" | "\u{2014}")
+            ))
 }
 
 /// Splits a list item into its Markdown marker and text.
@@ -793,7 +954,11 @@ fn edge_lines(number: usize, page: &Page) -> Vec<Candidate> {
                 rows += 1;
                 last = content.base;
             }
-            if rows > 2 || (content.base - edge).abs() > zone {
+            // Small pages can be printed on large sheets. A number that is the
+            // page's own is one wherever that puts it.
+            let is_own_number =
+                rows == 1 && content.text.parse::<usize>().is_ok_and(|n| n == number + 1);
+            if rows > 2 || ((content.base - edge).abs() > zone && !is_own_number) {
                 break;
             }
             // Dots lead from a title to its page in a table of contents.
@@ -1028,7 +1193,7 @@ fn is_roman(text: &str) -> bool {
 }
 
 /// The blocks as Markdown, and the line each one starts on.
-fn write(blocks: &[Block]) -> (String, Vec<usize>) {
+fn write(blocks: &[Block], figures: &[Figure]) -> (String, Vec<usize>) {
     let mut out = String::new();
     let mut starts = Vec::with_capacity(blocks.len());
     let mut line = 1;
@@ -1064,6 +1229,14 @@ fn write(blocks: &[Block]) -> (String, Vec<usize>) {
                 out.push_str(&text[words.len()..]);
             }
             Block::Paragraph(text) => out.push_str(&escape(text)),
+            Block::Stack(lines) => {
+                let lines: Vec<String> = lines.iter().map(|line| escape(line)).collect();
+                out.push_str(&lines.join("\\\n"));
+            }
+            Block::Figure(number) => {
+                let page = figures[*number].page + 1;
+                let _ = write!(out, "![figure on page {page}]({}{number})", Figure::SCHEME);
+            }
             Block::Item {
                 depth,
                 marker,
@@ -1435,12 +1608,15 @@ mod tests {
     #[test]
     fn any_text_reads_back_unchanged() {
         for text in hostile_texts().filter(|text| !text.is_empty()) {
-            let paragraph = write(&[Block::Paragraph(text.clone())]).0;
+            let paragraph = write(&[Block::Paragraph(text.clone())], &[]).0;
             assert_eq!(read_back(&paragraph), [text.as_str()], "{paragraph}");
-            let heading = write(&[Block::Heading {
-                level: 2,
-                text: text.clone(),
-            }])
+            let heading = write(
+                &[Block::Heading {
+                    level: 2,
+                    text: text.clone(),
+                }],
+                &[],
+            )
             .0;
             assert_eq!(read_back(&heading), [text], "{heading}");
         }
@@ -1471,7 +1647,7 @@ mod tests {
                 text,
             }));
             blocks.push(Block::Paragraph("After.".to_owned()));
-            let markdown = write(&blocks).0;
+            let markdown = write(&blocks, &[]).0;
             let shown = read_back(&markdown);
             assert_eq!(shown[0], "Before.", "{markdown}");
             assert_eq!(shown[1..=printed.len()], printed, "{markdown}");

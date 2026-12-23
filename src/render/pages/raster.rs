@@ -63,6 +63,22 @@ pub(super) fn raster_size(page: (f32, f32), width_px: u32) -> (u32, u32) {
     (round(width).max(1), round(width * aspect).max(1))
 }
 
+/// How wide a page has to be for a `share` of it to be `width_px` wide.
+pub(super) fn enlarged(width_px: u32, share: f32) -> u32 {
+    round((pixels(width_px) / share).min(MAX_RASTER_SIDE)).max(1)
+}
+
+/// The part of a page inside `rect`.
+pub(super) fn cut(page: &RgbaImage, rect: &Rect, page_width: f32) -> RgbaImage {
+    let scale = pixels(page.width()) / page_width;
+    // Whole pixels only: the ones a photo ends in are mixed with the paper.
+    let start = |value: f32| round((value * scale).ceil());
+    let length = |from: f32, to: f32| round((to * scale).floor()).saturating_sub(start(from));
+    let (width, height) = (length(rect.x0, rect.x1), length(rect.y0, rect.y1));
+    let (left, top) = (start(rect.x0), start(rect.y0));
+    image::imageops::crop_imm(page, left, top, width.max(1), height.max(1)).to_image()
+}
+
 /// Draws a page onto white paper.
 pub(super) fn draw<'a>(
     engine: &Engine<'a>,

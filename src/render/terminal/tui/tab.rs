@@ -496,6 +496,7 @@ impl TabState {
                 let lines = text.markdown.lines().count();
                 if let Some(sheets) = &mut self.sheets {
                     sheets.align_with_lines(&text.page_lines, lines);
+                    sheets.figures = text.figures.into();
                 }
                 self.update(text.markdown);
                 // All of it is new, which is not worth pointing out.
