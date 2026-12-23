@@ -18,9 +18,16 @@ pub fn parse_rows(source: &str) -> Option<Vec<Vec<String>>> {
         None => (sniff_delimiter(source), source),
     };
     let rows = records(source, delimiter, usize::MAX)?;
-    rows.iter()
-        .any(|row| row.iter().any(|cell| !cell.is_empty()))
-        .then_some(rows)
+    let has_text = rows.iter().flatten().any(|cell| !cell.is_empty());
+    (has_text && !is_mostly_gaps(&rows)).then_some(rows)
+}
+
+/// Whether filling the rows up to the widest one takes far more cells than
+/// there are. One long line among thousands of short ones would need millions.
+fn is_mostly_gaps(rows: &[Vec<String>]) -> bool {
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let cells: usize = rows.iter().map(Vec::len).sum();
+    width.saturating_mul(rows.len()) > cells.max(50_000).saturating_mul(8)
 }
 
 /// Excel's `sep=;` first line, which names the delimiter outright.
@@ -129,6 +136,14 @@ mod tests {
         let rows = parse_rows("name,note\nalpha,\"hello, \"\"world\"\"\"\n").expect("rows");
 
         assert_eq!(rows[1], ["alpha", "hello, \"world\""]);
+    }
+
+    #[test]
+    fn one_long_row_does_not_widen_thousands_of_short_ones() {
+        let ragged = "a,".repeat(5000) + &"\na".repeat(5000);
+        assert_eq!(parse_rows(&ragged), None);
+        let uneven = "a,b,c\n".to_string() + &"a\n".repeat(5000);
+        assert_eq!(parse_rows(&uneven).expect("rows").len(), 5001);
     }
 
     #[test]
