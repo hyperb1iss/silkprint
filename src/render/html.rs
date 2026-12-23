@@ -201,12 +201,20 @@ fn emit_element(
         "ul" => emit_list("list", node, out, images, warnings),
         "ol" => emit_list("enum", node, out, images, warnings),
 
+        // ─── Disclosure ──────────────────────────────────────────
+        // Paper can't fold, so the summary is a line above the details.
+        "summary" => {
+            out.push('\n');
+            emit_call("strong", node, out, images, warnings, ctx);
+            out.push_str("\n\n");
+        }
+
         // ─── Transparent wrappers ────────────────────────────────
         // Table section wrappers, stray row/cell elements, list items
         // outside list context, spans, and structural html/head/body
         // all just pass through to their children.
-        "thead" | "tbody" | "tfoot" | "tr" | "td" | "th" | "li" | "span" | "html" | "head"
-        | "body" => {
+        "thead" | "tbody" | "tfoot" | "tr" | "td" | "th" | "li" | "span" | "details" | "html"
+        | "head" | "body" => {
             emit_children(node, out, images, warnings, ctx);
         }
 
@@ -523,6 +531,18 @@ mod tests {
         let sup = emit_html_inline("<sup>n</sup>", &images(), &mut w);
         assert!(sub.contains("#sub[2]"), "got: {sub}");
         assert!(sup.contains("#super[n]"), "got: {sup}");
+    }
+
+    #[test]
+    fn details_show_their_summary_and_content() {
+        let mut w = WarningCollector::new();
+        let result = emit_html_block(
+            "<details><summary>More</summary><p>Hidden</p></details>",
+            &images(),
+            &mut w,
+        );
+        assert_eq!(result, "\n#strong[More];\n\nHidden\n");
+        assert!(w.is_empty(), "{:?}", w.warnings());
     }
 
     #[test]
