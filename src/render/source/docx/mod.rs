@@ -14,7 +14,7 @@ use super::markup::{Align, Block, Inlines, Link, Piece, Style, to_markdown};
 use super::table::{Cell, build_table};
 use super::{Assets, Converted, Malformed, Metadata, omml, text, xml};
 use assemble::{Flat, assemble, promote_headings};
-use numbering::Numbering;
+use numbering::{Number, Numbering};
 use styles::{Look, ParagraphStyle, Role, Styles};
 
 const FORMAT: &str = "a Word document";
@@ -374,8 +374,17 @@ impl Line {
         self.visible > 0 && self.code == self.visible && self.parts.is_empty()
     }
 
-    fn is_contents_entry(&self) -> bool {
-        self.visible > 0 && self.contents_links == self.visible
+    /// Whether this is a line of the table of contents: a link to a heading, or
+    /// a heading's text and the page it's on.
+    fn is_contents_entry(&self, role: Option<Role>) -> bool {
+        let last = self.typed.split_whitespace().last().unwrap_or_default();
+        let is_page = !last.is_empty()
+            && (last.chars().all(|ch| ch.is_ascii_digit())
+                || last
+                    .chars()
+                    .all(|ch| "ivxlc".contains(ch.to_ascii_lowercase())));
+        self.visible > 0
+            && (self.contents_links == self.visible || role == Some(Role::Contents) && is_page)
     }
 
     /// The size most of the paragraph is set in.
@@ -443,16 +452,12 @@ impl Reader<'_, '_> {
         let style = self
             .styles
             .paragraph(settings.and_then(|settings| val(settings, "pStyle")));
-        if style.role == Some(Role::Contents) {
-            drop_contents_label(out);
-            return;
-        }
         // A field left open would swallow the rest of the document.
         self.fields.clear();
         let mut line = Line::default();
         self.inline(node, &style.look, None, &mut line, depth);
         let boxes = std::mem::take(&mut self.boxes);
-        if line.is_contents_entry() {
+        if line.is_contents_entry(style.role) {
             drop_contents_label(out);
             return;
         }
@@ -489,7 +494,11 @@ impl Reader<'_, '_> {
         }
 
         let is_code = line.is_code() || role == Some(Role::Code) && line.parts.is_empty();
-        if is_code && number.is_none() && !matches!(role, Some(Role::Heading(_) | Role::Title)) {
+        let is_heading = matches!(
+            role,
+            Some(Role::Heading(_) | Role::Title | Role::ContentsTitle)
+        );
+        if is_code && number.is_none() && !is_heading {
             out.push(Flat::Code(std::mem::take(&mut line.typed)));
             out.extend(boxes.into_iter().map(Flat::Block));
             return;
@@ -497,22 +506,10 @@ impl Reader<'_, '_> {
 
         let size = line.size();
         let mut parts = line.finish().into_iter().peekable();
-        if let Some(Role::Heading(_) | Role::Title) = role
+        if is_heading
             && let Some(Part::Line(content)) = parts.next_if(|part| matches!(part, Part::Line(_)))
         {
-            let mut heading = Inlines::default();
-            if let Some(label) = number.as_ref().and_then(|number| number.label.as_deref()) {
-                let label = Piece::Text(format!("{label} "));
-                heading.push(label, Style::default(), None);
-            }
-            heading.0.extend(content.0.into_iter().map(|mut run| {
-                run.style.bold = false;
-                run
-            }));
-            out.push(match role {
-                Some(Role::Heading(level)) => Flat::Heading(level, heading),
-                _ => Flat::Title(heading),
-            });
+            out.push(heading(content, role, number.as_ref()));
         } else if let Some(number) = number {
             let mut blocks: Vec<Block> = parts.by_ref().map(Part::into_block).collect();
             blocks.extend(boxes);
@@ -966,6 +963,23 @@ fn trim_code(line: Inlines) -> Inlines {
     out
 }
 
+fn heading(content: Inlines, role: Option<Role>, number: Option<&Number>) -> Flat {
+    let mut line = Inlines::default();
+    if let Some(label) = number.and_then(|number| number.label.as_deref()) {
+        let label = Piece::Text(format!("{label} "));
+        line.push(label, Style::default(), None);
+    }
+    line.0.extend(content.0.into_iter().map(|mut run| {
+        run.style.bold = false;
+        run
+    }));
+    match role {
+        Some(Role::Heading(level)) => Flat::Heading(level, line),
+        Some(Role::ContentsTitle) => Flat::ContentsTitle(line),
+        _ => Flat::Title(line),
+    }
+}
+
 fn place_picture(alt: &str, src: String, alone: bool, href: Option<&Link>, line: &mut Line) {
     let alt = alt.split_whitespace().collect::<Vec<_>>().join(" ");
     if alone {
@@ -999,21 +1013,23 @@ fn list_of(settings: Option<Node<'_, '_>>, style: &ParagraphStyle) -> Option<(St
 
 /// Remove the line that introduced a table of contents left out.
 fn drop_contents_label(out: &mut Vec<Flat>) {
-    let last = out
+    let Some(last) = out
         .iter()
-        .rposition(|flat| !matches!(flat, Flat::Anchor(_)));
-    let label = last.and_then(|last| match &out[last] {
+        .rposition(|flat| !matches!(flat, Flat::Anchor(_)))
+    else {
+        return;
+    };
+    let is_label = match &out[last] {
+        Flat::ContentsTitle(_) => true,
         Flat::Heading(_, content) | Flat::Title(content) | Flat::Paragraph { content, .. } => {
-            Some((last, content.plain().to_lowercase()))
+            matches!(
+                content.plain().to_lowercase().trim_end_matches(':'),
+                "contents" | "table of contents"
+            )
         }
-        _ => None,
-    });
-    if let Some((last, label)) = label
-        && matches!(
-            label.trim_end_matches(':'),
-            "contents" | "table of contents"
-        )
-    {
+        _ => false,
+    };
+    if is_label {
         out.remove(last);
     }
 }

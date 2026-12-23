@@ -17,8 +17,10 @@ pub enum Role {
     Heading(u8),
     Quote,
     Code,
-    /// An entry in the table of contents, or its heading.
+    /// An entry in the table of contents.
     Contents,
+    /// The heading of the table of contents.
+    ContentsTitle,
     /// Ordinary text, even if it builds on a style with another role.
     Text,
 }
@@ -204,13 +206,18 @@ impl Styles {
     pub fn paragraph(&self, id: Option<&str>) -> ParagraphStyle {
         let id = id.or(self.default_paragraph.as_deref());
         let mut out = ParagraphStyle::default();
-        for definition in self.chain(id) {
+        for (depth, definition) in self.chain(id).enumerate() {
             out.look = out.look.over(definition.look);
             out.indent = out.indent.or(definition.indent);
             if out.number.is_none() {
                 out.number.clone_from(&definition.number);
             }
-            out.role = out.role.or_else(|| role(definition));
+            // Subtitles, authors, and dates build on the title for its looks.
+            let inherits =
+                |role: &Role| !matches!(role, Role::Title | Role::Contents | Role::ContentsTitle);
+            out.role = out
+                .role
+                .or_else(|| role(definition).filter(|role| depth == 0 || inherits(role)));
         }
         // Some programs refer to Word's own styles without defining them.
         if let Some(id) = id
@@ -268,7 +275,8 @@ fn role_by_name(name: &str) -> Option<Role> {
     }
     match name {
         "title" => Some(Role::Title),
-        "toc heading" | "tocheading" | "table of figures" => Some(Role::Contents),
+        "toc heading" | "tocheading" => Some(Role::ContentsTitle),
+        "table of figures" => Some(Role::Contents),
         "quote" | "intense quote" | "block text" | "quotations" | "intensequote" => {
             Some(Role::Quote)
         }

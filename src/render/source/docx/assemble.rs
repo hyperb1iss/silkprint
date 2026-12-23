@@ -13,6 +13,8 @@ use super::numbering::Number;
 pub enum Flat {
     Title(Inlines),
     Heading(u8, Inlines),
+    /// A heading for the table of contents, unless there is none.
+    ContentsTitle(Inlines),
     Paragraph {
         content: Inlines,
         indent: i64,
@@ -144,6 +146,10 @@ pub fn assemble(flats: Vec<Flat>) -> Vec<Block> {
             Flat::Title(content) => out.push(Block::Heading { level: 1, content }),
             Flat::Heading(level, content) => out.push(Block::Heading {
                 level: (level + below).min(6),
+                content,
+            }),
+            Flat::ContentsTitle(content) => out.push(Block::Heading {
+                level: 1 + below,
                 content,
             }),
             Flat::Paragraph {

@@ -110,6 +110,61 @@ fn styles_and_runs_become_formatting() {
 }
 
 #[test]
+fn styles_that_build_on_the_title_are_text() {
+    let styles = "
+        <w:style w:type='paragraph' w:styleId='Title'><w:name w:val='Title'/><w:basedOn w:val='Normal'/></w:style>
+        <w:style w:type='paragraph' w:styleId='Subtitle'><w:name w:val='Subtitle'/><w:basedOn w:val='Title'/></w:style>
+        <w:style w:type='paragraph' w:styleId='Author'><w:name w:val='Author'/><w:basedOn w:val='Title'/></w:style>
+        <w:style w:type='paragraph' w:styleId='Part'><w:name w:val='Part'/><w:basedOn w:val='heading1'/></w:style>
+        <w:style w:type='paragraph' w:styleId='heading1'><w:name w:val='heading 1'/></w:style>";
+    let body = [
+        p("<w:pStyle w:val='Title'/>", "Report"),
+        p("<w:pStyle w:val='Subtitle'/>", "In short"),
+        p("<w:pStyle w:val='Author'/>", "A. One"),
+        p("<w:pStyle w:val='Part'/>", "Start"),
+    ]
+    .concat();
+
+    let converted = Package::new(&body)
+        .with("word/styles.xml", "styles", styles)
+        .convert();
+
+    assert_eq!(
+        converted.body,
+        "# Report\n\nIn short\n\nA. One\n\n## Start\n"
+    );
+    assert_eq!(converted.metadata.title.as_deref(), Some("Report"));
+}
+
+#[test]
+fn only_entries_of_the_contents_are_left_out() {
+    let styles = format!(
+        "{STYLES}<w:style w:type='paragraph' w:styleId='TH'><w:name w:val='TOC Heading'/></w:style>"
+    );
+    let convert = |body: &[String]| {
+        Package::new(&body.concat())
+            .with("word/styles.xml", "styles", &styles)
+            .body()
+    };
+    let title = |text: &str| p("<w:pStyle w:val='TH'/>", text);
+    let entry = |text: &str| p("<w:pStyle w:val='TOC1'/>", text);
+
+    assert_eq!(
+        convert(&[
+            title("Inhalt"),
+            entry("Preface iv"),
+            entry("Intro 3"),
+            p("", "text")
+        ]),
+        "text\n"
+    );
+    assert_eq!(
+        convert(&[title("Notice"), entry("Not an entry."), p("", "text")]),
+        "# Notice\n\nNot an entry.\n\ntext\n"
+    );
+}
+
+#[test]
 fn lists_nest_count_and_continue() {
     let body = [
         item(1, 0, "one"),
