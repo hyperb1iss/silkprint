@@ -10,7 +10,7 @@ pub mod syntax;
 pub mod tmtheme;
 pub mod tokens;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::ThemeSource;
 use crate::error::SilkprintError;
@@ -43,10 +43,13 @@ pub fn load_theme(
     warnings: &mut WarningCollector,
 ) -> Result<ResolvedTheme, SilkprintError> {
     let toml_source = load_toml_source(source)?;
-    let tokens = parse_theme_toml(&toml_source, source)?;
+    let theme = parse_theme_toml(&toml_source, source)?;
 
     // Build inheritance chain and merge
-    let merged = resolve_inheritance(tokens, source)?;
+    let merged = resolve_inheritance(theme)?;
+    let merged: ThemeTokens = merged
+        .try_into()
+        .map_err(|e| invalid_theme(source, &toml_source, 0, format!("TOML parse error: {e}")))?;
 
     // Resolve colors: two-level resolution within [colors], then all fields
     let resolved = resolve_all_colors(merged);
@@ -97,56 +100,70 @@ fn load_toml_source(source: &ThemeSource) -> Result<String, SilkprintError> {
     }
 }
 
-/// Parse a TOML string into `ThemeTokens`.
+/// Parse a theme, and refuse one with anything in it that could be code.
 fn parse_theme_toml(
     toml_source: &str,
     source: &ThemeSource,
-) -> Result<ThemeTokens, SilkprintError> {
-    let invalid = |message: String, at: usize| {
-        let src_name = match source {
-            ThemeSource::BuiltIn(name) => format!("builtin:{name}"),
-            ThemeSource::Custom(path) => path.display().to_string(),
-            ThemeSource::Inline(_) => "inline".to_string(),
-        };
-        SilkprintError::ThemeInvalid {
-            src: miette::NamedSource::new(src_name, toml_source.to_string()),
-            span: (at, toml_source.len().min(at + 1) - at).into(),
-            message,
-        }
-    };
-    let theme: toml::Value =
-        toml::from_str(toml_source).map_err(|e| invalid(format!("TOML parse error: {e}"), 0))?;
+) -> Result<toml::Value, SilkprintError> {
+    let theme: toml::Value = toml::from_str(toml_source)
+        .map_err(|e| invalid_theme(source, toml_source, 0, format!("TOML parse error: {e}")))?;
     if let Some(value) = suspicious_value(&theme) {
-        return Err(invalid(
-            format!("{value:?} is not something a theme can use"),
-            toml_source.find(value).unwrap_or(0),
-        ));
+        let at = toml_source.find(value).unwrap_or(0);
+        let message = format!("{value:?} is not something a theme can use");
+        return Err(invalid_theme(source, toml_source, at, message));
     }
-    theme
-        .try_into()
-        .map_err(|e| invalid(format!("TOML parse error: {e}"), 0))
+    Ok(theme)
+}
+
+fn invalid_theme(
+    source: &ThemeSource,
+    toml_source: &str,
+    at: usize,
+    message: String,
+) -> SilkprintError {
+    let src_name = match source {
+        ThemeSource::BuiltIn(name) => format!("builtin:{name}"),
+        ThemeSource::Custom(path) => path.display().to_string(),
+        ThemeSource::Inline(_) => "inline".to_string(),
+    };
+    SilkprintError::ThemeInvalid {
+        src: miette::NamedSource::new(src_name, toml_source.to_string()),
+        span: (at, toml_source.len().min(at + 1) - at).into(),
+        message,
+    }
 }
 
 /// Find a value that means more than a color, a length or the name of a font.
 ///
 /// Themes end up in Typst source and a document can bring its own, so none of
-/// them may contain what it takes to call a function.
+/// them may contain what it takes to call a function, end a string, or start a
+/// comment that the document's text could close.
 fn suspicious_value(theme: &toml::Value) -> Option<&str> {
     fn check(value: &toml::Value) -> Option<&str> {
         match value {
             toml::Value::String(text) => {
                 let rest = text.strip_prefix('#').unwrap_or(text);
-                let is_plain = |ch: char| !ch.is_control() && !"#\"\\`$()[]{};".contains(ch);
-                (!rest.chars().all(is_plain)).then_some(text)
+                let is_plain = |ch: char| !ch.is_control() && !"#\"\\`$*()[]{};".contains(ch);
+                let is_fine = rest.chars().all(is_plain) && !rest.contains("//");
+                (!is_fine).then_some(text)
             }
             toml::Value::Array(values) => values.iter().find_map(check),
             toml::Value::Table(fields) => fields.values().find_map(check),
             _ => None,
         }
     }
-    // Nobody prints what a theme says about itself.
-    let sections = theme.as_table()?.iter().filter(|(name, _)| *name != "meta");
-    sections.map(|(_, section)| section).find_map(check)
+    let harmless = |section: &str, field: &str| {
+        // Nobody prints what a theme says about itself, and page numbers can
+        // have brackets around them.
+        section == "meta" || (section, field) == ("page_numbers", "format")
+    };
+    theme.as_table()?.iter().find_map(|(name, section)| {
+        let Some(fields) = section.as_table() else {
+            return check(section);
+        };
+        let fields = fields.iter().filter(|(field, _)| !harmless(name, field));
+        fields.map(|(_, value)| value).find_map(check)
+    })
 }
 
 /// Build the inheritance chain and merge themes bottom-up.
@@ -156,91 +173,41 @@ fn suspicious_value(theme: &toml::Value) -> Option<&str> {
 /// - Detect cycles
 /// - Cap depth at 5
 /// - Merge from deepest ancestor first
-fn resolve_inheritance(
-    tokens: ThemeTokens,
-    source: &ThemeSource,
-) -> Result<ThemeTokens, SilkprintError> {
-    if tokens.meta.extends.is_empty() {
-        return Ok(tokens);
-    }
+///
+/// Themes are merged as they were written, because a theme that extends another
+/// says only what's different.
+fn resolve_inheritance(theme: toml::Value) -> Result<toml::Value, SilkprintError> {
+    let about = |theme: &toml::Value, field: &str| {
+        let value = theme.get("meta").and_then(|meta| meta.get(field));
+        value.and_then(toml::Value::as_str).map(str::to_owned)
+    };
+    let mut names = vec![about(&theme, "name").unwrap_or_default()];
+    let mut chain = vec![theme];
 
-    // Build the inheritance chain
-    let mut chain: Vec<ThemeTokens> = vec![tokens];
-    let mut seen_names: HashSet<String> = HashSet::new();
-
-    // Add the root theme name
-    let root_name = chain[0].meta.name.clone();
-    if !root_name.is_empty() {
-        seen_names.insert(root_name);
-    }
-
-    loop {
-        let current = chain.last().ok_or_else(|| SilkprintError::ThemeCycle {
-            chain: "empty chain".to_string(),
-        })?;
-        let parent_name = current.meta.extends.clone();
-
-        if parent_name.is_empty() {
-            break;
-        }
-
-        // Cycle detection
-        if seen_names.contains(&parent_name) {
-            let names: Vec<String> = chain.iter().map(|t| t.meta.name.clone()).collect();
+    while let Some(parent) = chain.last().and_then(|theme| about(theme, "extends"))
+        && !parent.is_empty()
+    {
+        if names.contains(&parent) {
             return Err(SilkprintError::ThemeCycle {
-                chain: format!("{} -> {parent_name}", names.join(" -> ")),
+                chain: format!("{} -> {parent}", names.join(" -> ")),
             });
         }
-
-        // Depth check
         if chain.len() >= MAX_INHERITANCE_DEPTH {
-            let names: Vec<String> = chain.iter().map(|t| t.meta.name.clone()).collect();
             return Err(SilkprintError::ThemeInheritanceDepth {
                 chain: names.join(" -> "),
             });
         }
-
-        // Load the parent theme
-        let parent_source = ThemeSource::BuiltIn(parent_name.clone());
-        let parent_toml =
-            load_toml_source(&parent_source).map_err(|_| SilkprintError::ThemeNotFound {
-                name: parent_name.clone(),
-                suggestions: find_suggestions(&parent_name, &builtin::list_themes()),
-            })?;
-        let parent_tokens = parse_theme_toml(&parent_toml, source)?;
-
-        seen_names.insert(parent_name);
-        chain.push(parent_tokens);
+        let source = ThemeSource::BuiltIn(parent.clone());
+        chain.push(parse_theme_toml(&load_toml_source(&source)?, &source)?);
+        names.push(parent);
     }
 
-    // Merge from bottom up (deepest ancestor first)
-    // The chain is [child, parent, grandparent, ...]
-    // We reverse to get [grandparent, parent, child] and fold
-    chain.reverse();
-    let mut merged = chain.remove(0);
-    for descendant in chain {
-        merged = merge_tokens(merged, descendant);
-    }
-
-    Ok(merged)
-}
-
-/// Merge two theme token sets. The `child` overrides the `base` for any
-/// non-default field. Array fields (fallback chains) are REPLACED, not appended.
-#[allow(clippy::needless_pass_by_value)]
-fn merge_tokens(base: ThemeTokens, child: ThemeTokens) -> ThemeTokens {
-    // Re-serialize both to TOML Value, deep-merge, then deserialize back.
-    // This handles all field types correctly without manual per-field logic.
-    let base_val = toml::Value::try_from(&base);
-    let child_val = toml::Value::try_from(&child);
-
-    match (base_val, child_val) {
-        (Ok(mut b), Ok(c)) => {
-            deep_merge_toml(&mut b, &c);
-            b.try_into().unwrap_or(child)
-        }
-        _ => child, // If serialization fails, child wins
-    }
+    // From the deepest ancestor to the theme itself.
+    let merged = chain.into_iter().rev().reduce(|mut base, theme| {
+        deep_merge_toml(&mut base, &theme);
+        base
+    });
+    Ok(merged.unwrap_or_else(|| toml::Value::Table(toml::Table::new())))
 }
 
 /// Deep-merge TOML values. `overlay` values override `base` values.
@@ -531,10 +498,34 @@ mod tests {
             "[text]\nparagraph_gap = \"read(1)\"",
             "[code_block]\nborder_radius = \"{0pt}\"",
             "[fonts]\nbody_fallback = [\"Inter\", \"a\\nb\"]",
+            "[footnotes]\ntext_size = \"9pt /*\"",
+            "[footnotes]\ntext_size = \"9pt */\"",
+            "[footnotes]\ntext_size = \"9pt //\"",
         ] {
             let error = load(field).expect_err(field).to_string();
             assert_eq!(error, "Invalid theme configuration", "{field}");
         }
         assert!(load("[fonts]\nbody = \"PT Serif Caption, 2nd ed.\"").is_ok());
+        assert!(load("[page_numbers]\nformat = \"(1 / 1)\"").is_ok());
+    }
+
+    #[test]
+    fn a_theme_that_extends_another_says_only_what_differs() {
+        let theme = |fields: &str| {
+            let toml = format!("[meta]\nname = \"mine\"\nextends = \"nord\"\n{fields}");
+            let mut warnings = WarningCollector::new();
+            load_theme(&ThemeSource::Inline(toml), &mut warnings).map(|theme| theme.tokens)
+        };
+        let nord = load_theme(
+            &ThemeSource::BuiltIn("nord".to_string()),
+            &mut WarningCollector::new(),
+        );
+        let nord = nord.expect("built-in theme").tokens;
+        let mine = theme("[links]\ncolor = \"#ff00aa\"").expect("theme");
+        assert_eq!(mine.links.color, "#ff00aa");
+        assert_eq!(mine.links.underline, nord.links.underline);
+        assert_eq!(mine.text.color, nord.text.color);
+        assert_eq!(mine.font_sizes.h1, nord.font_sizes.h1);
+        assert_eq!(mine.meta.name, "mine");
     }
 }

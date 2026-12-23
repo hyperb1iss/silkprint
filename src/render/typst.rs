@@ -297,11 +297,7 @@ pub(crate) fn compile_paged(world: &SilkWorld) -> Result<PagedDocument, Silkprin
             })
             .collect();
 
-        tracing::error!(count = messages.len(), "Typst compilation failed");
-        for msg in &messages {
-            tracing::error!("{msg}");
-        }
-
+        tracing::debug!(?messages, "Typst compilation failed");
         SilkprintError::TypstCompilation {
             diagnostics: messages,
         }
@@ -380,7 +376,7 @@ pub fn compile_to_pdf(
     let bytes = bytes.map_err(|diagnostics| {
         let messages: Vec<String> = diagnostics.iter().map(|d| d.message.to_string()).collect();
 
-        tracing::error!(count = messages.len(), "PDF export failed");
+        tracing::debug!(?messages, "PDF export failed");
 
         SilkprintError::TypstCompilation {
             diagnostics: messages,

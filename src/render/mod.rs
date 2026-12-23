@@ -74,6 +74,26 @@ pub fn render_pipeline(
     )
 }
 
+/// Try a theme on a page with some of everything, because a theme that can be
+/// read may still have a `margin_top = "banana"` in it.
+pub(crate) fn try_theme(
+    theme: &ResolvedTheme,
+    options: &RenderOptions,
+) -> Result<(), SilkprintError> {
+    const PAGE: &str = "# A `b`\n\n## C\n\n### D\n\n#### E\n\n##### F\n\n###### G\n\n\
+        Text *e* **s** ~~d~~ ==h== `code` [link](https://example.com) $x$[^1]\n\n\
+        > quote\n\n> [!NOTE]\n> note\n\n- a\n  - b\n\n1. c\n\n- [ ] d\n- [x] e\n\n\
+        | a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n\n\
+        ```rust\nfn main() {}\n```\n\nterm\n\n: meaning\n\n***\n\n[^1]: note\n";
+    let options = RenderOptions {
+        toc: Some(true),
+        title_page: Some(true),
+        ..options.clone()
+    };
+    let mut warnings = WarningCollector::new();
+    render_pipeline(PAGE, None, None, &options, theme, &mut warnings).map(|_| ())
+}
+
 /// Orchestrates the pipeline up to Typst source generation (no compilation).
 pub fn render_to_typst_source(
     body: &str,

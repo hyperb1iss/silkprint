@@ -35,11 +35,13 @@ pub fn generate_tmtheme(
     xml.push_str("      <dict>\n");
     let _ = writeln!(
         xml,
-        "        <key>background</key>\n        <string>{background}</string>"
+        "        <key>background</key>\n        <string>{}</string>",
+        escape_xml(background)
     );
     let _ = writeln!(
         xml,
-        "        <key>foreground</key>\n        <string>{foreground}</string>"
+        "        <key>foreground</key>\n        <string>{}</string>",
+        escape_xml(foreground)
     );
     xml.push_str("      </dict>\n");
     xml.push_str("    </dict>\n");
@@ -65,7 +67,7 @@ pub fn generate_tmtheme(
         let _ = writeln!(
             xml,
             "        <key>foreground</key>\n        <string>{}</string>",
-            style.foreground
+            escape_xml(&style.foreground)
         );
         if style.bold || style.italic {
             let font_style = match (style.bold, style.italic) {

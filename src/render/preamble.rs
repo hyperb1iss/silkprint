@@ -164,7 +164,7 @@ fn emit_page_setup(out: &mut String, t: &crate::theme::tokens::ThemeTokens, pape
     // Page numbering
     if t.page_numbers.enabled {
         let fmt = default_if_empty(&t.page_numbers.format, "1");
-        let _ = writeln!(out, "  numbering: \"{fmt}\",");
+        let _ = writeln!(out, "  numbering: \"{}\",", escape_typst_string(fmt));
 
         let position = &t.page_numbers.position;
         let align = if position.contains("left") {

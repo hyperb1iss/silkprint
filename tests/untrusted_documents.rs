@@ -325,11 +325,20 @@ fn a_theme_from_elsewhere_does_not_cost_the_document() {
     std::fs::write(project.path().join("secret.toml"), "[meta]\nname = \"s\"").expect("write");
     let code = "[page]\nbackground = \"#fff\\\") + read(\\\"/etc/passwd\"";
     std::fs::write(inside.join("code.toml"), code).expect("write");
+    let comment = "[meta]\nextends = \"nord\"\n[footnotes]\ntext_size = \"9pt /*\"";
+    std::fs::write(inside.join("comment.toml"), comment).expect("write");
+    let margin = "[meta]\nextends = \"nord\"\n[page]\nmargin_top = \"banana\"";
+    std::fs::write(inside.join("margin.toml"), margin).expect("write");
+    let hugo = "name = \"Ananke\"\nlicense = \"MIT\"\n[author]\nname = \"budparr\"";
+    std::fs::write(inside.join("theme.toml"), hugo).expect("write");
     for (theme, reason) in [
         ("gaia", "there is none by that name"),
         ("../secret.toml", "outside this project"),
         ("missing.toml", "no such file"),
         ("code.toml", "not something a theme can use"),
+        ("comment.toml", "not something a theme can use"),
+        ("margin.toml", "banana"),
+        ("theme.toml", "color string has wrong length"),
     ] {
         let document = format!("---\ntheme: {theme}\n---\nstill here");
         let (text, warnings) = render_text(&document, &inside).expect(theme);
@@ -342,4 +351,9 @@ fn a_theme_from_elsewhere_does_not_cost_the_document() {
             "{theme}: {warnings:?}"
         );
     }
+
+    let mine = "[meta]\nextends = \"nord\"\n[links]\ncolor = \"#ffb3e0\"";
+    std::fs::write(inside.join("mine.toml"), mine).expect("write");
+    let (_, warnings) = render_text("---\ntheme: mine.toml\n---\nx", &inside).expect("mine");
+    assert!(warnings.is_empty(), "{warnings:?}");
 }

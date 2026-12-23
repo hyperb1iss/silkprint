@@ -61,10 +61,12 @@ pub enum SilkprintError {
     #[diagnostic(code(silkprint::font::exhausted))]
     FontExhausted { role: String, tried: Vec<String> },
 
-    #[error("Typst compilation failed")]
+    #[error("Typst couldn't make the PDF: {}", diagnostics.join(", "))]
     #[diagnostic(
         code(silkprint::render::typst),
-        help("This is likely a SilkPrint bug — please report it with your input file")
+        help(
+            "If you're using a theme of your own, check its values. Otherwise this is likely a SilkPrint bug, please report it with your input file"
+        )
     )]
     TypstCompilation { diagnostics: Vec<String> },
 

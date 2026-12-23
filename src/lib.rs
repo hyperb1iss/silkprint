@@ -266,11 +266,19 @@ fn load_effective_theme(
         .filter(|_| !options.theme_explicit);
     if let Some(name) = named {
         let loaded = document_theme(name, origin).and_then(|source| {
-            let theme = theme::load_theme(&source, warnings).map_err(|error| match error {
+            let mut load = || {
+                let theme = theme::load_theme(&source, warnings)?;
+                if matches!(source, ThemeSource::Custom(_)) {
+                    render::try_theme(&theme, options)?;
+                }
+                Ok(theme)
+            };
+            let theme = load().map_err(|error| match error {
                 SilkprintError::ThemeNotFound { .. } => {
                     "there is none by that name, see --list-themes".to_string()
                 }
                 SilkprintError::ThemeInvalid { message, .. } => message,
+                SilkprintError::TypstCompilation { diagnostics } => diagnostics.join(", "),
                 error => error.to_string(),
             })?;
             Ok((theme, source))
