@@ -1522,39 +1522,62 @@ fn equation(row: &Row<'_>, flow: &mut Flow) {
 
 /// Highlighters set line numbers and code side by side in a table.
 fn code_listing(table: NodeOf<'_>, element: &Element, rows: &[Row<'_>]) -> Option<Block> {
-    let marked = element.classes().any(|class| {
-        let class = class.to_ascii_lowercase();
-        ["highlight", "rouge", "code", "hljs-ln", "linenos"]
-            .iter()
-            .any(|name| class.contains(name))
-    });
+    let mut last_number = None;
     let mut listings = elements(table).filter(|child| {
-        child.value().name() == "pre"
-            && !child
-                .ancestors()
-                .filter_map(ElementRef::wrap)
-                .any(|around| {
-                    around
-                        .value()
-                        .classes()
-                        .any(|class| matches!(class, "gutter" | "linenos" | "lineno"))
-                })
+        child.value().name() == "pre" && text_of(**child).contains(char::is_alphabetic)
     });
-    if let (true, Some(pre), None) = (marked || rows.len() == 1, listings.next(), listings.next())
-        && rows.len() == 1
-    {
-        return Some(code_block(pre));
+    if let ([_], Some(pre), None) = (rows, listings.next(), listings.next()) {
+        let mut inside = false;
+        let is_alone = table.traverse().all(|edge| match edge {
+            Edge::Open(node) | Edge::Close(node) if node == *pre => {
+                inside = !inside;
+                true
+            }
+            Edge::Open(node) if !inside => {
+                let text = node.value().as_text();
+                text.is_none_or(|text| counts_on(text, &mut last_number))
+            }
+            _ => true,
+        });
+        return is_alone.then(|| code_block(pre));
     }
+
+    let marked = element
+        .classes()
+        .flat_map(|class| class.split(|ch: char| !ch.is_alphanumeric()))
+        .any(|word| matches!(word, "highlight" | "rouge" | "code" | "hljs" | "linenos"));
     if !marked || elements(table).any(|child| child.value().name() == "pre") {
         return None;
     }
+    // One line to a row: perhaps its number, then the code.
     let mut text = String::new();
-    code_text(table, &mut text, 0);
+    for row in rows {
+        let (code, before) = row.cells.split_last()?;
+        let mut numbers = before.iter().map(|cell| text_of(**cell));
+        if !numbers.all(|number| counts_on(&number, &mut last_number)) {
+            return None;
+        }
+        code_text(**code, &mut text, 0);
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+    }
     Some(Block::Code {
         lang: ElementRef::wrap(table)
             .map(code_language)
             .unwrap_or_default(),
         text: text.trim_end().to_string(),
+    })
+}
+
+/// Whether a text is made of line numbers, going on from the last one.
+fn counts_on(text: &str, last: &mut Option<usize>) -> bool {
+    text.split_whitespace().all(|word| {
+        let number: Option<usize> = word.parse().ok();
+        let is_next = number
+            .is_some_and(|number| last.is_none_or(|last| last.checked_add(1) == Some(number)));
+        *last = number;
+        is_next
     })
 }
 
@@ -2264,6 +2287,28 @@ mod tests {
 
         assert_eq!(converted.body, format!("# Post\n\n{}\n", text.trim()));
         assert_eq!(converted.metadata.title.as_deref(), Some("Post"));
+    }
+
+    #[test]
+    fn text_beside_code_in_a_table_is_kept() {
+        assert_eq!(
+            body("<table class=code><tr><td><p>Before</p><pre>x = 1</pre><p>After</p></table>"),
+            "Before\n\n```\nx = 1\n```\n\nAfter\n"
+        );
+        for numbers in ["<pre>1\n2</pre>", "1<br>2"] {
+            let page = format!("<table><tr><td>{numbers}<td><pre>x = 1\ny = 2</pre></table>");
+            assert_eq!(body(&page), "```\nx = 1\ny = 2\n```\n", "{numbers}");
+        }
+        let numbered = "<table class=highlight><tr><td>1<td>x = 1<tr><td>2<td>y = 2</table>";
+        assert_eq!(body(numbered), "```\nx = 1\ny = 2\n```\n");
+        for page in [
+            "<table class=code><tr><td>7<td>seven<tr><td>9<td>nine</table>",
+            "<table class=barcodes><tr><td>8<td>eight<tr><td>9<td>nine</table>",
+            "<table><tr><td>9<td>7<td><pre>nine</pre></table>",
+            "<table><tr><td>18446744073709551615<td>9<td><pre>most</pre></table>",
+        ] {
+            assert!(body(page).contains('9'), "{page}\n{}", body(page));
+        }
     }
 
     #[test]
