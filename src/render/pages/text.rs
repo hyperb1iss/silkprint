@@ -191,19 +191,32 @@ impl PageText {
             score(a).total_cmp(&score(b))
         })?;
         let (along, _) = line.flow.local(point);
-        let chars = self.line_chars(line);
-        let middle = |index: &usize| {
-            let c = &self.chars[*index];
+        let middle = |index: usize| {
+            let c = &self.chars[index];
             f32::midpoint(c.start, c.end)
         };
-        // Right-to-left lines store their characters with falling positions.
-        let falls = middle(&chars.start) > middle(&(chars.end - 1));
-        Some(
-            chars
-                .clone()
-                .find(|index| (along < middle(index)) != falls)
-                .unwrap_or(chars.end),
-        )
+        let words = &self.words[line.words.clone()];
+        let (word, nearest) = words
+            .iter()
+            .flat_map(|word| word.chars.clone().map(move |index| (word, index)))
+            .min_by(|(_, a), (_, b)| {
+                let distance = |index: usize| (along - middle(index)).abs();
+                distance(*a).total_cmp(&distance(*b))
+            })?;
+        // Right-to-left text stores its characters with falling positions, and
+        // a line can hold words of both kinds.
+        let after = if nearest + 1 < word.chars.end {
+            nearest + 1
+        } else {
+            nearest
+        };
+        let falls = if after > word.chars.start {
+            middle(after - 1) > middle(after)
+        } else {
+            prose::is_rtl(self.chars[nearest].ch)
+        };
+        let is_before = (along < middle(nearest)) != falls;
+        Some(if is_before { nearest } else { nearest + 1 })
     }
 
     fn line_chars(&self, line: &LineSpan) -> Range<usize> {
@@ -443,6 +456,9 @@ fn fold(ch: char, keep_case: bool, mut push: impl FnMut(char)) {
         '\u{201C}' | '\u{201D}' | '\u{201F}' | '\u{2033}' => push('"'),
         '\u{2010}'..='\u{2015}' | '\u{2212}' => push('-'),
         _ if keep_case => push(ch),
+        // Lowercase alone would leave a dot behind, or tell the two sigmas apart.
+        '\u{130}' => push('i'),
+        '\u{3C2}' => push('\u{3C3}'),
         _ => ch.to_lowercase().for_each(push),
     }
 }

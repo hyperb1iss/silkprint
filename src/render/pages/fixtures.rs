@@ -134,3 +134,52 @@ fn helvetica_width(ch: char) -> u16 {
         _ => 556,
     }
 }
+
+/// One page with lines set 12 points apart from the top down, where each item
+/// is a single glyph, 6 points wide, that stands for any text at all.
+pub(super) fn glyph_page(lines: &[Vec<&str>]) -> Vec<u8> {
+    let mut known: Vec<&str> = Vec::new();
+    let mut content = String::new();
+    for (row, line) in lines.iter().enumerate() {
+        let mut codes = String::new();
+        for glyph in line {
+            let code = known
+                .iter()
+                .position(|other| other == glyph)
+                .unwrap_or_else(|| {
+                    known.push(glyph);
+                    known.len() - 1
+                });
+            write!(codes, "{:02X}", code + 33).expect("writing to a string");
+        }
+        let y = 700 - row * 12;
+        writeln!(content, "BT /U 10 Tf 72 {y} Td <{codes}> Tj ET").expect("writing to a string");
+    }
+    let mut map = String::from(
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /X def \
+         /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange\n",
+    );
+    for (code, text) in known.iter().enumerate() {
+        let units: String = text.encode_utf16().fold(String::new(), |mut out, unit| {
+            write!(out, "{unit:04X}").expect("writing to a string");
+            out
+        });
+        writeln!(map, "1 beginbfchar <{:02X}> <{units}> endbfchar", code + 33)
+            .expect("writing to a string");
+    }
+    map.push_str("endcmap end end");
+
+    let mut builder = Builder::new();
+    let map = builder.add_stream("", map.as_bytes());
+    let font = builder.add(format!(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 0 /LastChar 255 \
+         /Widths [{}] /ToUnicode {map} 0 R >>",
+        "600 ".repeat(256)
+    ));
+    let page = builder.page(
+        &content,
+        "0 0 612 792",
+        &format!("/Resources << /Font << /U {font} 0 R >> >>"),
+    );
+    builder.finish(&[page], "")
+}

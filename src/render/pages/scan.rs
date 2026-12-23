@@ -22,6 +22,7 @@ use unicode_normalization::UnicodeNormalization;
 use super::geometry::cast::{count, f32_from, pixels};
 use super::geometry::{Point, Rect};
 use super::guard::{self, Refusal};
+use super::prose;
 use super::worker::Engine;
 
 /// Glyph space units per em.
@@ -363,9 +364,13 @@ impl Scanner {
             let text = readable(glyph.as_unicode().or_else(|| bitmap_font_text(glyph)));
             self.probe(face, &text, cell.advance, glyph);
 
-            let letters = count(text.chars().count());
-            let width = (cell.end - cell.start) / letters.max(1.0);
-            for (index, ch) in text.chars().enumerate() {
+            let mut letters: Vec<char> = text.chars().collect();
+            // Everything is collected in the order it is printed.
+            if letters.iter().any(|ch| prose::is_rtl(*ch)) {
+                letters.reverse();
+            }
+            let width = (cell.end - cell.start) / count(letters.len()).max(1.0);
+            for (index, ch) in letters.into_iter().enumerate() {
                 if ch == ' ' {
                     self.spaced = true;
                     continue;

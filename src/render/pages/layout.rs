@@ -9,6 +9,7 @@ use std::ops::Range;
 use unicode_normalization::char::compose;
 
 use super::geometry::cast::{cell, count, index};
+use super::prose;
 use super::scan::{Face, Flow, RawChar};
 
 /// Ascent and descent assumed for every font, in ems.
@@ -687,20 +688,17 @@ fn combining(accent: char) -> Option<char> {
     })
 }
 
-fn is_rtl(ch: char) -> bool {
-    matches!(ch, '\u{590}'..='\u{8FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFC}')
-}
-
 /// Puts a line of Hebrew or Arabic, assembled left to right, into the order it
 /// is read. Numbers and Latin words inside it keep their direction.
 fn reorder_rtl(words: &mut [Word]) {
-    let is_rtl_word = |word: &Word| word.chars.iter().any(|c| is_rtl(c.ch));
+    let is_rtl_word = |word: &Word| word.chars.iter().any(|c| prose::is_rtl(c.ch));
     let rtl = words.iter().filter(|word| is_rtl_word(word)).count();
     if rtl == 0 {
         return;
     }
     for word in words.iter_mut().filter(|word| is_rtl_word(word)) {
         word.chars.reverse();
+        restore_ltr_runs(&mut word.chars);
     }
     if rtl * 2 >= words.len() {
         words.reverse();
@@ -709,5 +707,28 @@ fn reorder_rtl(words: &mut [Word]) {
                 run.reverse();
             }
         }
+    }
+}
+
+/// Turns the numbers and Latin letters in a reversed word back around, such as
+/// the year in a Hebrew "in-1948".
+fn restore_ltr_runs(chars: &mut [PlacedChar]) {
+    let is_digit = |index: usize| chars.get(index).is_some_and(|c| c.ch.is_numeric());
+    let is_ltr: Vec<bool> = chars
+        .iter()
+        .enumerate()
+        .map(|(index, c)| match c.ch {
+            // Part of the number if there are digits on both sides.
+            '.' | ',' | ':' | '/' => index > 0 && is_digit(index - 1) && is_digit(index + 1),
+            ch => ch.is_alphanumeric() && !prose::is_rtl(ch),
+        })
+        .collect();
+    let mut rest = chars;
+    for run in is_ltr.chunk_by(|a, b| a == b) {
+        let (head, tail) = rest.split_at_mut(run.len());
+        if run[0] {
+            head.reverse();
+        }
+        rest = tail;
     }
 }

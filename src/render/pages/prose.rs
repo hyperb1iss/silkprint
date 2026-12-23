@@ -332,6 +332,12 @@ pub(super) fn glue(before: Option<char>, last: char, first: char) -> Join {
     }
 }
 
+/// Letters that are read from right to left. Arabic digits are not.
+pub(super) fn is_rtl(ch: char) -> bool {
+    matches!(ch, '\u{590}'..='\u{8FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFC}')
+        && !ch.is_numeric()
+}
+
 /// Scripts written without spaces between words.
 pub(super) fn is_cjk(ch: char) -> bool {
     matches!(ch,

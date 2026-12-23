@@ -1098,3 +1098,95 @@ mod failures {
         assert_eq!(remember(&slot, "it", || Ok(7)), Some(&0));
     }
 }
+
+mod right_to_left {
+    use super::super::fixtures::glyph_page;
+    use super::*;
+
+    /// The glyphs of a line as they are printed, left to right, one per letter.
+    fn printed(parts: &[(&'static str, bool)]) -> Vec<&'static str> {
+        parts
+            .iter()
+            .flat_map(|(text, is_rtl)| {
+                let mut letters: Vec<&str> = text.split_inclusive(|_| true).collect();
+                if *is_rtl {
+                    letters.reverse();
+                }
+                letters
+            })
+            .collect()
+    }
+
+    #[test]
+    fn numbers_inside_a_word_keep_their_direction() {
+        for (line, expected) in [
+            (
+                printed(&[("1948", false), ("\u{5D1}-", true)]),
+                "\u{5D1}-1948",
+            ),
+            (
+                printed(&[("12.50", false), ("\u{5D1}", true)]),
+                "\u{5D1}12.50",
+            ),
+            (
+                printed(&[("\u{661}\u{669}\u{664}\u{668}", false)]),
+                "\u{661}\u{669}\u{664}\u{668}",
+            ),
+        ] {
+            let doc = open(glyph_page(&[line]));
+            assert_eq!(doc.text(0).as_str(), expected);
+            assert_eq!(doc.search(expected, 0).len(), 1);
+        }
+        let doc = open(glyph_page(&[printed(&[
+            ("1948", false),
+            ("\u{5D1}-", true),
+        ])]));
+        assert_eq!(doc.search("1948", 0).len(), 1);
+    }
+
+    #[test]
+    fn a_ligature_reads_in_order() {
+        // Salaam, whose lam and alef share a glyph.
+        let salaam = "\u{627}\u{644}\u{633}\u{644}\u{627}\u{645}";
+        for ligature in ["\u{644}\u{627}", "\u{FEFC}"] {
+            let line = vec!["\u{645}", ligature, "\u{633}", "\u{644}", "\u{627}"];
+            let doc = open(glyph_page(&[line]));
+            assert_eq!(doc.text(0).as_str(), salaam);
+            assert_eq!(doc.search(salaam, 0).len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_drag_inside_a_latin_word_selects_part_of_it() {
+        let line = printed(&[
+            ("\u{5E2}\u{5D5}\u{5DC}\u{5DD}", true),
+            (" wonderful ", false),
+            ("\u{5E9}\u{5DC}\u{5D5}\u{5DD}", true),
+        ]);
+        let doc = open(glyph_page(&[line]));
+        assert_eq!(
+            doc.text(0).as_str(),
+            "\u{5E9}\u{5DC}\u{5D5}\u{5DD} wonderful \u{5E2}\u{5D5}\u{5DC}\u{5DD}"
+        );
+        // "wonderful" starts at the sixth cell, "ond" one further in.
+        let left = 72.0 + 5.0 * 6.0;
+        let drag =
+            |from: f32, to: f32| doc.text_in(0, Point::new(from, 90.0), Point::new(to, 90.0));
+        assert_eq!(drag(left + 6.0, left + 24.0), "ond");
+        assert_eq!(drag(left + 24.0, left + 6.0), "ond");
+        // The Hebrew word at the right end, from its first letter leftwards.
+        let right = 72.0 + 19.0 * 6.0;
+        assert_eq!(drag(right, right - 12.0), "\u{5E9}\u{5DC}");
+    }
+
+    #[test]
+    fn case_folding_finds_letters_that_change_shape() {
+        let doc = open(glyph_page(&[printed(&[("\u{130}STANBUL", false)])]));
+        assert_eq!(doc.search("istanbul", 0).len(), 1);
+        let doc = open(glyph_page(&[printed(&[(
+            "\u{39F}\u{394}\u{39F}\u{3A3}",
+            false,
+        )])]));
+        assert_eq!(doc.search("\u{3BF}\u{3B4}\u{3BF}\u{3C2}", 0).len(), 1);
+    }
+}
