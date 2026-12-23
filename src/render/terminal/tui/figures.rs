@@ -29,7 +29,7 @@ use crate::render::image::PictureSize;
 use crate::render::pages::{
     Figure as PageFigure, Highlight, PageStyle, PagedDocument, Paper, Rect as PageRect,
 };
-use crate::render::remote::percent_decode;
+use crate::render::paths::resolve_in_project;
 use crate::render::terminal::lines::{FigureSizes, FigureSource};
 use crate::render::terminal::model::Rgb;
 use crate::render::terminal::palette::{Palette, contrast, luminance};
@@ -1061,21 +1061,13 @@ fn is_svg(src: &str, bytes: &[u8]) -> bool {
     named || String::from_utf8_lossy(head).contains("<svg")
 }
 
-/// Resolve a local image path, jailed to the document's directory.
-///
-/// Untrusted documents must not read arbitrary files, so absolute paths are
-/// rejected and the canonicalized target (which resolves `..` and symlinks)
-/// must stay within the canonicalized base directory.
+/// The file behind a picture's address, if a document in `base` may show it.
+/// Documents from the network have no `base` and never reach the disk.
 fn resolve(src: &str, base: Option<&Path>) -> Option<PathBuf> {
-    if Path::new(src).is_absolute() || crate::render::image::is_remote_image(src) {
+    if crate::render::image::is_remote_image(src) {
         return None;
     }
-    let base = base?.canonicalize().ok()?;
-    // Links write a space as `%20`, but a name with that in it goes first.
-    let target = [src, &percent_decode(src)]
-        .into_iter()
-        .find_map(|src| base.join(src).canonicalize().ok())?;
-    target.starts_with(&base).then_some(target)
+    resolve_in_project(Path::new(src), base?).ok()
 }
 
 #[cfg(test)]
@@ -1278,7 +1270,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn local_images_stay_inside_the_document_directory() {
+    fn local_images_stay_inside_the_project() {
         let root = tempfile::tempdir().expect("tempdir");
         let docs = root.path().join("docs");
         std::fs::create_dir(&docs).expect("mkdir");
@@ -1294,6 +1286,11 @@ mod tests {
         assert!(resolve("link.png", Some(&docs)).is_none());
         assert!(resolve("/etc/passwd", Some(&docs)).is_none());
         assert!(resolve("ok.png", None).is_none());
+
+        // In a repository, the pictures next to the document's folder are fine.
+        std::fs::create_dir(root.path().join(".git")).expect("mkdir");
+        assert!(resolve("../secret.png", Some(&docs)).is_some());
+        assert!(resolve("/etc/passwd", Some(&docs)).is_none());
     }
 
     #[test]
