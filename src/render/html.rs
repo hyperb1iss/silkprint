@@ -193,7 +193,7 @@ fn emit_element(
         // ─── Horizontal rule ────────────────────────────────────
         "hr" => {
             if ctx == Context::Block {
-                out.push_str("#line(length: 100%)\n");
+                out.push_str("#silkprint-rule\n");
             }
         }
 
@@ -543,7 +543,7 @@ mod tests {
     fn test_hr() {
         let mut w = WarningCollector::new();
         let result = emit_html_block("<hr>", &images(), &mut w);
-        assert!(result.contains("#line(length: 100%)"), "got: {result}");
+        assert!(result.contains("#silkprint-rule\n"), "got: {result}");
     }
 
     #[test]

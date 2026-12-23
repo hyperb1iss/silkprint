@@ -619,7 +619,7 @@ fn emit_extracted<'a>(node: &'a AstNode<'a>, extracted: ExtractedNode, ctx: &mut
         // ─── Thematic break (horizontal rule) ────────────────────
         ExtractedNode::ThematicBreak => {
             ctx.newline();
-            ctx.push("#line(length: 100%)\n");
+            ctx.push("#silkprint-rule\n");
         }
 
         // ─── Text ────────────────────────────────────────────────
@@ -1998,7 +1998,7 @@ mod tests {
     #[test]
     fn emit_horizontal_rule() {
         let result = emit("---");
-        assert!(result.contains("#line(length: 100%)"));
+        assert!(result.contains("#silkprint-rule\n"));
     }
 
     #[test]

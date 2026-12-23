@@ -148,6 +148,8 @@ expression: typst
 #show figure: set figure(placement: none)
 #show figure.caption: set align(center)
 
+#let silkprint-rule = block(width: 100%, above: 20pt, below: 20pt, align(center, line(length: 100%, stroke: 0.75pt + rgb("#b31e7f"))))
+
 #show quote.where(block: true): it => {
   block(
     stroke: (left: 3pt + rgb("#b31e7f")),

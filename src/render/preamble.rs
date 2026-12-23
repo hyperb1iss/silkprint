@@ -55,6 +55,9 @@ pub fn generate(
     // ─── Images ─────────────────────────────────────────────────
     emit_image_rules(&mut out, t);
 
+    // ─── Horizontal rules ────────────────────────────────────────
+    emit_horizontal_rule(&mut out, t);
+
     // ─── Blockquotes ─────────────────────────────────────────────
     emit_blockquote_rule(&mut out, t);
 
@@ -540,6 +543,17 @@ fn emit_list_rules(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
     out.push('\n');
 }
 
+/// Define `#silkprint-rule`, the theme's horizontal rule.
+fn emit_horizontal_rule(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
+    let color = default_if_empty(&t.horizontal_rule.color, "#e2e2e8");
+    let width = default_if_empty(&t.horizontal_rule.width, "60%");
+    let thickness = default_if_empty(&t.horizontal_rule.thickness, "0.5pt");
+    let _ = writeln!(
+        out,
+        "#let silkprint-rule = block(width: 100%, above: 20pt, below: 20pt, align(center, line(length: {width}, stroke: {thickness} + rgb(\"{color}\"))))\n"
+    );
+}
+
 fn emit_image_rules(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
     let alignment = default_if_empty(&t.images.alignment, "center");
     let caption_size_raw = default_if_empty(&t.images.caption_size, "10pt");
@@ -872,6 +886,19 @@ mod tests {
         assert!(preamble.contains("#set text("));
         assert!(preamble.contains("#set par("));
         assert!(preamble.contains("#set raw(theme:"));
+    }
+
+    #[test]
+    fn horizontal_rules_follow_the_theme() {
+        let mut theme = test_theme();
+        theme.tokens.horizontal_rule.color = "#ff00aa".to_string();
+        theme.tokens.horizontal_rule.width = "42%".to_string();
+        theme.tokens.horizontal_rule.thickness = "2pt".to_string();
+        let preamble = generate(&theme, None, &RenderOptions::default());
+        assert!(
+            preamble.contains("line(length: 42%, stroke: 2pt + rgb(\"#ff00aa\"))"),
+            "{preamble}"
+        );
     }
 
     #[test]

@@ -1024,7 +1024,7 @@ font size (which would produce absurdly large gaps).
 | Code block | 16pt | 16pt |
 | Blockquote | 16pt | 16pt |
 | Table | 16pt | 16pt |
-| Horizontal rule | 28pt | 28pt |
+| Horizontal rule | 20pt | 20pt |
 | List item | 0 | 3pt |
 | Alert box | 16pt | 16pt |
 
