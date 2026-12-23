@@ -31,6 +31,8 @@ expression: typst
   leading: 0.45em,
   spacing: 0.75em,
 )
+#let silkprint-loose = 0.75em + 0.35em
+#let silkprint-gap = silkprint-loose.em * 10pt + silkprint-loose.abs
 
 #show heading.where(level: 1): it => {
   v(22pt)
@@ -96,6 +98,7 @@ expression: typst
 
 #show raw.where(block: true): it => {
   block(
+    spacing: silkprint-gap,
     fill: rgb("#f5ecd9"),
     stroke: (left: 2.5pt + rgb("#b31e7f"), rest: 0.5pt + rgb("#e2d6b6")),
     radius: 5pt,
@@ -128,7 +131,6 @@ expression: typst
   underline(it)
 }
 
-#let silkprint-loose = 0.75em + 0.35em
 #let silkprint-marker(glyph) = text(font: "Inter", top-edge: 0.5em, fill: rgb("#463e5c"), glyph)
 #set list(
   indent: 20pt,
@@ -142,6 +144,7 @@ expression: typst
   spacing: 0.60em,
 )
 #set terms(indent: 20pt, hanging-indent: 20pt, spacing: 12pt, separator: h(4pt, weak: true))
+#show terms: it => block(spacing: silkprint-gap, it)
 #let silkprint-task-marker(checked) = { let color = if checked { rgb("#1f6a36") } else { rgb("#6a5f7e") }; let glyph = if checked { "☑" } else { "☐" }; box(width: 1.5em, text(font: "Source Serif 4", size: 1.1em, top-edge: 0.6em, fill: color, glyph)) }
 #let silkprint-term(body) = text(font: "Inter", weight: 600, fill: rgb("#b31e7f"))[#body]
 
@@ -155,6 +158,7 @@ expression: typst
 
 #show quote.where(block: true): it => {
   block(
+    spacing: silkprint-gap,
     stroke: (left: 3pt + rgb("#b31e7f")),
     fill: rgb("#f9f3e5"),
     inset: (left: 16pt, y: 8pt, right: 8pt),
@@ -177,6 +181,7 @@ expression: typst
   let title = if title == none { label } else { title }
   let title = (icon, title).filter(it => it != []).join([ ])
   block(
+    spacing: silkprint-gap,
     fill: fill,
     stroke: (left: 3pt + color),
     radius: (right: 4pt),
@@ -193,6 +198,7 @@ expression: typst
 #show highlight: set text(fill: rgb("#1d1a2e"))
 #show strike: set text(fill: rgb("#6a5f7e"))
 
+#show table: it => block(spacing: silkprint-gap, it)
 #set table(
   stroke: (x: none, y: 0.5pt + rgb("#e2d6b6")),
   inset: (x: 9pt, y: 6pt),

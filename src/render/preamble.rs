@@ -271,7 +271,17 @@ fn emit_paragraph_setup(out: &mut String, t: &crate::theme::tokens::ThemeTokens)
         let _ = writeln!(out, "  spacing: {spacing},");
     }
 
-    out.push_str(")\n\n");
+    out.push_str(")\n");
+    // The items of a loose list are further apart than the paragraphs in one,
+    // and so are boxes, tables, and quotes from what surrounds them. Code and
+    // table cells are set in other sizes, hence the one of the body for those.
+    let gap = paragraph_gap(t);
+    let body_size = default_if_empty(&t.font_sizes.body, "11pt");
+    let _ = writeln!(out, "#let silkprint-loose = {gap} + 0.35em");
+    let _ = writeln!(
+        out,
+        "#let silkprint-gap = silkprint-loose.em * {body_size} + silkprint-loose.abs\n"
+    );
 }
 
 /// Height of a capital letter in em, near enough for every bundled font.
@@ -472,6 +482,7 @@ fn emit_code_block_rule(out: &mut String, t: &crate::theme::tokens::ThemeTokens)
 
     out.push_str("#show raw.where(block: true): it => {\n");
     out.push_str("  block(\n");
+    out.push_str("    spacing: silkprint-gap,\n");
     let _ = writeln!(out, "    fill: rgb(\"{bg}\"),");
     let _ = writeln!(out, "    stroke: {stroke},");
     let _ = writeln!(out, "    radius: {radius},");
@@ -538,7 +549,6 @@ fn emit_list_rules(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
     // Items of a tight list are a little further apart than the lines within
     // one. Loose items are further apart than the paragraphs within one.
     let item_spacing = format!("{:.2}em", body_leading(t) + 0.15);
-    let loose_spacing = format!("{} + 0.35em", paragraph_gap(t));
     let bullet_color = default_if_empty(&t.list.bullet_color, &t.text.color);
     let task_checked_color = default_if_empty(&t.list.task_checked_color, &t.text.color);
     let task_unchecked_color = default_if_empty(&t.list.task_unchecked_color, &t.text.color);
@@ -554,7 +564,6 @@ fn emit_list_rules(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
     let term_item_spacing = default_if_empty(&t.description_list.item_spacing, "0.6em");
     let term_spacing = default_if_empty(&t.description_list.term_spacing, "0.6em");
 
-    let _ = writeln!(out, "#let silkprint-loose = {loose_spacing}");
     // Inter has every marker. Left to itself, Typst takes the missing ones from
     // the emoji font, which has colors of its own. The low top edge keeps the
     // marker from making its line taller than one without.
@@ -581,6 +590,7 @@ fn emit_list_rules(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
         out,
         "#set terms(indent: {definition_indent}, hanging-indent: {definition_indent}, spacing: {term_item_spacing}, separator: h({term_spacing}, weak: true))"
     );
+    out.push_str("#show terms: it => block(spacing: silkprint-gap, it)\n");
     let _ = writeln!(
         out,
         "#let silkprint-task-marker(checked) = {{ let color = if checked {{ rgb(\"{task_checked_color}\") }} else {{ rgb(\"{task_unchecked_color}\") }}; let glyph = if checked {{ \"☑\" }} else {{ \"☐\" }}; box(width: 1.5em, text(font: \"Source Serif 4\", size: 1.1em, top-edge: 0.6em, fill: color, glyph)) }}"
@@ -674,6 +684,7 @@ fn emit_blockquote_rule(out: &mut String, t: &crate::theme::tokens::ThemeTokens)
 
     out.push_str("#show quote.where(block: true): it => {\n");
     out.push_str("  block(\n");
+    out.push_str("    spacing: silkprint-gap,\n");
     let _ = writeln!(
         out,
         "    stroke: (left: {border_width} + rgb(\"{border_color}\")),"
@@ -753,6 +764,7 @@ fn emit_alert_function(out: &mut String, t: &crate::theme::tokens::ThemeTokens) 
   let title = if title == none {{ label }} else {{ title }}
   let title = (icon, title).filter(it => it != []).join([ ])
   block(
+    spacing: silkprint-gap,
     fill: fill,
     stroke: (left: {border_width} + color),
     radius: (right: 4pt),
@@ -783,6 +795,7 @@ fn emit_table_rules(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
     let row_border_width = default_if_empty(&t.table.row_border_width, "0.5pt");
     let stripe_bg = &t.table.stripe_background;
 
+    out.push_str("#show table: it => block(spacing: silkprint-gap, it)\n");
     out.push_str("#set table(\n");
 
     // Row dividers + optional vertical lines
