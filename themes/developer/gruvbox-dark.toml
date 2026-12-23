@@ -7,7 +7,7 @@
 name        = "Gruvbox Dark"
 version     = "1"
 variant     = "dark"
-description = "Retro groove with warm earth tones — bold and cozy"
+description = "Retro groove with warm earth tones, bold and cozy"
 print_safe  = false
 extends     = ""
 

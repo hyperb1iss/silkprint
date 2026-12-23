@@ -99,7 +99,7 @@ pub enum SilkprintError {
     #[diagnostic(code(silkprint::cli::conflict))]
     ConflictingOptions { details: String },
 
-    #[error("No fonts available for '{role}' — all fallbacks exhausted")]
+    #[error("None of the fonts for '{role}' are available")]
     #[diagnostic(code(silkprint::font::exhausted))]
     FontExhausted { role: String, tried: Vec<String> },
 

@@ -7,7 +7,7 @@
 name        = "Solarized Light"
 version     = "1"
 variant     = "light"
-description = "Precision-engineered readability — luminous warmth"
+description = "Precision-engineered readability, luminous warmth"
 print_safe  = true
 extends     = ""
 

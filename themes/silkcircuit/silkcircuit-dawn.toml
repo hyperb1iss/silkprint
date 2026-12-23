@@ -7,7 +7,7 @@
 name        = "SilkCircuit Dawn"
 version     = "2"
 variant     = "light"
-description = "Electric blue & magenta on warm cream — the default"
+description = "Electric blue and magenta on warm cream"
 print_safe  = true
 extends     = ""
 

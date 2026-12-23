@@ -7,7 +7,7 @@
 name        = "Nord"
 version     = "1"
 variant     = "dark"
-description = "Arctic, clean, frost-bitten — polar precision"
+description = "Arctic, clean, frost-bitten, polar precision"
 print_safe  = false
 extends     = ""
 

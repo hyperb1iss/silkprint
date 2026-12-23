@@ -7,7 +7,7 @@
 name        = "Dracula"
 version     = "1"
 variant     = "dark"
-description = "Gothic, vivid, nocturnal — elegant darkness"
+description = "Gothic, vivid, nocturnal, elegant darkness"
 print_safe  = false
 extends     = ""
 

@@ -7,7 +7,7 @@
 name        = "Catppuccin Mocha"
 version     = "1"
 variant     = "dark"
-description = "Soothing pastels on deep velvet — the darkest flavor"
+description = "Soothing pastels on deep velvet, the darkest flavor"
 print_safe  = false
 extends     = ""
 

@@ -7,7 +7,7 @@
 name        = "Solarized Dark"
 version     = "1"
 variant     = "dark"
-description = "Precision-engineered readability — deep indigo warmth"
+description = "Precision-engineered readability, deep indigo warmth"
 print_safe  = false
 extends     = ""
 

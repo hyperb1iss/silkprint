@@ -7,7 +7,7 @@
 name        = "Catppuccin Latte"
 version     = "1"
 variant     = "light"
-description = "Soothing pastels on creamy white — the lightest flavor"
+description = "Soothing pastels on creamy white, the lightest flavor"
 print_safe  = true
 extends     = ""
 

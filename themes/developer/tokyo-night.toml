@@ -7,7 +7,7 @@
 name        = "Tokyo Night"
 version     = "1"
 variant     = "dark"
-description = "Neon-lit cityscape after dark — electric and contemplative"
+description = "Neon-lit cityscape after dark, electric and contemplative"
 print_safe  = false
 extends     = ""
 
