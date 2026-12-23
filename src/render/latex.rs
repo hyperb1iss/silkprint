@@ -6,14 +6,12 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::sync::LazyLock;
 
 use comrak::nodes::{AstNode, NodeValue};
 use typst::syntax::{SyntaxKind, SyntaxNode, parse_math};
-use typst::{Library, LibraryExt};
 
 use super::escape::escape_typst_string;
-use super::math::equation;
+use super::math::{equation, scope};
 
 /// Groups and environments nested deeper than this are not translated.
 const MAX_DEPTH: usize = 48;
@@ -66,14 +64,12 @@ fn is_typst(source: &str) -> bool {
 }
 
 fn names_exist(node: &SyntaxNode) -> bool {
-    static LIBRARY: LazyLock<Library> = LazyLock::new(Library::default);
     match node.kind() {
-        SyntaxKind::MathIdent => LIBRARY.math.scope().get(node.leaf_text()).is_some(),
+        SyntaxKind::MathIdent => scope().get(node.leaf_text()).is_some(),
         SyntaxKind::MathFieldAccess => {
             let path = node.full_text();
             let mut names = path.split('.');
-            let scope = LIBRARY.math.scope();
-            let first = names.next().and_then(|name| scope.get(name));
+            let first = names.next().and_then(|name| scope().get(name));
             let Some(mut value) = first.map(|binding| binding.read().clone()) else {
                 return false;
             };

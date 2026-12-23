@@ -154,11 +154,11 @@ expression: "render_fixture(\"full-features.md\")"
   [1mMath (Typst-Native)[0m
   ----------------------------------------------------------------------------
 
-  Inline math: x² + y² = z² and ∑ᵢ₌₁ⁿ i = (n(n+1))/2.
+  Inline math: x² + y² = z² and ∑ᵢ₌₁ⁿ i = n(n + 1)/2.
 
   Display math:
 
-      x = (-b ± √(b² - 4a c)) / (2a)
+      x = (−b ± √(b² − 4ac))/(2a)
 
 
   [1mEmoji Shortcodes[0m

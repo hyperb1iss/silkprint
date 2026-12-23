@@ -5,7 +5,17 @@
 //! either, and a stray `$` must not end the formula early and turn the rest of
 //! it into markup.
 
+use std::sync::LazyLock;
+
+use typst::foundations::Scope;
 use typst::syntax::{SyntaxKind, SyntaxNode, parse};
+use typst::{Library, LibraryExt};
+
+/// Everything that has a name in a formula.
+pub(crate) fn scope() -> &'static Scope {
+    static LIBRARY: LazyLock<Library> = LazyLock::new(Library::default);
+    LIBRARY.math.scope()
+}
 
 /// Wrap a formula in Typst's math delimiters, or say why it can't be one.
 ///
@@ -74,8 +84,7 @@ fn has_latex(node: &SyntaxNode) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use typst::foundations::{Binding, Func, Scope, Value};
-    use typst::{Library, LibraryExt};
+    use typst::foundations::{Binding, Func, Value};
 
     use super::*;
 

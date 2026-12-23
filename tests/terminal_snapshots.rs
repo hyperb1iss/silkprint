@@ -80,7 +80,7 @@ fn terminal_inline_math_uses_unicode_with_source_fallback() {
 fn terminal_math_fences_read_as_equations() {
     let output = render_markdown("```math\nE = m c^2\n```\n", 80);
 
-    assert!(output.contains("E = m c\u{b2}"));
+    assert!(output.contains("E = mc\u{b2}"));
     assert!(!output.contains("```"));
 }
 
@@ -100,4 +100,24 @@ fn printed_folds_are_open() {
         80,
     );
     assert!(output.contains("the body"), "{output}");
+}
+
+#[test]
+fn terminal_formulas_read_the_same_everywhere() {
+    let markdown = "A set $\\{x \\in \\mathbb{Z} : x > 0\\}$ of numbers.\n\n\
+                    | rate | value |\n|---|---|\n| $\\alpha_1$ | $\\frac{a + b}{2}$ |\n";
+    let output = render_markdown(markdown, 80);
+    assert!(
+        output.contains("A set {x ∈ ℤ : x > 0} of numbers."),
+        "{output}"
+    );
+    assert!(output.contains("α₁"), "{output}");
+    assert!(output.contains("(a + b)/2"), "{output}");
+}
+
+#[test]
+fn terminal_terms_keep_every_definition() {
+    let output = render_markdown("Term\n: First meaning.\n: Second meaning.\n", 80);
+    assert!(output.contains("First meaning."), "{output}");
+    assert!(output.contains("Second meaning."), "{output}");
 }

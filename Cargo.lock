@@ -4566,6 +4566,7 @@ dependencies = [
  "typst-layout",
  "typst-pdf",
  "typst-svg",
+ "unicode-math-class",
  "unicode-normalization",
  "unicode-properties",
  "unicode-segmentation",

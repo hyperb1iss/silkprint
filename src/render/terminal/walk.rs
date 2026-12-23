@@ -362,7 +362,12 @@ impl<'a> Walker<'a, '_> {
                     _ => {}
                 }
             }
-            if !term.is_empty() {
+            // Another definition of the same term comes without one.
+            if term.is_empty()
+                && let Some(DescriptionItem { details: known, .. }) = items.last_mut()
+            {
+                known.extend(details);
+            } else {
                 items.push(DescriptionItem { term, details });
             }
         }

@@ -291,7 +291,11 @@ impl Composer<'_> {
 
     /// Wrap spans to `width` as lines of styled runs.
     fn text(&self, spans: &[Span], width: usize) -> Vec<Line> {
-        wrap(&unicode_math(spans), width, self.options.split_words)
+        self.lines(&unicode_math(spans), width)
+    }
+
+    fn lines(&self, spans: &[Span], width: usize) -> Vec<Line> {
+        wrap(spans, width, self.options.split_words)
             .into_iter()
             .map(|wrapped| Line {
                 runs: self.runs(&wrapped.spans),
@@ -706,7 +710,13 @@ impl Composer<'_> {
     // ─── Tables, math, figures ───────────────────────────────────
 
     fn table(&mut self, table: &TableBlock, width: usize) -> Vec<Line> {
-        super::table::render(self, table, width)
+        let row = |cells: &[Vec<Span>]| cells.iter().map(|cell| unicode_math(cell)).collect();
+        let table = TableBlock {
+            header: row(&table.header),
+            rows: table.rows.iter().map(|cells| row(cells)).collect(),
+            ..table.clone()
+        };
+        super::table::render(self, &table, width)
     }
 
     fn math(&mut self, source: &str, display: bool, width: usize) -> Vec<Line> {
@@ -723,11 +733,13 @@ impl Composer<'_> {
             }
             return figure;
         }
-        let text = super::mathunicode::render_inline(source);
-        let mut lines = self.text(
-            &[Span::new(text, Role::Math, Mods::default())],
-            width.saturating_sub(4),
-        );
+        let mut lines: Vec<Line> = super::mathunicode::render_display(source)
+            .into_iter()
+            .flat_map(|text| {
+                let line = [Span::new(text, Role::Math, Mods::default())];
+                self.lines(&line, width.saturating_sub(4))
+            })
+            .collect();
         indent(&mut lines, 4);
         lines
     }
