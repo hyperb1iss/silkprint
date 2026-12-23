@@ -90,6 +90,7 @@ below            = "10pt"
 page_break_before = false
 
 [headings.h2]
+color            = "accent_magenta"
 weight           = 600
 line_height      = 1.15
 border           = true

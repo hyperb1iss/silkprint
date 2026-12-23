@@ -121,8 +121,9 @@ impl Palette {
     }
 }
 
-/// Per-level heading colors. A theme that already separates its headings from
-/// body text keeps its choice; otherwise levels step down from the accent.
+/// Per-level heading colors. What the theme says goes, as on paper. Where that
+/// is hardly another color than the text, the accents stand in, since a
+/// terminal has no larger type to tell headings by.
 fn heading_ladder(
     theme: &ResolvedTheme,
     page: Rgb,
@@ -139,14 +140,13 @@ fn heading_ladder(
         &h.h5.color,
         &h.h6.color,
     ];
+    let is_distinct = |color: &Rgb| distance(*color, text) > DISTINCT;
     let shared = parse_hex(&h.color);
-    let lead = shared
-        .filter(|c| distance(*c, text) > DISTINCT)
-        .unwrap_or(accent);
-    let second = if distance(lead, accent2) > DISTINCT {
-        accent2
-    } else {
-        accent
+    let own = own.map(|color| parse_hex(color).filter(|c| is_distinct(c) && Some(*c) != shared));
+    let (lead, second) = match shared.filter(is_distinct) {
+        Some(color) => (color, own[1].unwrap_or(color)),
+        None if distance(accent, accent2) > DISTINCT => (accent, accent2),
+        None => (accent, accent),
     };
     let ladder = [
         lead,
@@ -156,12 +156,7 @@ fn heading_ladder(
         mix(text, page, 0.15),
         mix(text, page, 0.3),
     ];
-    std::array::from_fn(|i| {
-        let color = parse_hex(own[i])
-            .filter(|c| distance(*c, text) > DISTINCT && Some(*c) != shared)
-            .unwrap_or(ladder[i]);
-        readable(color, page)
-    })
+    std::array::from_fn(|i| readable(own[i].unwrap_or(ladder[i]), page))
 }
 
 /// Linear blend from `a` to `b`; `t = 0` is all `a`.
@@ -251,6 +246,29 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn headings_have_the_color_that_the_theme_gives_them() {
+        for (name, levels) in [
+            ("sakura", ["#c45c78", "#c45c78"]),
+            ("silkcircuit-dawn", ["#b31e7f", "#0a5fd1"]),
+            ("silkcircuit-neon", ["#80ffea", "#e135ff"]),
+        ] {
+            let palettes = palettes();
+            let (_, palette) = palettes.iter().find(|(it, _)| it == name).expect(name);
+            for (level, color) in (1..).zip(levels) {
+                let color = readable(parse_hex(color).expect("a color"), palette.page);
+                assert_eq!(palette.heading(level), color, "{name} {level}");
+            }
+        }
+        // Black on white has no color to give, and the headings still stand out.
+        let palettes = palettes();
+        let (_, palette) = palettes
+            .iter()
+            .find(|(it, _)| it == "newspaper")
+            .expect("it");
+        assert!(distance(palette.heading(2), palette.text) > DISTINCT);
     }
 
     #[test]
