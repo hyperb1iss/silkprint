@@ -257,6 +257,9 @@ fn emit_paragraph_setup(out: &mut String, t: &crate::theme::tokens::ThemeTokens)
     out.push_str(")\n\n");
 }
 
+/// Height of a capital letter in em, near enough for every bundled font.
+const CAP_HEIGHT: f64 = 0.7;
+
 struct HeadingLevel<'a> {
     level: u8,
     size: &'a str,
@@ -354,7 +357,9 @@ fn emit_heading_rules(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
                     _ => 1.25,
                 }
             });
-        let heading_leading = level_lh - 1.0;
+        // Typst's leading runs from a baseline to the top of the capitals on
+        // the next line, not to the next baseline.
+        let heading_leading = level_lh - CAP_HEIGHT;
 
         // Letter spacing
         let letter_spacing = hl
@@ -899,6 +904,17 @@ mod tests {
             preamble.contains("line(length: 42%, stroke: 2pt + rgb(\"#ff00aa\"))"),
             "{preamble}"
         );
+    }
+
+    #[test]
+    fn title_lines_are_a_line_height_apart() {
+        let mut theme = test_theme();
+        theme.tokens.headings.h1.line_height = Some(1.1);
+        theme.tokens.headings.h2.line_height = Some(1.25);
+        let preamble = generate(&theme, None, &RenderOptions::default());
+        // The rest of each line is the height of its capitals.
+        assert!(preamble.contains("#set par(leading: 0.40em)"), "{preamble}");
+        assert!(preamble.contains("#set par(leading: 0.55em)"), "{preamble}");
     }
 
     #[test]

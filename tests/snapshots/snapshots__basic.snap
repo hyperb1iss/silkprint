@@ -42,7 +42,7 @@ expression: typst
   v(22pt)
   block(below: 12pt)[
     #set text(font: "Inter", size: 22pt, weight: 700, fill: rgb("#b31e7f"), hyphenate: false, tracking: -0.015em)
-    #set par(leading: 0.10em)
+    #set par(leading: 0.40em)
     #show raw.where(block: false): r => r
     #it.body
   ]
@@ -53,7 +53,7 @@ expression: typst
   v(20pt)
   block(below: 9pt)[
     #set text(font: "Inter", size: 15pt, weight: 600, fill: rgb("#0a5fd1"), hyphenate: false, tracking: -0.015em)
-    #set par(leading: 0.15em)
+    #set par(leading: 0.45em)
     #show raw.where(block: false): r => r
     #it.body
   ]
@@ -64,7 +64,7 @@ expression: typst
   v(16pt)
   block(below: 6pt)[
     #set text(font: "Inter", size: 12pt, weight: 600, fill: rgb("#0a5fd1"), hyphenate: false, tracking: -0.015em)
-    #set par(leading: 0.20em)
+    #set par(leading: 0.50em)
     #show raw.where(block: false): r => r
     #it.body
   ]
@@ -74,7 +74,7 @@ expression: typst
   v(14pt)
   block(below: 5pt)[
     #set text(font: "Inter", size: 10.5pt, weight: 500, fill: rgb("#0a5fd1"), hyphenate: false, tracking: -0.015em)
-    #set par(leading: 0.20em)
+    #set par(leading: 0.50em)
     #show raw.where(block: false): r => r
     #it.body
   ]
@@ -84,7 +84,7 @@ expression: typst
   v(12pt)
   block(below: 4pt)[
     #set text(font: "Inter", size: 9.5pt, weight: 500, fill: rgb("#0a5fd1"), hyphenate: false, tracking: -0.015em)
-    #set par(leading: 0.25em)
+    #set par(leading: 0.55em)
     #show raw.where(block: false): r => r
     #it.body
   ]
@@ -94,7 +94,7 @@ expression: typst
   v(10pt)
   block(below: 4pt)[
     #set text(font: "Inter", size: 9pt, weight: 600, fill: rgb("#b31e7f"), hyphenate: false, tracking: 0.08em)
-    #set par(leading: 0.25em)
+    #set par(leading: 0.55em)
     #show raw.where(block: false): r => r
     #upper(it.body)
   ]
