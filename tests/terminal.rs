@@ -24,11 +24,20 @@ struct Session {
     /// Our own end, to look at the modes the program leaves behind.
     tty: OwnedFd,
     seen: String,
-    _home: tempfile::TempDir,
+    /// Kept for as long as the program runs.
+    home: Option<tempfile::TempDir>,
 }
 
 impl Session {
     fn start(file: &Path, envs: &[(&str, &str)]) -> Self {
+        let home = tempfile::tempdir().expect("tempdir");
+        let args = ["--theme", "silk-dark"];
+        let mut session = Self::start_in(home.path(), &args, file, envs);
+        session.home = Some(home);
+        session
+    }
+
+    fn start_in(home: &Path, args: &[&str], file: &Path, envs: &[(&str, &str)]) -> Self {
         let size = Winsize {
             ws_row: 24,
             ws_col: 80,
@@ -37,13 +46,13 @@ impl Session {
         };
         let pty = openpty(Some(&size), None).expect("a terminal");
         let end = || pty.slave.try_clone().expect("another handle");
-        let home = tempfile::tempdir().expect("tempdir");
         let child = Command::new(assert_cmd::cargo::cargo_bin!("silkprint"))
-            .args(["--no-images", "--theme", "silk-dark"])
+            .arg("--no-images")
+            .args(args)
             .arg(file)
-            .env("HOME", home.path())
-            .env("XDG_CONFIG_HOME", home.path().join("config"))
-            .env("XDG_DATA_HOME", home.path().join("data"))
+            .env("HOME", home)
+            .env("XDG_CONFIG_HOME", home.join("config"))
+            .env("XDG_DATA_HOME", home.join("data"))
             .env("TERM", "xterm-256color")
             .envs(envs.iter().copied())
             .stdin(end())
@@ -56,7 +65,7 @@ impl Session {
             screen: File::from(pty.master),
             tty: pty.slave,
             seen: String::new(),
-            _home: home,
+            home: None,
         }
     }
 
@@ -131,6 +140,27 @@ fn locked_pdf(path: &Path) {
     let state = EncryptionState::try_from(version).expect("a key");
     doc.encrypt(&state).expect("encrypt");
     doc.save(path).expect("save");
+}
+
+/// The terminal says that it's dark, which is only a hint.
+#[test]
+fn a_theme_picked_in_the_reader_is_there_the_next_time() {
+    const NORD: &str = "48;2;46;52;64m";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("notes.md");
+    std::fs::write(&path, "# Notes\n").expect("write");
+    let envs = [("COLORTERM", "truecolor"), ("COLORFGBG", "15;0")];
+    for pick in [Some("tnord\r"), None] {
+        let mut session = Session::start_in(dir.path(), &[], &path, &envs);
+        session.wait_for("Notes");
+        if let Some(keys) = pick {
+            assert!(!session.seen.contains(NORD), "{:?}", session.seen);
+            session.press(keys);
+        }
+        session.wait_for(NORD);
+        session.press("q");
+        session.wait_for_end();
+    }
 }
 
 #[test]

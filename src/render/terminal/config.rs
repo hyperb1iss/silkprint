@@ -95,22 +95,15 @@ fn tab_paths<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Pa
 }
 
 impl ReaderSettings {
+    /// The theme from the user's config, or the one picked in the reader last.
     pub fn theme(&self) -> Option<&str> {
-        self.user_theme().or_else(|| self.reader_theme())
-    }
-
-    pub fn user_theme(&self) -> Option<&str> {
-        self.user
-            .default_theme
+        let named = |theme: &'_ Option<String>| -> bool {
+            theme.as_ref().is_some_and(|name| !name.trim().is_empty())
+        };
+        [&self.user.default_theme, &self.reader.theme]
+            .into_iter()
+            .find(|theme| named(theme))?
             .as_deref()
-            .filter(|value| !value.trim().is_empty())
-    }
-
-    pub fn reader_theme(&self) -> Option<&str> {
-        self.reader
-            .theme
-            .as_deref()
-            .filter(|value| !value.trim().is_empty())
     }
 
     pub fn glyphs(&self) -> Option<&str> {
