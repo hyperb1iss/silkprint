@@ -771,7 +771,12 @@ fn convert_align(a: TableAlignment) -> Align {
 }
 
 fn csv_table_block(rows: Vec<Vec<String>>) -> Block {
-    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let align = |is_number| if is_number { Align::Right } else { Align::None };
+    let aligns: Vec<Align> = crate::render::csv::number_columns(&rows)
+        .into_iter()
+        .map(align)
+        .collect();
+    let columns = aligns.len();
     let mut rows = rows.into_iter().map(|row| pad_row(row, columns));
     let header = rows
         .next()
@@ -784,7 +789,7 @@ fn csv_table_block(rows: Vec<Vec<String>>) -> Block {
         .collect();
 
     Block::Table(super::model::TableBlock {
-        aligns: vec![Align::None; columns],
+        aligns,
         header,
         rows,
     })

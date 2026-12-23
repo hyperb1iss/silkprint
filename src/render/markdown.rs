@@ -1626,13 +1626,15 @@ fn emit_image_placeholder(ctx: &mut EmitContext<'_>, label: &str, standalone: bo
 }
 
 fn emit_csv_table(ctx: &mut EmitContext<'_>, rows: &[Vec<String>]) {
-    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let align = super::csv::number_columns(rows)
+        .into_iter()
+        .map(|is_number| if is_number { "right" } else { "auto" })
+        .collect::<Vec<_>>();
+    let columns = align.len();
     if columns == 0 {
         return;
     }
-    let align = std::iter::repeat_n("auto", columns)
-        .collect::<Vec<_>>()
-        .join(", ");
+    let align = align.join(", ");
 
     ctx.newline();
     let _ = writeln!(

@@ -119,9 +119,79 @@ fn push_record(rows: &mut Vec<Vec<String>>, row: &mut Vec<String>) {
     }
 }
 
+/// Which columns hold numbers under their heading, and read best with the
+/// digits lined up.
+pub fn number_columns(rows: &[Vec<String>]) -> Vec<bool> {
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let mut numbers = vec![0_usize; width];
+    let mut others = vec![false; width];
+    for row in rows.iter().skip(1) {
+        for (idx, cell) in row.iter().enumerate().filter(|(_, cell)| !cell.is_empty()) {
+            if is_number(cell) {
+                numbers[idx] += 1;
+            } else {
+                others[idx] = true;
+            }
+        }
+    }
+    let all = numbers.into_iter().zip(others);
+    all.map(|(numbers, others)| numbers > 0 && !others)
+        .collect()
+}
+
+/// Amounts, in any notation: `-1,234.5`, `1 234,5`, `$12`, `12 %`, `6.02e23`.
+/// Dates and codes such as `007` aren't.
+fn is_number(cell: &str) -> bool {
+    const SIGNS: &[char] = &['+', '-', '\u{2212}'];
+    const UNITS: &[char] = &['$', '\u{20ac}', '\u{a3}', '\u{a5}', '%', ' ', '\u{a0}'];
+    let cell = cell.trim_start_matches(SIGNS).trim_matches(UNITS);
+    let cell = cell.trim_start_matches(SIGNS);
+    let (amount, exponent) = cell.split_once(['e', 'E']).unwrap_or((cell, "0"));
+    let exponent = exponent.trim_start_matches(SIGNS);
+    let is_code =
+        amount.starts_with('0') && amount[1..].starts_with(|ch: char| ch.is_ascii_digit());
+    let separators = ['.', ',', '\'', '\u{2019}', '_', ' ', '\u{a0}', '\u{202f}'];
+    !is_code
+        && amount.contains(|ch: char| ch.is_ascii_digit())
+        && amount
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || separators.contains(&ch))
+        && !exponent.is_empty()
+        && exponent.chars().all(|ch| ch.is_ascii_digit())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::parse_rows;
+    use super::{is_number, number_columns, parse_rows};
+
+    #[test]
+    fn knows_a_number_from_a_code() {
+        for cell in [
+            "1", "-1,234.5", "1 234,5", "$12", "-$12", "12 %", "6.02e23", "1e-5", "0", "0.5",
+        ] {
+            assert!(is_number(cell), "{cell}");
+        }
+        for cell in [
+            "",
+            "-",
+            "007",
+            "2026-12-23",
+            "1.2.3a",
+            "e5",
+            "12e",
+            "v2",
+            "10:30",
+            "%",
+        ] {
+            assert!(!is_number(cell), "{cell}");
+        }
+    }
+
+    #[test]
+    fn finds_the_columns_of_numbers() {
+        let rows = parse_rows("2024,name,n,mixed,none\na,b,1,1,\nc,d,,x,\n").expect("rows");
+        assert_eq!(number_columns(&rows), [false, false, true, false, false]);
+    }
 
     #[test]
     fn parses_basic_rows() {
