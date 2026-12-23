@@ -230,10 +230,10 @@ fn emit_math_rule(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
     if math_color.is_empty() {
         return;
     }
-    out.push_str("#show math.equation: it => {\n");
-    let _ = writeln!(out, "  set text(fill: rgb(\"{math_color}\"))");
-    out.push_str("  it\n");
-    out.push_str("}\n\n");
+    let _ = writeln!(
+        out,
+        "#show math.equation: set text(fill: rgb(\"{math_color}\"))\n"
+    );
 }
 
 /// Typst's leading for body text in em.
@@ -531,16 +531,35 @@ fn emit_inline_code_rule(out: &mut String, t: &crate::theme::tokens::ThemeTokens
 }
 
 fn emit_link_rule(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
-    let color = default_if_empty(&t.links.color, "#4a5dbd");
-
-    out.push_str("#show link: it => {\n");
-    let _ = writeln!(out, "  set text(fill: rgb(\"{color}\"), ligatures: false)");
+    let color = link_color(t);
+    let _ = writeln!(
+        out,
+        "#show link: set text(fill: rgb(\"{color}\"), ligatures: false)"
+    );
     if t.links.underline {
-        out.push_str("  underline(it)\n");
-    } else {
-        out.push_str("  it\n");
+        out.push_str("#show link: underline\n");
     }
-    out.push_str("}\n\n");
+    out.push('\n');
+}
+
+fn link_color(t: &crate::theme::tokens::ThemeTokens) -> &str {
+    default_if_empty(&t.links.color, "#4a5dbd")
+}
+
+/// Show rules for what has a color of its own, readable on `background` among
+/// text in the color `text`.
+fn colors_on(t: &crate::theme::tokens::ThemeTokens, background: &str, text: &str) -> String {
+    let struck = default_if_empty(&t.emphasis.strikethrough_color, text);
+    [
+        ("link", link_color(t)),
+        ("math.equation", default_if_empty(&t.math.color, text)),
+        ("strike", struck),
+    ]
+    .map(|(element, color)| {
+        let color = readable(color, background, text);
+        format!("show {element}: set text(fill: rgb(\"{color}\"))")
+    })
+    .join("; ")
 }
 
 fn emit_list_rules(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
@@ -724,6 +743,7 @@ fn emit_mark_rules(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
     let _ = writeln!(out, "#show highlight: set text(fill: rgb(\"{ink}\"))");
     let struck = &t.emphasis.strikethrough_color;
     if !struck.is_empty() {
+        let struck = readable(struck, page, text);
         let _ = writeln!(out, "#show strike: set text(fill: rgb(\"{struck}\"))");
     }
     out.push('\n');
@@ -860,12 +880,13 @@ fn emit_table_rules(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
         "#show table.cell.where(y: 0): set text(font: \"{header_font}\", weight: {header_weight}, fill: rgb(\"{header_color}\"))"
     );
 
-    // The box around code is made for the page. On a header in a strong color,
-    // the header's text would be unreadable in it.
+    // Colors and the box around code are made for the page. On a header in a
+    // strong color, some of them would be unreadable.
+    let colors = colors_on(t, header_bg, header_color);
     let mono_font = default_if_empty(&t.fonts.mono, "JetBrains Mono");
     let _ = writeln!(
         out,
-        "#show table.cell.where(y: 0): it => {{\n  show raw.where(block: false): r => text(font: \"{mono_font}\", size: 1.1em, r.text)\n  it\n}}"
+        "#show table.cell.where(y: 0): it => {{\n  show raw.where(block: false): r => text(font: \"{mono_font}\", size: 1.1em, r.text)\n  {colors}\n  it\n}}"
     );
 
     let header_border_color = default_if_empty(&t.table.header_border_color, "#c8c8d4");
@@ -893,9 +914,11 @@ fn emit_table_rules(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
     } else {
         format!(", fill: rgb(\"{}\")", t.text.color)
     };
+    let page = default_if_empty(&t.page.background, "#ffffff");
+    let colors = colors_on(t, page, default_if_empty(&t.text.color, "#000000"));
     let _ = writeln!(
         out,
-        "#let silkprint-headless(body) = {{\n  set table(fill: {stripe})\n  show table.cell.where(y: 0): set text(font: \"{body_font}\", weight: {body_weight}{color})\n  show table.cell.where(y: 0): it => {{ show raw.where(block: false): silkprint-code; it }}\n  show table.cell.where(y: 0): set table.cell(stroke: (bottom: {row_border_width} + rgb(\"{row_border_color}\")))\n  body\n}}"
+        "#let silkprint-headless(body) = {{\n  set table(fill: {stripe})\n  show table.cell.where(y: 0): set text(font: \"{body_font}\", weight: {body_weight}{color})\n  show table.cell.where(y: 0): it => {{ show raw.where(block: false): silkprint-code; {colors}; it }}\n  show table.cell.where(y: 0): set table.cell(stroke: (bottom: {row_border_width} + rgb(\"{row_border_color}\")))\n  body\n}}"
     );
 
     out.push('\n');
