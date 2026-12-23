@@ -185,8 +185,8 @@ fn is_same(a: &Rect, b: &Rect) -> bool {
     is_inside(a, b) && is_inside(b, a)
 }
 
-/// Whether a mark is one edge of a box. Round corners make a curve of it, and
-/// it can leave them out.
+/// Whether a mark is one edge of a box, or several of them in one path. Round
+/// corners make a curve of it, and it can leave them out.
 fn is_edge(mark: &Rect, place: &Rect) -> bool {
     /// How much of a side it has to cover.
     const SPAN: f32 = 0.6;
@@ -194,9 +194,10 @@ fn is_edge(mark: &Rect, place: &Rect) -> bool {
     let is_beside = is_at(mark.x0, place.x0) || is_at(mark.x1, place.x1);
     let is_along = is_at(mark.y0, place.y0) || is_at(mark.y1, place.y1);
     let (is_flat, is_upright) = (mark.height() < NEAR * 2.0, mark.width() < NEAR * 2.0);
-    is_inside(mark, place)
-        && (is_upright && is_beside && mark.height() > place.height() * SPAN
-            || is_flat && is_along && mark.width() > place.width() * SPAN)
+    is_same(mark, place)
+        || is_inside(mark, place)
+            && (is_upright && is_beside && mark.height() > place.height() * SPAN
+                || is_flat && is_along && mark.width() > place.width() * SPAN)
 }
 
 #[derive(Debug)]

@@ -1728,12 +1728,15 @@ mod figures {
     fn code_and_notes_are_never_taken_for_drawings() {
         let table = "| Key | Use |\n|--|--|\n| `ONE` | down |\n| `TWO` | up |\n| `THREE` | on |\n";
         let code = "```sh\necho FOUR\n```\n\n```sh\necho FIVE\n```\n";
-        let notes = "> [!NOTE]\n> SIX.\n\n> [!TIP]\n> SEVEN.\n\n> EIGHT.\n";
+        let notes =
+            "> [!NOTE]\n> SIX.\n\n> [!TIP]\n> SEVEN.\n>\n> ```sh\n> echo NINE\n> ```\n\n> EIGHT.\n";
         let page = [table, code, notes, table].join("\n");
-        for theme in ["silkcircuit-dawn", "academic", "nord", "typewriter"] {
+        for theme in ["silkcircuit-dawn", "academic", "nord", "typewriter", "noir"] {
             let text = round_trip(&page, theme);
             assert_eq!(text.figures, [], "{theme}");
-            for word in ["ONE", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT"] {
+            for word in [
+                "ONE", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE",
+            ] {
                 assert!(text.markdown.contains(word), "{theme}: {word}");
             }
         }
