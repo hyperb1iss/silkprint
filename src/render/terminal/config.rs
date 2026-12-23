@@ -23,6 +23,27 @@ pub struct ReaderConfig {
     pub original_colors: Option<bool>,
 }
 
+impl ReaderConfig {
+    /// `on_disk` with everything in it that changed from `before` to this.
+    #[must_use]
+    pub fn since(&self, before: &Self, on_disk: Self) -> Self {
+        fn pick<T: Clone + PartialEq>(now: &T, before: &T, on_disk: T) -> T {
+            if now == before { on_disk } else { now.clone() }
+        }
+        Self {
+            theme: pick(&self.theme, &before.theme, on_disk.theme),
+            outline: pick(&self.outline, &before.outline, on_disk.outline),
+            glyphs: pick(&self.glyphs, &before.glyphs, on_disk.glyphs),
+            measure: pick(&self.measure, &before.measure, on_disk.measure),
+            original_colors: pick(
+                &self.original_colors,
+                &before.original_colors,
+                on_disk.original_colors,
+            ),
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UserConfig {
@@ -201,6 +222,18 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{Position, ReaderConfig, ReaderSession, ReaderSettings, SavedPosition, UserConfig};
+
+    #[test]
+    fn saving_leaves_what_others_changed() {
+        let theme = |name: &str, measure| ReaderConfig {
+            theme: Some(name.to_string()),
+            measure: Some(measure),
+            ..ReaderConfig::default()
+        };
+        // We made the column wider while another reader chose a theme.
+        let saved = theme("nord", 120).since(&theme("nord", 88), theme("dracula", 88));
+        assert_eq!(saved, theme("dracula", 120));
+    }
 
     #[test]
     fn parses_user_config_shape() {

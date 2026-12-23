@@ -196,10 +196,12 @@ pub fn run(
     let screen = Screen::take();
     let modes = InputModes::enable();
     let result = modes.and_then(|_modes| app.run_loop(&mut terminal));
-    // Several readers are often open at once. One that changed nothing must
-    // not undo what another one saved.
-    if app.reader_config() != preferences {
-        super::config::save(&app.reader_config());
+    app.dismiss_preview();
+    // Several readers are often open at once, and none may undo what another
+    // one saved.
+    let changed = app.reader_config();
+    if changed != preferences {
+        super::config::save(&changed.since(&preferences, super::config::load()));
     }
     app.save_session();
     let restored = ratatui::try_restore();

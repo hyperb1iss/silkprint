@@ -54,6 +54,7 @@ impl App {
         let text = text.lines().next().unwrap_or_default();
         if let Some(finder) = &mut self.finder {
             finder.set_query(format!("{}{text}", finder.query));
+            self.preview_theme();
         } else if let Some(unlock) = &mut self.unlock {
             unlock.typed.push_str(text);
         } else if let Some(from) = self.searching {
@@ -400,9 +401,7 @@ impl App {
         match code {
             KeyCode::Esc => {
                 self.finder = None;
-                if let Some(skin) = self.previous_skin.take() {
-                    self.set_skin(skin);
-                }
+                self.dismiss_preview();
                 return;
             }
             KeyCode::Enter => {
@@ -423,6 +422,13 @@ impl App {
             }
         }
         self.preview_theme();
+    }
+
+    /// Go back to the theme from before the finder tried others on.
+    pub(super) fn dismiss_preview(&mut self) {
+        if let Some(skin) = self.previous_skin.take() {
+            self.set_skin(skin);
+        }
     }
 
     /// Show the selected theme on the document right away.

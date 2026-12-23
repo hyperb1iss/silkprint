@@ -457,6 +457,24 @@ fn the_theme_finder_previews_and_escape_puts_it_back() {
 }
 
 #[test]
+fn a_theme_that_was_only_tried_on_is_not_kept() {
+    let mut reader = Reader::body("text\n");
+    let before = reader.app.reader_config();
+    reader.press("t");
+    reader.app.on_paste("dracula");
+    assert_eq!(reader.app.reader_config().theme.as_deref(), Some("dracula"));
+    // What happens when the window closes.
+    reader.app.dismiss_preview();
+    assert_eq!(reader.app.reader_config(), before);
+
+    reader.press("esc t");
+    reader.app.on_paste("dracula");
+    reader.press("enter");
+    reader.app.dismiss_preview();
+    assert_eq!(reader.app.reader_config().theme.as_deref(), Some("dracula"));
+}
+
+#[test]
 fn a_theme_from_a_file_does_not_replace_the_saved_one() {
     let mut settings = settings();
     settings.reader.theme = Some("nord".to_string());
