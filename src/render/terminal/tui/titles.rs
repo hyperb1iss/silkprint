@@ -318,7 +318,8 @@ mod tests {
                 .view(after, 0, image.width() - after, image.height())
                 .to_image()
         };
-        assert!(words("\u{26a1} Quick Start") == words("\u{1f48e} Quick Start"));
+        let same = words("\u{26a1} Quick Start") == words("\u{1f48e} Quick Start");
+        assert!(same);
     }
 
     #[test]
