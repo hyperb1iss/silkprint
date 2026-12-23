@@ -12,7 +12,7 @@ use std::fs::OpenOptions;
 #[cfg(unix)]
 use std::io::Write;
 #[cfg(unix)]
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::AsFd;
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
@@ -196,7 +196,7 @@ fn query_osc11_background() -> Option<BackgroundTone> {
         if ready == 0 {
             continue;
         }
-        let read = nix::unistd::read(tty.as_raw_fd(), &mut buf).ok()?;
+        let read = nix::unistd::read(&tty, &mut buf).ok()?;
         if read == 0 {
             break;
         }
