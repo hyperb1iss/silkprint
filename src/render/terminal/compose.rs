@@ -732,11 +732,21 @@ impl Composer<'_> {
         lines
     }
 
-    fn image(&mut self, src: &str, alt: &str, width: usize) -> Vec<Line> {
-        if let Some(figure) = self.figure(FigureSource::Image(src.to_string()), width) {
+    fn image(&mut self, src: &str, alt: &Span, width: usize) -> Vec<Line> {
+        if let Some(mut figure) = self.figure(FigureSource::Image(src.to_string()), width) {
+            if alt.link.is_some() {
+                // Blank cells under the picture, to click on.
+                for line in &mut figure {
+                    let blank = " ".repeat(self.line_width(line));
+                    line.runs.push(Run {
+                        link: alt.link,
+                        ..Run::decor(blank, Style::default())
+                    });
+                }
+            }
             return figure;
         }
-        let label = if alt.is_empty() { src } else { alt };
+        let label = if alt.text.is_empty() { src } else { &alt.text };
         let muted = Style {
             italic: true,
             ..fg(self.palette.muted)
@@ -746,7 +756,7 @@ impl Composer<'_> {
                 format!("{} ", self.glyphs().image()),
                 fg(self.palette.accent),
             ),
-            Run::text(sanitize(label).into_owned(), muted, None),
+            Run::text(sanitize(label).into_owned(), muted, alt.link),
         ])]
     }
 

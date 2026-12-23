@@ -266,7 +266,7 @@ mod tests {
                     Block::Center(inner) => format!("c({})", brief(inner)),
                     Block::Paragraph(spans) => spans_to_text(spans),
                     Block::Heading { spans, .. } => format!("#{}", spans_to_text(spans)),
-                    Block::Image { alt, .. } => format!("!{alt}"),
+                    Block::Image { alt, .. } => format!("!{}", alt.text),
                     Block::List(list) => {
                         let items: Vec<String> =
                             list.items.iter().map(|item| brief(&item.blocks)).collect();

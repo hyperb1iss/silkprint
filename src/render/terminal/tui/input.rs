@@ -403,11 +403,15 @@ impl App {
             let mut col = 0;
             let mut previous = None;
             for run in &line.runs {
-                // A link split into several runs, or wrapped, gets one hint.
+                // A link split into several runs, wrapped, or on a picture
+                // gets one hint.
                 if let Some(link) = run.link.filter(|link| previous != Some(*link)) {
                     let target = Target::Link(link);
-                    let wrapped =
-                        line.glue.is_some() && out.last().is_some_and(|(t, _)| *t == target);
+                    let goes_on = match line.tag {
+                        Tag::Figure { row, .. } => row > 0,
+                        _ => line.glue.is_some(),
+                    };
+                    let wrapped = goes_on && out.last().is_some_and(|(t, _)| *t == target);
                     if !wrapped {
                         out.push((target, Point { line: idx, col }));
                     }

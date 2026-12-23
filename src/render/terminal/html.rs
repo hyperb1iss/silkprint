@@ -321,7 +321,12 @@ impl Builder<'_> {
                     self.flush();
                     self.blocks.push(Block::Image {
                         src: resolved_src,
-                        alt: alt.to_string(),
+                        alt: Span {
+                            text: alt.to_string(),
+                            role: Role::Muted,
+                            mods,
+                            link,
+                        },
                     });
                 } else {
                     let label = if alt.is_empty() {
@@ -514,11 +519,6 @@ impl Builder<'_> {
     }
 }
 
-fn spans_text(spans: &[Span]) -> String {
-    spans.iter().map(|s| s.text.as_str()).collect()
-}
-
-/// Whether an image `src` points at a decodable raster image, judged by file
 fn element_name(node: NodeRef<'_, Node>) -> &str {
     node.value().as_element().map_or("", |el| el.name())
 }
@@ -558,6 +558,11 @@ fn cell_lines(blocks: Vec<Block>, out: &mut Vec<Vec<Span>>) {
     }
 }
 
+fn spans_text(spans: &[Span]) -> String {
+    spans.iter().map(|s| s.text.as_str()).collect()
+}
+
+/// Whether an image `src` points at a decodable raster image, judged by file
 /// extension (ignoring any query string). SVG and extension-less endpoints
 /// (e.g. shields.io badges) return false and stay inline placeholders.
 pub(super) fn is_raster_src(src: &str) -> bool {
@@ -648,7 +653,7 @@ mod tests {
             &mut links,
         );
         assert!(
-            matches!(&blocks[0], Block::Center(inner) if matches!(&inner[0], Block::Image { alt, .. } if alt == "Logo")),
+            matches!(&blocks[0], Block::Center(inner) if matches!(&inner[0], Block::Image { alt, .. } if alt.text == "Logo")),
             "{blocks:?}"
         );
         let centered_text: String = blocks
@@ -808,7 +813,6 @@ mod tests {
         let blocks = to_blocks(&format!("<ul>{list}</ul>"), &mut Vec::new());
         assert!(matches!(&blocks[0], Block::List(list) if list.items.len() == 2000));
     }
-}
 
     /// The cells of the first table, a row per line.
     fn cells(html: &str) -> String {
@@ -855,3 +859,4 @@ mod tests {
         assert_eq!(names("<a title=\"x > y\" it's>z</a>"), ["a", "a"]);
         assert_eq!(names("<a title = 'x > y'><br/>"), ["a", "br"]);
     }
+}

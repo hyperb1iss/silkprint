@@ -85,7 +85,7 @@ impl Line {
     pub fn indent(&self) -> usize {
         self.runs
             .iter()
-            .take_while(|run| run.decor)
+            .take_while(|run| run.decor && run.link.is_none())
             .map(Run::width)
             .sum()
     }

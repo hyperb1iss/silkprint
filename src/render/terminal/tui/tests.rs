@@ -895,6 +895,36 @@ fn images_are_drawn_wherever_they_appear() {
 }
 
 #[test]
+fn a_picture_that_is_a_link_can_be_followed() {
+    let dir = project(&[]);
+    png(&dir.path().join("a.png"), 100, 100);
+    for body in [
+        "# T\n\n[![pic](a.png)](#there)\n\n## There\n",
+        "# T\n\n<a href=\"#there\"><img src=\"a.png\" alt=\"pic\"></a>\n\n## There\n",
+    ] {
+        for picker in [Some(Picker::halfblocks()), None] {
+            let drawn = picker.is_some();
+            let mut document = opened(body);
+            document.base_dir = Some(dir.path().to_path_buf());
+            let mut reader = Reader::with(document, settings(), picker);
+            reader.wait_until("the image", |reader| !reader.app.figures.busy());
+            reader.draw();
+            assert_eq!(reader.app.tab().layout.figures.len(), usize::from(drawn));
+            reader.press("f");
+            let marks = &reader.app.hints.as_ref().expect("hints").marks;
+            assert_eq!(marks.len(), 1);
+            let at = marks[0].at;
+            reader.press("Esc");
+            let page = reader.app.areas.page;
+            let col = page.x + u16::try_from(at.col).expect("small");
+            let row = page.y + u16::try_from(at.line).expect("small");
+            reader.click((col + 1, row));
+            assert_eq!(reader.app.tab().back.len(), 1, "{body}");
+        }
+    }
+}
+
+#[test]
 fn a_missing_image_falls_back_to_its_description() {
     let mut document = opened("![a lovely chart](nope.png)\n");
     document.base_dir = Some(std::env::temp_dir());
@@ -1235,6 +1265,21 @@ fn folds_follow_their_heading_through_an_edit() {
 }
 
 #[test]
+fn an_open_fold_stays_open_while_its_content_changes() {
+    let before = "# T\n\n<details><summary>More</summary>\n\nfirst\n\n</details>\n";
+    let dir = project(&[("a.md", before)]);
+    let mut reader = Reader::file(&dir.path().join("a.md"));
+    assert!(!reader.screen_page().contains("first"));
+    let fold = reader.find("More");
+    reader.click(fold);
+    assert!(reader.screen_page().contains("first"));
+    std::fs::write(dir.path().join("a.md"), before.replace("first", "changed")).expect("write");
+    reader.app.reload(0);
+    reader.draw();
+    assert!(reader.screen_page().contains("changed"));
+}
+
+#[test]
 fn looking_at_the_files_leaves_the_contents_setting_alone() {
     let mut reader = Reader::body(&long_document(4));
     assert_eq!(reader.app.reader_config().outline, Some(true));
@@ -1257,18 +1302,3 @@ fn changing_tabs_ends_a_search() {
     assert_eq!(reader.app.active, 0);
     assert!(reader.app.searching.is_none());
 }
-#[test]
-fn an_open_fold_stays_open_while_its_content_changes() {
-    let before = "# T\n\n<details><summary>More</summary>\n\nfirst\n\n</details>\n";
-    let dir = project(&[("a.md", before)]);
-    let mut reader = Reader::file(&dir.path().join("a.md"));
-    assert!(!reader.screen_page().contains("first"));
-    let fold = reader.find("More");
-    reader.click(fold);
-    assert!(reader.screen_page().contains("first"));
-    std::fs::write(dir.path().join("a.md"), before.replace("first", "changed")).expect("write");
-    reader.app.reload(0);
-    reader.draw();
-    assert!(reader.screen_page().contains("changed"));
-}
-

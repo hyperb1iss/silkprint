@@ -212,7 +212,7 @@ impl<'a> Walker<'a, '_> {
             collect_text(children[0], &mut alt);
             out.push(Block::Image {
                 src: self.resolve_reference(&link.url),
-                alt,
+                alt: Span::new(alt, Role::Muted, Mods::default()),
             });
             return;
         }
@@ -355,11 +355,11 @@ impl<'a> Walker<'a, '_> {
 
     // ─── Inline level ────────────────────────────────────────────
 
-    fn linked_image(&self, children: &[&'a AstNode<'a>]) -> Option<Block> {
+    fn linked_image(&mut self, children: &[&'a AstNode<'a>]) -> Option<Block> {
         let [node] = children else { return None };
-        if !matches!(node.data.borrow().value, NodeValue::Link(_)) {
+        let NodeValue::Link(target) = &node.data.borrow().value else {
             return None;
-        }
+        };
         let image = node.first_child()?;
         if image.next_sibling().is_some() {
             return None;
@@ -369,9 +369,18 @@ impl<'a> Walker<'a, '_> {
             return None;
         };
         let src = self.resolve_reference(&link.url);
+        if !super::html::is_raster_src(&src) {
+            return None;
+        }
         let mut alt = String::new();
         collect_text(image, &mut alt);
-        super::html::is_raster_src(&src).then_some(Block::Image { src, alt })
+        let url = self.resolve_reference(&target.url);
+        let link = Some(self.doc.add_link(LinkTarget::from_url(&url)));
+        let alt = Span {
+            link,
+            ..Span::new(alt, Role::Muted, Mods::default())
+        };
+        Some(Block::Image { src, alt })
     }
 
     fn inline_children(&mut self, node: &'a AstNode<'a>) -> Vec<Span> {
@@ -1084,7 +1093,7 @@ mod tests {
         ] {
             let (doc, _) = walked(source);
             assert!(
-                matches!(&doc.blocks[0], Block::Image { src, alt } if src == "a.png" && alt == "shot"),
+                matches!(&doc.blocks[0], Block::Image { src, alt } if src == "a.png" && alt.text == "shot"),
                 "{source}: {:?}",
                 doc.blocks
             );

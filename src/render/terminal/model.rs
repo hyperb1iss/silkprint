@@ -223,9 +223,11 @@ pub enum Block {
         body: Vec<Block>,
         open: bool,
     },
+    /// A picture. `alt` stands in for it where it can't be drawn, and carries
+    /// the link when the picture is one.
     Image {
         src: String,
-        alt: String,
+        alt: Span,
     },
     Rule,
     Math {
