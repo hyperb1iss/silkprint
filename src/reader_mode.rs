@@ -114,11 +114,12 @@ fn stdin_has_document() -> bool {
 
 /// `asked` is whether the user named standard input, or we only noticed it.
 fn handle_read_stdin(cli: &Cli, asked: bool) -> miette::Result<()> {
-    // The interactive reader shows the text as it arrives; anything else needs
-    // all of it first.
-    let interactive = is_interactive(cli);
+    // The interactive reader shows the text as it arrives. Anything else needs
+    // all of it first, and so does text being typed: until that's done, the
+    // keyboard belongs to it.
+    let stream = is_interactive(cli) && !io::stdin().is_terminal();
     let mut body = Vec::new();
-    if !interactive {
+    if !stream {
         io::stdin().read_to_end(&mut body).map_err(|source| {
             silkprint::error::SilkprintError::InputRead {
                 path: "standard input".to_string(),
@@ -134,7 +135,7 @@ fn handle_read_stdin(cli: &Cli, asked: bool) -> miette::Result<()> {
         ReadSource {
             input: String::from_utf8_lossy(&body).into_owned(),
             base_dir: std::env::current_dir().ok(),
-            stream_stdin: interactive,
+            stream_stdin: stream,
             ..ReadSource::default()
         },
     )

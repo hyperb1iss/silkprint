@@ -95,7 +95,7 @@ impl App {
         let tab = &self.tabs[self.active];
         let base = self.chrome.style("page");
         let top = tab.scroll;
-        if tab.source.trim().is_empty() && self.stream.is_none() && page.height > 2 {
+        if tab.source.trim().is_empty() && !self.is_streaming() && page.height > 2 {
             let hint = "nothing to read yet. ^p opens a file";
             let width = small(display_width(hint)).min(page.width);
             let at = centered(page, width, 1);
@@ -582,9 +582,9 @@ impl App {
                 _ => format!("{} of {count}", tab.search.current + 1),
             });
         }
-        if self.fetch.is_some() {
+        if tab.fetch.is_some() {
             parts.push("fetching".to_string());
-        } else if self.stream.is_some() {
+        } else if tab.origin.is_none() && self.is_streaming() {
             parts.push("streaming".to_string());
         }
         if tab.view == View::Source {
@@ -595,7 +595,10 @@ impl App {
             let left = tab.words * (max - tab.scroll) / max;
             let minutes = left.div_ceil(WORDS_PER_MINUTE);
             if tab.view == View::Rendered && minutes > 1 {
-                parts.push(format!("{minutes} min left"));
+                parts.push(match minutes {
+                    ..100 => format!("{minutes} min left"),
+                    _ => format!("{} h left", minutes / 60),
+                });
             }
             parts.push(format!("{percent}%"));
         }

@@ -19,6 +19,7 @@ use crate::render::terminal::model::{Block, RenderedDoc, Span};
 use crate::warnings::WarningCollector;
 
 use super::colors::{Colored, Job};
+use super::docs::Fetch;
 use super::figures::{FigureContext, FigureKey, FigureStore};
 use super::find::{Match, find};
 
@@ -36,8 +37,6 @@ pub(super) struct Visit {
     /// `None` when the text came from nowhere we could read again, such as a
     /// pipe.
     pub(super) origin: Option<DocumentOrigin>,
-    /// The text itself, kept only when there is no origin.
-    pub(super) body: Option<String>,
     pub(super) base_dir: Option<PathBuf>,
     pub(super) position: Position,
 }
@@ -120,6 +119,9 @@ pub(super) struct TabState {
     pub(super) back: Vec<Visit>,
     pub(super) forward: Vec<Visit>,
     pub(super) jump: Option<Jump>,
+    /// The document on its way to replace this one. Going elsewhere in the
+    /// meantime drops it.
+    pub(super) fetch: Option<Fetch>,
 }
 
 impl TabState {
@@ -150,6 +152,7 @@ impl TabState {
             back: Vec::new(),
             forward: Vec::new(),
             jump: None,
+            fetch: None,
         };
         tab.show(opened);
         tab
@@ -169,7 +172,37 @@ impl TabState {
         self.scroll = 0;
         self.landed = None;
         self.outline_cursor = 0;
+        self.fetch = None;
         self.parse(opened.body);
+    }
+
+    pub(super) fn here(&self) -> Visit {
+        Visit {
+            origin: self.origin.clone(),
+            base_dir: self.base_dir.clone(),
+            position: self.position(),
+        }
+    }
+
+    /// Leave a way back to `here`, on the way somewhere new.
+    pub(super) fn leave(&mut self, here: Visit) {
+        self.back.push(here);
+        self.forward.clear();
+        self.fetch = None;
+    }
+
+    /// Take the next step through the history, back or forward.
+    pub(super) fn turn(&mut self, back: bool) -> Option<Visit> {
+        let here = self.here();
+        let (from, to) = if back {
+            (&mut self.back, &mut self.forward)
+        } else {
+            (&mut self.forward, &mut self.back)
+        };
+        let visit = from.pop()?;
+        to.push(here);
+        self.fetch = None;
+        Some(visit)
     }
 
     /// Take new content for the same document, keeping the reader's place and
@@ -178,8 +211,11 @@ impl TabState {
         if body == self.source {
             return;
         }
-        let before: HashSet<u64> = self.fingerprints.iter().copied().collect();
+        let old = std::mem::take(&mut self.fingerprints);
+        let folds = std::mem::take(&mut self.folds);
         self.parse(body);
+        self.folds = moved_folds(&folds, &old, &self.fingerprints);
+        let before: HashSet<u64> = old.into_iter().collect();
         self.changed = (0..self.fingerprints.len())
             .filter(|idx| !before.contains(&self.fingerprints[*idx]))
             .collect();
@@ -210,7 +246,6 @@ impl TabState {
         self.words = body.split_whitespace().count();
         self.source = body;
         self.highlighted = None;
-        self.folds.retain(|idx, _| *idx < self.doc.blocks.len());
         self.invalidate();
     }
 
@@ -267,6 +302,9 @@ impl TabState {
 
     /// Take highlighted code. Returns whether any of it belongs here.
     pub(super) fn color(&mut self, batch: &[Colored]) -> bool {
+        if batch.is_empty() {
+            return false;
+        }
         let mut colored = false;
         for (key, lines) in batch {
             if let Some(at) = self.uncolored.iter().position(|job| job.key == *key) {
@@ -716,6 +754,20 @@ const MAX_HIGHLIGHTED: usize = 512 * 1024;
 
 fn line_text(line: &[Span]) -> String {
     line.iter().map(|span| span.text.as_str()).collect()
+}
+
+/// Where folded blocks are after an edit: the same heading, even if something
+/// was added above it. Among several with the same text, count from the top.
+fn moved_folds(folds: &BTreeMap<usize, bool>, old: &[u64], new: &[u64]) -> BTreeMap<usize, bool> {
+    folds
+        .iter()
+        .filter_map(|(idx, folded)| {
+            let block = old.get(*idx)?;
+            let earlier = old[..*idx].iter().filter(|other| *other == block).count();
+            let mut same = (0..new.len()).filter(|idx| new[*idx] == *block);
+            Some((same.nth(earlier)?, *folded))
+        })
+        .collect()
 }
 
 /// Identifies a block by what it says.

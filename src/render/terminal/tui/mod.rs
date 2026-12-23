@@ -50,7 +50,7 @@ use crate::warnings::WarningCollector;
 use self::actions::{Chord, Keymap};
 use self::chrome::Chrome;
 use self::colors::Colorist;
-use self::docs::{Fetch, Stream, Watch};
+use self::docs::{Stream, Watch};
 use self::figures::{FigureContext, FigureStore, Progress};
 use self::files::{Bookmark, Entry, bookmarks_from_config};
 use self::finder::Finder;
@@ -130,9 +130,12 @@ pub fn run(
     let mut app = App::new(
         landing.unwrap_or(Opened {
             body: body.to_string(),
-            origin: options.origin,
-            path: options.watch_path,
-            base_dir: options.base_dir,
+            origin: options.origin.map(|origin| match origin {
+                DocumentOrigin::Local(path) => DocumentOrigin::Local(docs::absolute(&path)),
+                remote @ DocumentOrigin::Remote(_) => remote,
+            }),
+            path: options.watch_path.as_deref().map(docs::absolute),
+            base_dir: options.base_dir.as_deref().map(docs::absolute),
         }),
         Look {
             theme,
@@ -143,7 +146,9 @@ pub fn run(
         settings,
         picker,
     );
-    app.stream = options.stream_stdin.then(Stream::stdin);
+    if options.stream_stdin {
+        app.stream = Some(Stream::stdin());
+    }
     app.restore_session(super::config::load_session(), options.browse.as_deref());
     if let Some(dir) = options.browse {
         app.start_browsing(&dir);
@@ -459,6 +464,9 @@ struct App {
     fresh: bool,
 
     side: Option<Side>,
+    /// Whether the contents belong on screen when the files don't take their
+    /// place.
+    contents: bool,
     side_focused: bool,
     files: FileList,
     outline_offset: usize,
@@ -490,8 +498,9 @@ struct App {
     /// Reading positions from earlier ones.
     remembered: Vec<super::config::SavedPosition>,
     watch: Watch,
-    fetch: Option<Fetch>,
     stream: Option<Stream>,
+    /// Whether the reader was opened on a directory, and so remembers its tabs.
+    browsing: bool,
     areas: Areas,
     signals: Signals,
     /// The screen was used by something else and must be redrawn in full.
@@ -505,6 +514,7 @@ impl App {
             .iter()
             .any(|info| info.name == look.theme_name);
         let skin = Skin::new(look.theme, builtin.then_some(look.theme_name));
+        let piped = opened.origin.is_none().then(|| Stream::ended(&opened.body));
         let tab = TabState::new(opened);
         let contents = settings.reader.outline.unwrap_or(tab.doc.outline.len() > 1);
         let measure =
@@ -530,6 +540,7 @@ impl App {
             figures: FigureStore::new(picker),
             fresh: true,
             side: contents.then_some(Side::Contents),
+            contents,
             side_focused: false,
             files: FileList::default(),
             outline_offset: 0,
@@ -552,8 +563,8 @@ impl App {
             positions: Vec::new(),
             remembered: Vec::new(),
             watch: Watch::default(),
-            fetch: None,
-            stream: None,
+            stream: piped,
+            browsing: false,
             signals: Signals::default(),
             areas: Areas::default(),
             repaint: false,
@@ -636,8 +647,8 @@ impl App {
         }
         stale |= self.finder.as_mut().is_some_and(Finder::poll);
         stale |= self.reload_changed();
-        stale |= self.take_stream();
-        stale |= self.take_fetch();
+        stale |= self.take_stream(now);
+        stale |= self.take_fetches();
         if self.toast.as_ref().is_some_and(|toast| toast.until <= now) {
             self.toast = None;
             stale = true;
@@ -653,13 +664,18 @@ impl App {
         stale
     }
 
+    fn is_streaming(&self) -> bool {
+        self.stream.as_ref().is_some_and(Stream::is_open)
+    }
+
     /// How long the loop may sleep before something needs attention.
     fn patience(&self, now: Instant) -> Duration {
         if self.glide.is_some() || self.figures.busy() || self.colorist.busy() {
             return Duration::from_millis(8);
         }
-        if self.finder.is_some() || self.stream.is_some() || self.fetch.is_some() {
-            return Duration::from_millis(30);
+        let fetching = self.tabs.iter().any(|tab| tab.fetch.is_some());
+        if self.finder.is_some() || self.is_streaming() || fetching {
+            return docs::STREAM_PATIENCE;
         }
         let idle = Duration::from_millis(250);
         self.toast.as_ref().map_or(idle, |toast| {
@@ -703,6 +719,7 @@ impl App {
                 break;
             }
             self.hover = None;
+            self.hints = None;
             // Keep a selection that still covers the same text.
             self.selection = selected
                 .as_ref()
@@ -812,7 +829,7 @@ impl App {
         };
         ReaderConfig {
             theme: self.skin.name.clone().or_else(|| self.saved_theme.clone()),
-            outline: Some(self.side == Some(Side::Contents)),
+            outline: Some(self.contents),
             glyphs: Some(glyphs.to_string()),
             measure: Some(u16::try_from(self.measure).unwrap_or(0)),
         }

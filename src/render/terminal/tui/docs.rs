@@ -3,7 +3,8 @@
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel, sync_channel};
+use std::time::{Duration, Instant};
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher as _};
 use url::Url;
@@ -18,12 +19,18 @@ use crate::render::terminal::model::LinkTarget;
 use super::files::{is_markdown_path, is_readable, list_dir};
 use super::finder::Finder;
 use super::links::{open_target, resolve_link};
-use super::tab::{Jump, Opened, Position, TabState, View, Visit};
+use super::tab::{Jump, Opened, Position, TabState, View};
 use super::text::truncate_plain;
 use super::{App, Clicks, FileList, Side};
 
 /// Documents whose reading position is remembered.
 const MAX_POSITIONS: usize = 200;
+
+/// How often to look for more piped text.
+pub(super) const STREAM_PATIENCE: Duration = Duration::from_millis(30);
+
+/// Piped text past this is left in the pipe. Some commands never stop writing.
+const MAX_STREAM: usize = 16 * 1024 * 1024;
 
 /// The document to show for a directory: its README, else its index.
 pub(super) fn landing_document(dir: &Path) -> Option<PathBuf> {
@@ -60,7 +67,7 @@ pub(super) fn read_local(path: &Path) -> Result<Opened, String> {
 
 /// Paths are kept absolute so a saved session means the same thing no matter
 /// where the reader starts next time.
-fn absolute(path: &Path) -> PathBuf {
+pub(super) fn absolute(path: &Path) -> PathBuf {
     std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
@@ -79,12 +86,20 @@ pub(super) struct Fetch {
 pub(super) enum Arrival {
     /// Following a link: remember where we came from.
     Follow(Option<Jump>),
-    /// Going back or forward: history is already settled.
-    Return(Position),
+    /// Going through the history, back or forward.
+    Travel(bool),
+}
+
+impl Fetch {
+    /// A fetch, and where to put its result.
+    pub(super) fn pending(then: Arrival) -> (Sender<Result<Opened, String>>, Self) {
+        let (tx, result) = channel();
+        (tx, Self { result, then })
+    }
 }
 
 fn fetch(url: Url, then: Arrival) -> Fetch {
-    let (tx, result) = channel();
+    let (tx, fetch) = Fetch::pending(then);
     let _ = std::thread::Builder::new()
         .name("silkprint-fetch".to_string())
         .spawn(move || {
@@ -99,42 +114,88 @@ fn fetch(url: Url, then: Arrival) -> Fetch {
                 .map_err(|_| format!("can't fetch {label}"));
             let _ = tx.send(opened);
         });
-    Fetch { result, then }
+    fetch
 }
 
-/// A document still arriving on standard input.
+/// The document piped into standard input. It keeps growing while the reader
+/// is elsewhere, and it's the only copy there is.
 pub(super) struct Stream {
-    chunks: Receiver<Vec<u8>>,
+    /// `None` once all of it is here.
+    chunks: Option<Receiver<Vec<u8>>>,
     /// Bytes so far. Decoded as a whole, since a chunk can end mid-character.
     received: Vec<u8>,
+    /// How much of `received` is on show.
+    shown: usize,
+    /// When that was put there, until it's known how long it took.
+    updated: Option<Instant>,
+    /// When to show more.
+    due: Instant,
 }
 
 impl Stream {
     pub(super) fn stdin() -> Self {
-        let (tx, chunks) = channel();
+        // A pipe can be faster than any reader. What doesn't fit waits there,
+        // which holds up whoever is writing.
+        let (tx, chunks) = sync_channel(16);
         let _ = std::thread::Builder::new()
             .name("silkprint-stdin".to_string())
             .spawn(move || {
                 let mut stdin = std::io::stdin().lock();
-                let mut buffer = [0; 16 * 1024];
+                let mut buffer = vec![0; 64 * 1024];
                 while let Ok(read) = stdin.read(&mut buffer) {
                     if read == 0 || tx.send(buffer[..read].to_vec()).is_err() {
                         break;
                     }
                 }
             });
+        Self::of(chunks)
+    }
+
+    pub(super) fn of(chunks: Receiver<Vec<u8>>) -> Self {
         Self {
-            chunks,
+            chunks: Some(chunks),
             received: Vec::new(),
+            shown: 0,
+            updated: None,
+            due: Instant::now(),
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn of(chunks: Receiver<Vec<u8>>) -> Self {
+    /// Text that is all here already.
+    pub(super) fn ended(text: &str) -> Self {
         Self {
-            chunks,
-            received: Vec::new(),
+            chunks: None,
+            received: text.as_bytes().to_vec(),
+            shown: text.len(),
+            updated: None,
+            due: Instant::now(),
         }
+    }
+
+    pub(super) fn is_open(&self) -> bool {
+        self.chunks.is_some()
+    }
+
+    /// Take what has arrived, though not so much that keys have to wait.
+    fn receive(&mut self) {
+        const AT_ONCE: usize = 4 * 1024 * 1024;
+        let full = self.received.len() + AT_ONCE;
+        while let Some(chunks) = &self.chunks
+            && self.received.len() < full.min(MAX_STREAM)
+        {
+            match chunks.try_recv() {
+                Ok(chunk) => self.received.extend(chunk),
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => self.chunks = None,
+            }
+        }
+        if self.received.len() >= MAX_STREAM {
+            self.chunks = None;
+        }
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.received).into_owned()
     }
 }
 
@@ -190,7 +251,7 @@ impl App {
 
     /// Show a file in its own tab, or switch to the tab that has it.
     pub(super) fn open_file(&mut self, path: &Path, jump: Option<Jump>) -> bool {
-        self.remember_position();
+        self.remember_position(self.active);
         let open = self.tabs.iter().position(|tab| {
             tab.path
                 .as_deref()
@@ -225,6 +286,8 @@ impl App {
         self.glide = None;
         self.selection = None;
         self.hover = None;
+        self.hints = None;
+        self.searching = None;
         self.clicks = Clicks::default();
         self.side_focused = false;
         self.outline_offset = 0;
@@ -248,7 +311,7 @@ impl App {
             self.say("last tab, press q to quit");
             return;
         }
-        self.remember_position();
+        self.remember_position(self.active);
         self.tabs.remove(self.active);
         self.active = self.active.min(self.tabs.len() - 1);
         self.entered_document();
@@ -262,12 +325,12 @@ impl App {
             LinkTarget::Url(url) => {
                 if let Some((path, jump)) = self.local_target(url) {
                     match read_local(&path) {
-                        Ok(opened) => self.visit(opened, jump),
+                        Ok(opened) => self.visit(self.active, opened, jump),
                         Err(message) => self.complain(message),
                     }
                 } else if let Some((url, jump)) = self.remote_target(url) {
                     self.say(format!("fetching {}", truncate_plain(url.as_str(), 60)));
-                    self.fetch = Some(fetch(url, Arrival::Follow(jump)));
+                    self.tab_mut().fetch = Some(fetch(url, Arrival::Follow(jump)));
                 } else {
                     self.open_externally(url);
                 }
@@ -276,11 +339,10 @@ impl App {
     }
 
     fn follow_anchor(&mut self, anchor: &str) {
-        let here = self.here();
+        let here = self.tab().here();
         let jump = Jump::Anchor(anchor.to_string());
         if self.move_with(|tab| tab.jump_to(&jump)) {
-            self.tab_mut().back.push(here);
-            self.tab_mut().forward.clear();
+            self.tab_mut().leave(here);
         } else {
             self.complain(format!("nothing here called #{anchor}"));
         }
@@ -320,38 +382,21 @@ impl App {
         }
     }
 
-    fn here(&self) -> Visit {
-        let tab = self.tab();
-        Visit {
-            origin: tab.origin.clone(),
-            body: tab.origin.is_none().then(|| tab.source.clone()),
-            base_dir: tab.base_dir.clone(),
-            position: tab.position(),
-        }
-    }
-
-    /// Show another document in this tab, leaving a way back.
-    fn visit(&mut self, opened: Opened, jump: Option<Jump>) {
-        self.remember_position();
-        let here = self.here();
-        let tab = self.tab_mut();
-        tab.back.push(here);
-        tab.forward.clear();
+    /// Show another document in a tab, leaving a way back.
+    fn visit(&mut self, idx: usize, opened: Opened, jump: Option<Jump>) {
+        self.remember_position(idx);
+        let tab = &mut self.tabs[idx];
+        let here = tab.here();
+        tab.leave(here);
         tab.show(opened);
         tab.jump = jump;
-        self.watch_tabs();
-        self.entered_document();
+        self.changed_document(idx);
     }
 
     pub(super) fn travel(&mut self, back: bool) {
-        let here = self.here();
-        let tab = self.tab_mut();
-        let (from, to) = if back {
-            (&mut tab.back, &mut tab.forward)
-        } else {
-            (&mut tab.forward, &mut tab.back)
-        };
-        let Some(visit) = from.pop() else {
+        let tab = self.tab();
+        let history = if back { &tab.back } else { &tab.forward };
+        let Some(visit) = history.last() else {
             self.say(if back {
                 "nothing to go back to"
             } else {
@@ -359,59 +404,75 @@ impl App {
             });
             return;
         };
-        to.push(here);
-        if self.tab().origin == visit.origin {
-            self.move_with(|tab| tab.go_to(visit.position));
+        let (position, origin) = (visit.position, visit.origin.clone());
+        if tab.origin == origin {
+            self.tab_mut().turn(back);
+            self.move_with(|tab| tab.go_to(position));
             return;
         }
-        match visit.origin {
+        match origin {
+            // Only a pipe has nowhere to read it from again.
             None => {
                 let opened = Opened {
-                    body: visit.body.unwrap_or_default(),
+                    body: self.stream.as_ref().map(Stream::text).unwrap_or_default(),
                     origin: None,
                     path: None,
-                    base_dir: visit.base_dir,
+                    base_dir: visit.base_dir.clone(),
                 };
-                self.arrive(opened, visit.position);
+                self.arrive(self.active, opened, back);
             }
             Some(DocumentOrigin::Local(path)) => match read_local(&path) {
-                Ok(opened) => self.arrive(opened, visit.position),
+                Ok(opened) => self.arrive(self.active, opened, back),
                 Err(message) => self.complain(message),
             },
             Some(DocumentOrigin::Remote(url)) => {
-                self.fetch = Some(fetch(url, Arrival::Return(visit.position)));
+                self.tab_mut().fetch = Some(fetch(url, Arrival::Travel(back)));
             }
         }
     }
 
-    fn arrive(&mut self, opened: Opened, position: Position) {
-        let tab = self.tab_mut();
+    /// Show the next document in a tab's history.
+    fn arrive(&mut self, idx: usize, opened: Opened, back: bool) {
+        self.remember_position(idx);
+        let tab = &mut self.tabs[idx];
+        let Some(visit) = tab.turn(back) else { return };
         tab.show(opened);
-        tab.jump = Some(Jump::Position(position));
-        self.watch_tabs();
-        self.entered_document();
+        tab.jump = Some(Jump::Position(visit.position));
+        self.changed_document(idx);
     }
 
-    pub(super) fn take_fetch(&mut self) -> bool {
-        let Some(fetch) = self.fetch.take() else {
-            return false;
-        };
-        match fetch.result.try_recv() {
-            Ok(Ok(opened)) => {
-                self.toast = None;
-                match fetch.then {
-                    Arrival::Follow(jump) => self.visit(opened, jump),
-                    Arrival::Return(position) => self.arrive(opened, position),
-                }
-            }
-            Ok(Err(message)) => self.complain(message),
-            Err(TryRecvError::Empty) => {
-                self.fetch = Some(fetch);
-                return false;
-            }
-            Err(TryRecvError::Disconnected) => {}
+    fn changed_document(&mut self, idx: usize) {
+        self.watch_tabs();
+        if idx == self.active {
+            self.entered_document();
         }
-        true
+    }
+
+    /// Show what has been fetched, in the tabs it was fetched for.
+    pub(super) fn take_fetches(&mut self) -> bool {
+        let mut arrived = false;
+        for idx in 0..self.tabs.len() {
+            let Some(fetch) = self.tabs[idx].fetch.take() else {
+                continue;
+            };
+            match fetch.result.try_recv() {
+                Ok(Ok(opened)) => {
+                    self.toast = None;
+                    match fetch.then {
+                        Arrival::Follow(jump) => self.visit(idx, opened, jump),
+                        Arrival::Travel(back) => self.arrive(idx, opened, back),
+                    }
+                }
+                Ok(Err(message)) => self.complain(message),
+                Err(TryRecvError::Empty) => {
+                    self.tabs[idx].fetch = Some(fetch);
+                    continue;
+                }
+                Err(TryRecvError::Disconnected) => {}
+            }
+            arrived = true;
+        }
+        arrived
     }
 
     // ─── Changing content ────────────────────────────────────────
@@ -459,38 +520,46 @@ impl App {
         }
     }
 
-    /// Append what arrived on standard input, following the end if the reader
+    /// Show what arrived on standard input, following the end if the reader
     /// was already there.
-    pub(super) fn take_stream(&mut self) -> bool {
+    pub(super) fn take_stream(&mut self, now: Instant) -> bool {
         let Some(stream) = &mut self.stream else {
             return false;
         };
-        let before = stream.received.len();
-        let open = loop {
-            match stream.chunks.try_recv() {
-                Ok(chunk) => stream.received.extend(chunk),
-                Err(TryRecvError::Empty) => break true,
-                Err(TryRecvError::Disconnected) => break false,
-            }
-        };
-        let grew = stream.received.len() > before;
-        if grew {
-            let body = String::from_utf8_lossy(&stream.received).into_owned();
-            let tab = &mut self.tabs[0];
-            let at_end = tab.scroll >= tab.max_scroll() && !tab.layout.lines.is_empty();
-            tab.update(body);
-            tab.changed.clear();
-            if at_end {
-                tab.jump = Some(Jump::Position(Position {
-                    block: tab.doc.blocks.len().saturating_sub(1),
-                    offset: usize::MAX / 2,
-                }));
-            }
+        let was_open = stream.is_open();
+        stream.receive();
+        let ended = was_open && !stream.is_open();
+        let is_cut = ended && stream.received.len() >= MAX_STREAM;
+        // Long text takes a while to lay out. Leave most of the time for
+        // reading it.
+        if let Some(updated) = stream.updated.take() {
+            let took = now.saturating_duration_since(updated);
+            stream.due = now + took.saturating_sub(STREAM_PATIENCE * 2) * 4;
         }
-        if !open {
-            self.stream = None;
+        let due = ended || stream.due <= now;
+        if due && stream.received.len() > stream.shown {
+            // It's the one document without an origin.
+            if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.origin.is_none()) {
+                let at_end = tab.scroll >= tab.max_scroll() && !tab.layout.lines.is_empty();
+                tab.update(stream.text());
+                tab.changed.clear();
+                if at_end {
+                    tab.jump = Some(Jump::Position(Position {
+                        block: tab.doc.blocks.len().saturating_sub(1),
+                        offset: usize::MAX / 2,
+                    }));
+                }
+            }
+            stream.shown = stream.received.len();
+            stream.updated = Some(now);
+        } else if !ended {
+            return false;
         }
-        grew || !open
+        if is_cut {
+            let limit = MAX_STREAM / (1024 * 1024);
+            self.complain(format!("this goes on, showing the first {limit} MB"));
+        }
+        true
     }
 
     // ─── File sidebar ────────────────────────────────────────────
@@ -577,6 +646,7 @@ impl App {
         let Some(dir) = browse.map(absolute) else {
             return;
         };
+        self.browsing = true;
         for path in session.tabs.iter().filter(|path| path.starts_with(&dir)) {
             let open = |tab: &TabState| tab.path.as_deref().is_some_and(|p| same_file(p, path));
             if self.tabs.iter().any(open) {
@@ -593,7 +663,7 @@ impl App {
     }
 
     pub(super) fn save_session(&mut self) {
-        self.remember_position();
+        self.remember_position(self.active);
         super::super::config::save_session(&self.session(super::super::config::load_session()));
     }
 
@@ -607,20 +677,20 @@ impl App {
             }
         }
         positions.truncate(MAX_POSITIONS);
-        let tabs: Vec<PathBuf> = self
-            .tabs
-            .iter()
-            .filter_map(|tab| Some(absolute(tab.path.as_deref()?)))
-            .collect();
+        let open = self.tabs.iter().filter_map(|tab| tab.path.as_deref());
         ReaderSession {
-            tabs: if tabs.is_empty() { on_disk.tabs } else { tabs },
+            tabs: if self.browsing {
+                open.map(absolute).collect()
+            } else {
+                on_disk.tabs
+            },
             positions,
         }
     }
 
-    /// Note how far the current document was read, most recent first.
-    pub(super) fn remember_position(&mut self) {
-        let tab = self.tab();
+    /// Note how far a tab's document was read, most recent first.
+    pub(super) fn remember_position(&mut self, idx: usize) {
+        let tab = &self.tabs[idx];
         if tab.view == View::Source || tab.layout.lines.is_empty() {
             return;
         }

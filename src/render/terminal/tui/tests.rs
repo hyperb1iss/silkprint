@@ -780,11 +780,15 @@ fn saving_a_session_keeps_what_other_readers_saved() {
     let mut reader = Reader::file(&a);
     reader.press("G");
     let end = reader.app.tab().position();
-    reader.app.remember_position();
-    let session = reader.app.session(ReaderSession {
-        tabs: Vec::new(),
+    reader.app.remember_position(0);
+    let on_disk = ReaderSession {
+        tabs: vec!["/other.md".into()],
         positions: vec![saved("/other.md", 3), saved(a.to_str().expect("utf-8"), 1)],
-    });
+    };
+    let session = reader.app.session(on_disk.clone());
+    assert_eq!(session.tabs, on_disk.tabs, "one file is not a set of tabs");
+    reader.app.browsing = true;
+    let session = reader.app.session(on_disk);
     assert_eq!(session.tabs, std::slice::from_ref(&a));
     assert_eq!(
         session.positions,
@@ -863,7 +867,7 @@ fn piped_text_streams_in_and_follows_the_end() {
     assert!(reader.app.tab().max_scroll() > first);
     reader.find("caf\u{e9} done");
     assert_eq!(reader.app.tab().scroll, reader.app.tab().max_scroll());
-    assert!(reader.app.stream.is_none());
+    assert!(!reader.app.is_streaming());
 }
 
 // ─── Figures ─────────────────────────────────────────────────────
@@ -1069,4 +1073,187 @@ fn a_link_into_a_fold_opens_it() {
     let link = reader.find("jump");
     reader.click(link);
     reader.find("hidden text");
+}
+
+#[test]
+fn piped_text_stays_in_its_own_document() {
+    let dir = project(&[("b.md", "# Beta\n\nbeta body\n")]);
+    let (tx, chunks) = channel();
+    let mut document = opened("");
+    document.base_dir = Some(dir.path().to_path_buf());
+    let mut reader = Reader::with(document, settings(), None);
+    reader.app.stream = Some(Stream::of(chunks));
+    tx.send(b"# Log\n\n[to b](b.md)\n\n".to_vec())
+        .expect("send");
+    reader.draw();
+    let link = reader.find("to b");
+    reader.click(link);
+    tx.send(b"another line\n\n".to_vec()).expect("send");
+    reader.draw();
+    reader.find("beta body");
+    assert!(!reader.screen().contains("another line"));
+
+    // It kept arriving in the meantime, and the end of it came too.
+    tx.send(b"the last line\n".to_vec()).expect("send");
+    drop(tx);
+    reader.draw();
+    reader.press("b");
+    assert_eq!(reader.app.tab().title, "Log");
+    reader.find("another line");
+    reader.find("the last line");
+}
+
+#[test]
+fn piped_text_ends_with_its_tab() {
+    let dir = project(&[("b.md", "# Beta\n\nbeta body\n")]);
+    let (tx, chunks) = channel();
+    let mut reader = Reader::body("");
+    reader.app.stream = Some(Stream::of(chunks));
+    tx.send(b"# Log\n\n".to_vec()).expect("send");
+    reader.draw();
+    reader.app.open_file(&dir.path().join("b.md"), None);
+    reader.press("H x");
+    assert_eq!(reader.app.tabs.len(), 1);
+    tx.send(b"another line\n".to_vec()).expect("send");
+    reader.draw();
+    reader.find("beta body");
+}
+
+#[test]
+fn a_pipe_that_never_ends_is_cut_off() {
+    let (tx, chunks) = std::sync::mpsc::sync_channel::<Vec<u8>>(4);
+    let writer = std::thread::spawn(move || {
+        let line = "a line of a log that goes on and on\n\n".repeat(20_000);
+        while tx.send(line.clone().into_bytes()).is_ok() {}
+    });
+    let mut reader = Reader::body("");
+    reader.app.stream = Some(Stream::of(chunks));
+    while reader.app.is_streaming() {
+        // Without drawing: laying out all of this is slow in a debug build.
+        reader.app.take_stream(Instant::now());
+        std::thread::yield_now();
+    }
+    writer.join().expect("the writer stops");
+    assert_eq!(reader.toast(), "this goes on, showing the first 16 MB");
+    assert!(reader.app.tab().source.len() < 18 * 1024 * 1024);
+}
+
+fn fetched(body: &str, url: &str) -> Opened {
+    Opened {
+        origin: Some(DocumentOrigin::Remote(url::Url::parse(url).expect("url"))),
+        ..opened(body)
+    }
+}
+
+#[test]
+fn a_fetched_page_lands_in_the_tab_that_asked_for_it() {
+    let dir = project(&[("b.md", "# Beta\n")]);
+    let site = "https://example.com/README.md";
+    let mut reader = Reader::with(fetched("# Remote\n", site), settings(), None);
+    let (tx, fetch) = docs::Fetch::pending(docs::Arrival::Follow(None));
+    reader.app.tab_mut().fetch = Some(fetch);
+    reader.app.open_file(&dir.path().join("b.md"), None);
+    tx.send(Ok(fetched("# Next\n", "https://example.com/next.md")))
+        .expect("send");
+    reader.draw();
+    assert_eq!(reader.app.tab().title, "Beta");
+    reader.press("H");
+    assert_eq!(reader.app.tab().title, "Next");
+    assert_eq!(reader.app.tab().back.len(), 1);
+
+    // Back goes nowhere until the page is here, however often it's pressed.
+    let (tx, fetch) = docs::Fetch::pending(docs::Arrival::Travel(true));
+    reader.app.tab_mut().fetch = Some(fetch);
+    assert_eq!(reader.app.tab().back.len(), 1);
+    tx.send(Ok(fetched("# Remote\n", site))).expect("send");
+    reader.draw();
+    let tab = reader.app.tab();
+    assert_eq!((tab.title.as_str(), tab.back.len()), ("Remote", 0));
+    assert_eq!(tab.forward.len(), 1);
+}
+
+#[test]
+fn going_somewhere_else_forgets_the_page_being_fetched() {
+    let mut reader = Reader::body("# Top\n\n[down](#end)\n\n## End\n");
+    let (tx, fetch) = docs::Fetch::pending(docs::Arrival::Follow(None));
+    reader.app.tab_mut().fetch = Some(fetch);
+    let link = reader.find("down");
+    reader.click(link);
+    assert!(tx.send(Ok(opened("# Late\n"))).is_err());
+    reader.draw();
+    assert_eq!(reader.app.tab().title, "Top");
+}
+
+#[test]
+fn a_missing_file_does_not_use_up_the_history() {
+    let dir = project(&[("a.md", "# A\n\n[to b](b.md)\n"), ("b.md", "# B\n")]);
+    let a = dir.path().join("a.md");
+    let mut reader = Reader::file(&a);
+    let link = reader.find("to b");
+    reader.click(link);
+    std::fs::rename(&a, dir.path().join("away.md")).expect("rename");
+    reader.press("b");
+    assert_eq!(reader.app.tab().title, "B");
+    assert!(reader.app.tab().forward.is_empty());
+    std::fs::rename(dir.path().join("away.md"), &a).expect("rename");
+    reader.press("b");
+    assert_eq!(reader.app.tab().title, "A");
+}
+
+#[test]
+fn a_reload_takes_letters_off_links_that_moved() {
+    let dir = project(&[
+        ("a.md", "# A\n\n[one](one.md)\n"),
+        ("one.md", "# One\n"),
+        ("zero.md", "# Zero\n"),
+    ]);
+    let mut reader = Reader::file(&dir.path().join("a.md"));
+    reader.press("f");
+    std::fs::write(
+        dir.path().join("a.md"),
+        "# A\n\n[zero](zero.md) [one](one.md)\n",
+    )
+    .expect("write");
+    reader.app.reload(0);
+    reader.draw();
+    assert!(reader.app.hints.is_none());
+}
+
+#[test]
+fn folds_follow_their_heading_through_an_edit() {
+    let before = "# T\n\n## One\n\nfirst\n\n## Two\n\nsecond\n";
+    let dir = project(&[("a.md", before)]);
+    let mut reader = Reader::file(&dir.path().join("a.md"));
+    reader.press("] ] z");
+    assert!(!reader.screen_page().contains("first"));
+    let after = before.replace("# T\n", "# T\n\nnew\n\nand more\n");
+    std::fs::write(dir.path().join("a.md"), after).expect("write");
+    reader.app.reload(0);
+    reader.draw();
+    let page = reader.screen_page();
+    assert!(!page.contains("first") && page.contains("second"), "{page}");
+}
+
+#[test]
+fn looking_at_the_files_leaves_the_contents_setting_alone() {
+    let mut reader = Reader::body(&long_document(4));
+    assert_eq!(reader.app.reader_config().outline, Some(true));
+    reader.press("e");
+    assert_eq!(reader.app.reader_config().outline, Some(true));
+    reader.press("e");
+    assert_eq!(reader.app.side, Some(Side::Contents));
+    reader.press("o");
+    assert_eq!(reader.app.reader_config().outline, Some(false));
+}
+
+#[test]
+fn changing_tabs_ends_a_search() {
+    let dir = project(&[("a.md", &long_document(4)), ("b.md", &long_document(4))]);
+    let mut reader = Reader::file(&dir.path().join("a.md"));
+    reader.app.open_file(&dir.path().join("b.md"), None);
+    reader.press("/").type_text("section");
+    let (tab, _) = reader.app.areas.tabs[0];
+    reader.click((tab.x + 2, tab.y));
+    assert_eq!(reader.app.active, 0);
+    assert!(reader.app.searching.is_none());
 }

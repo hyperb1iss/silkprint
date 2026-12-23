@@ -173,11 +173,15 @@ impl App {
 
     fn toggle_side(&mut self, side: Side) {
         if self.side == Some(side) && self.areas.side.is_some() {
-            self.side = None;
+            if side == Side::Contents {
+                self.contents = false;
+            }
+            self.side = self.contents.then_some(Side::Contents);
             self.side_focused = false;
             return;
         }
         self.side = Some(side);
+        self.contents |= side == Side::Contents;
         if side == Side::Files {
             self.browse(self.root());
         }
