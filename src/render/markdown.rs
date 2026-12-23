@@ -1252,7 +1252,15 @@ fn emit_list_item_children<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>)
             _ => emit_node(child, ctx),
         }
 
-        if index + 1 < children.len() && !ctx.out.ends_with("\n\n") {
+        let Some(next) = children.get(index + 1) else {
+            break;
+        };
+        if !ctx.out.ends_with("\n\n") {
+            ctx.newline();
+        }
+        // Only a blank line keeps two paragraphs apart.
+        let is_paragraph = |node| matches!(extract_node(node), ExtractedNode::Paragraph);
+        if is_paragraph(child) && is_paragraph(next) {
             ctx.newline();
         }
     }
@@ -1261,15 +1269,21 @@ fn emit_list_item_children<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>)
 fn emit_description_list<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
     ctx.newline();
 
-    let items: Vec<_> = node
-        .children()
-        .filter_map(|child| {
-            if !matches!(extract_node(child), ExtractedNode::DescriptionItem) {
-                return None;
+    let mut items: Vec<(String, String)> = Vec::new();
+    for child in node.children() {
+        if !matches!(extract_node(child), ExtractedNode::DescriptionItem) {
+            continue;
+        }
+        match (render_description_item(child, ctx), items.last_mut()) {
+            ((Some(term), description), _) => items.push((term, description)),
+            // Another definition of the term before it.
+            ((None, description), Some((_, known))) => {
+                known.push_str("\n\n");
+                known.push_str(&description);
             }
-            render_description_item(child, ctx)
-        })
-        .collect();
+            ((None, _), None) => {}
+        }
+    }
 
     for (index, (term, description)) in items.iter().enumerate() {
         ctx.push("/ ");
@@ -1289,7 +1303,7 @@ fn emit_description_list<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
 fn render_description_item<'a>(
     node: &'a AstNode<'a>,
     ctx: &mut EmitContext<'_>,
-) -> Option<(String, String)> {
+) -> (Option<String>, String) {
     let mut term = None;
     let mut details = Vec::new();
 
@@ -1302,7 +1316,7 @@ fn render_description_item<'a>(
                 }
             }
             ExtractedNode::DescriptionDetails => {
-                let rendered = render_fragment(ctx, |ctx| emit_description_details(child, ctx));
+                let rendered = render_fragment(ctx, |ctx| emit_list_item_children(child, ctx));
                 if !rendered.is_empty() {
                     details.push(rendered);
                 }
@@ -1311,22 +1325,7 @@ fn render_description_item<'a>(
         }
     }
 
-    term.map(|term| (term, details.join("\n")))
-}
-
-fn emit_description_details<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
-    let children: Vec<_> = node.children().collect();
-
-    for (index, child) in children.iter().copied().enumerate() {
-        match extract_node(child) {
-            ExtractedNode::Paragraph => emit_children(child, ctx),
-            _ => emit_node(child, ctx),
-        }
-
-        if index + 1 < children.len() && !ctx.out.ends_with('\n') {
-            ctx.newline();
-        }
-    }
+    (term, details.join("\n\n"))
 }
 
 fn indent_term_description(description: &str) -> String {
@@ -2049,6 +2048,18 @@ mod tests {
         let result = emit("| A | B |\n|---|---|\n| 1 | 2 |");
         assert!(result.contains("#table("));
         assert!(result.contains("columns: 2"));
+    }
+
+    #[test]
+    fn paragraphs_in_lists_stay_apart() {
+        let item = typst("1. first\n\n   second\n");
+        assert!(item.contains("[first\n\nsecond]"), "{item}");
+
+        let definition = typst("term\n\n: first\n\n  second\n\n: other\n");
+        assert!(
+            definition.contains(": first\n  \n  second\n  \n  other"),
+            "{definition}"
+        );
     }
 
     #[test]
