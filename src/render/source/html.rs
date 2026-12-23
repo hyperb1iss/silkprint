@@ -1202,7 +1202,10 @@ pub fn is_invisible(node: NodeOf<'_>, element: &Element) -> bool {
         || element.id() == Some("MSearchResultsWindow");
     // Buttons do something, but the one in a heading opens what it names.
     let is_button = name == "button"
-        && !node.ancestors().any(|it| is_title(it) && is_all_button(it))
+        && node
+            .ancestors()
+            .find(|it| is_title(*it))
+            .is_none_or(|it| is_extra(node, it))
         && !node.descendants().any(is_title);
     dead || is_script
         || is_button
@@ -1402,22 +1405,24 @@ fn is_title(node: NodeOf<'_>) -> bool {
     })
 }
 
-/// Whether nothing would be left of a title without its buttons. Next to
-/// other text, they copy or link to it.
-fn is_all_button(title: NodeOf<'_>) -> bool {
-    const ENOUGH: usize = 200;
-    let is_button = |node: NodeOf<'_>| {
-        let element = node.value().as_element();
-        element.is_some_and(|element| element.name() == "button")
+/// Whether a button only does something with its title, such as copying it: it
+/// says little, and less than the rest of the title.
+fn is_extra(button: NodeOf<'_>, title: NodeOf<'_>) -> bool {
+    /// Letters in "Copy link to section", and a few more.
+    const LITTLE: usize = 24;
+    /// Nodes to look at, in case there are thousands and no letters.
+    const ENOUGH: usize = 500;
+    let letters = |node: NodeOf<'_>| {
+        let nodes = node.descendants().take(ENOUGH);
+        let texts = nodes.filter_map(|node| node.value().as_text());
+        let letters = texts.flat_map(|text| text.chars());
+        letters
+            .filter(|ch| ch.is_alphanumeric())
+            .take(LITTLE * 2)
+            .count()
     };
-    let mut texts = title.descendants().take(ENOUGH).filter(|node| {
-        let text = node.value().as_text();
-        text.is_some_and(|text| !text.trim().is_empty())
-    });
-    texts.all(|text| {
-        let mut around = text.ancestors().take_while(|it| it.id() != title.id());
-        around.any(is_button)
-    })
+    let own = letters(button);
+    own < LITTLE && own * 2 < letters(title)
 }
 
 /// Text of a code listing without its line numbers and buttons.
@@ -2536,8 +2541,10 @@ mod tests {
         );
         let page = "<dl><dt><button><span>Why?</span></button><dd>So.</dl>\
              <div role=heading><button>How?</button></div><p>Thus.\
-             <h3>Install <button>Copy</button></h3><p>Like this.";
+             <h3>Install <button>Copy</button></h3><p>Like this.\
+             <h3><button>Who?</button><span aria-hidden=true>+</span></h3><p>You.";
         let page = body(page);
+        assert!(page.contains("### Who?"), "{page}");
         assert!(page.contains("Why?") && page.contains("How?"), "{page}");
         assert!(page.contains("### Install\n"), "{page}");
     }
