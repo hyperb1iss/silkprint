@@ -31,6 +31,8 @@ impl App {
         let interrupt = code == KeyCode::Char('c') && mods.contains(KeyModifiers::CONTROL);
         if self.finder.is_some() {
             self.finder_key(if interrupt { KeyCode::Esc } else { code }, mods);
+        } else if self.unlock.is_some() {
+            self.unlock_key(if interrupt { KeyCode::Esc } else { code }, mods);
         } else if self.searching.is_some() {
             self.search_key(if interrupt { KeyCode::Esc } else { code }, mods);
         } else if self.hints.is_some() {
@@ -46,6 +48,8 @@ impl App {
         let text = text.lines().next().unwrap_or_default();
         if let Some(finder) = &mut self.finder {
             finder.set_query(format!("{}{text}", finder.query));
+        } else if let Some(unlock) = &mut self.unlock {
+            unlock.typed.push_str(text);
         } else if let Some(from) = self.searching {
             self.tab_mut().search.query.push_str(text);
             self.tab_mut().search_from(from);
@@ -927,7 +931,7 @@ impl Target {
 }
 
 /// Apply a key to a one-line text field. Returns whether the text changed.
-fn edit_text(text: &mut String, code: KeyCode, mods: KeyModifiers) -> bool {
+pub(super) fn edit_text(text: &mut String, code: KeyCode, mods: KeyModifiers) -> bool {
     let ctrl = mods.contains(KeyModifiers::CONTROL);
     match code {
         KeyCode::Char('u') if ctrl => text.clear(),

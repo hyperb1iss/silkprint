@@ -97,7 +97,10 @@ pub enum SilkprintError {
     RemoteFetch { url: String, message: String },
 
     #[error("This PDF is protected by a password")]
-    #[diagnostic(code(silkprint::pdf::password_required))]
+    #[diagnostic(
+        code(silkprint::pdf::password_required),
+        help("Open it in a terminal, and SilkPrint asks for the password")
+    )]
     PdfPasswordRequired,
 
     #[error("The password does not open this PDF")]

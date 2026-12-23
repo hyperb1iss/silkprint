@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher as _};
 use url::Url;
 
+use crate::error::SilkprintError;
 use crate::render::input::read_document_input;
 use crate::render::origin::{DocumentOrigin, is_markdown_url, local_base_dir, same_remote_origin};
 use crate::render::pages::PagedDocument;
@@ -51,19 +52,30 @@ pub(super) fn landing_document(dir: &Path) -> Option<PathBuf> {
     })
 }
 
-/// Read a local document. The error is ready to show.
-pub(super) fn read_local(path: &Path) -> Result<Opened, String> {
+/// Why there is no document.
+#[derive(Debug)]
+pub(super) enum Unopened {
+    /// It takes a password, or a different one.
+    Locked,
+    /// Something to show.
+    Failed(String),
+}
+
+/// Read a local document.
+pub(super) fn read_local(path: &Path, password: Option<&str>) -> Result<Opened, Unopened> {
     let path = absolute(path);
-    let name = path
-        .file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy();
-    let pages =
-        PagedDocument::read(&path).map_err(|error| format!("can't open {name}: {error}"))?;
+    let name = file_name(&path);
+    let pages = PagedDocument::read(&path, password).map_err(|error| match error {
+        SilkprintError::PdfPasswordRequired | SilkprintError::PdfPasswordIncorrect => {
+            Unopened::Locked
+        }
+        error => Unopened::Failed(format!("can't open {name}: {error}")),
+    })?;
     let body = if pages.is_some() {
         String::new()
     } else {
-        let document = read_document_input(&path).map_err(|_| format!("can't open {name}"))?;
+        let document = read_document_input(&path)
+            .map_err(|_| Unopened::Failed(format!("can't open {name}")))?;
         document.body
     };
     Ok(Opened {
@@ -81,6 +93,11 @@ pub(super) fn absolute(path: &Path) -> PathBuf {
     std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+pub(super) fn file_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    sanitize(&name.to_string_lossy()).into_owned()
+}
+
 fn same_file(a: &Path, b: &Path) -> bool {
     let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| absolute(path));
     real(a) == real(b)
@@ -94,6 +111,8 @@ pub(super) struct Fetch {
 
 /// What to do with a document once it's here.
 pub(super) enum Arrival {
+    /// In a tab of its own.
+    Tab(Option<Jump>),
     /// Following a link: remember where we came from.
     Follow(Option<Jump>),
     /// Going through the history, back or forward.
@@ -262,33 +281,48 @@ impl App {
 
     /// Show a file in its own tab, or switch to the tab that has it.
     pub(super) fn open_file(&mut self, path: &Path, jump: Option<Jump>) -> bool {
-        self.remember_position(self.active);
         let open = self.tabs.iter().position(|tab| {
             tab.path
                 .as_deref()
                 .is_some_and(|other| same_file(other, path))
         });
-        if let Some(idx) = open {
-            self.active = idx;
-        } else {
-            let opened = match read_local(path) {
-                Ok(opened) => opened,
-                Err(message) => {
-                    self.complain(message);
-                    return false;
-                }
-            };
-            self.tabs.push(TabState::new(opened));
-            self.active = self.tabs.len() - 1;
-            self.recall_position();
-            self.watch_tabs();
-        }
+        let Some(idx) = open else {
+            return self.bring(path, Arrival::Tab(jump));
+        };
+        self.remember_position(self.active);
+        self.active = idx;
+        self.start_at(jump);
+        true
+    }
+
+    fn start_at(&mut self, jump: Option<Jump>) {
         if let Some(jump) = jump {
             self.tab_mut().jump = Some(jump);
             self.tab_mut().invalidate();
         }
         self.entered_document();
-        true
+    }
+
+    /// Read a local document, with the password for it if there is one.
+    pub(super) fn read(&self, path: &Path) -> Result<Opened, Unopened> {
+        let password = self.passwords.get(&absolute(path));
+        read_local(path, password.map(String::as_str))
+    }
+
+    /// Show a document that is here now, in the tab that asked for it.
+    pub(super) fn land(&mut self, idx: usize, opened: Opened, then: Arrival) {
+        match then {
+            Arrival::Tab(jump) => {
+                self.remember_position(self.active);
+                self.tabs.push(TabState::new(opened));
+                self.active = self.tabs.len() - 1;
+                self.recall_position();
+                self.watch_tabs();
+                self.start_at(jump);
+            }
+            Arrival::Follow(jump) => self.visit(idx, opened, jump),
+            Arrival::Travel(back) => self.arrive(idx, opened, back),
+        }
     }
 
     /// Reset what belonged to the document we just left.
@@ -338,10 +372,7 @@ impl App {
             LinkTarget::Anchor(anchor) => self.follow_anchor(anchor),
             LinkTarget::Url(url) => {
                 if let Some((path, jump)) = self.local_target(url) {
-                    match read_local(&path) {
-                        Ok(opened) => self.visit(self.active, opened, jump),
-                        Err(message) => self.complain(message),
-                    }
+                    self.bring(&path, Arrival::Follow(jump));
                 } else if let Some((url, jump)) = self.remote_target(url) {
                     self.say(format!("fetching {}", truncate_plain(url.as_str(), 60)));
                     self.tab_mut().fetch = Some(fetch(url, Arrival::Follow(jump)));
@@ -443,10 +474,9 @@ impl App {
                 };
                 self.arrive(self.active, opened, back);
             }
-            Some(DocumentOrigin::Local(path)) => match read_local(&path) {
-                Ok(opened) => self.arrive(self.active, opened, back),
-                Err(message) => self.complain(message),
-            },
+            Some(DocumentOrigin::Local(path)) => {
+                self.bring(&path, Arrival::Travel(back));
+            }
             Some(DocumentOrigin::Remote(url)) => {
                 self.tab_mut().fetch = Some(fetch(url, Arrival::Travel(back)));
             }
@@ -480,10 +510,7 @@ impl App {
             match fetch.result.try_recv() {
                 Ok(Ok(opened)) => {
                     self.toast = None;
-                    match fetch.then {
-                        Arrival::Follow(jump) => self.visit(idx, opened, jump),
-                        Arrival::Travel(back) => self.arrive(idx, opened, back),
-                    }
+                    self.land(idx, opened, fetch.then);
                 }
                 Ok(Err(message)) => self.complain(message),
                 Err(TryRecvError::Empty) => {
@@ -537,7 +564,7 @@ impl App {
             return;
         };
         // Mid-save the file can be briefly missing; the next event follows.
-        if let Ok(opened) = read_local(&path) {
+        if let Ok(opened) = self.read(&path) {
             self.tabs[idx].refresh(opened);
         }
     }
@@ -674,7 +701,7 @@ impl App {
             if self.tabs.iter().any(open) {
                 continue;
             }
-            if let Ok(opened) = read_local(path) {
+            if let Ok(opened) = self.read(path) {
                 self.tabs.push(TabState::new(opened));
                 self.active = self.tabs.len() - 1;
                 self.recall_position();

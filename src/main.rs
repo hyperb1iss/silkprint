@@ -10,6 +10,8 @@ mod pdf_mode;
 #[cfg(feature = "terminal")]
 mod reader_mode;
 mod theme_listing;
+#[cfg(feature = "terminal")]
+mod unlock;
 
 use silkprint::cli::Cli;
 

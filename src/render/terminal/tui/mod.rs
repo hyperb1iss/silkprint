@@ -24,11 +24,13 @@ mod sheets;
 mod tab;
 mod text;
 mod titles;
+mod unlock;
 mod view;
 
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, IsTerminal as _};
 use std::path::PathBuf;
@@ -60,6 +62,7 @@ use self::finder::Finder;
 use self::placeholders::Placeholders;
 use self::select::{Point, Selection};
 use self::tab::{LayoutKey, LinkRef, Opened, TabState, View};
+use self::unlock::Unlock;
 use super::caps::GlyphTier;
 use super::compose::DEFAULT_MEASURE;
 use super::config::{ReaderConfig, ReaderSettings};
@@ -91,6 +94,8 @@ pub struct TerminalTuiOptions {
     pub origin: Option<DocumentOrigin>,
     /// The document, if it is a PDF.
     pub pages: Option<PagedDocument>,
+    /// What opened `pages`, to open the next version of the file as well.
+    pub password: Option<String>,
     pub font_dirs: Vec<PathBuf>,
     pub settings: Option<ReaderSettings>,
     /// Keep reading the document from standard input while showing it.
@@ -108,6 +113,7 @@ impl Default for TerminalTuiOptions {
             watch_path: None,
             origin: None,
             pages: None,
+            password: None,
             font_dirs: Vec::new(),
             settings: None,
             stream_stdin: false,
@@ -134,7 +140,8 @@ pub fn run(
         .browse
         .as_deref()
         .and_then(docs::landing_document)
-        .and_then(|path| docs::read_local(&path).ok());
+        .and_then(|path| docs::read_local(&path, None).ok());
+    let unlocked = options.watch_path.clone().zip(options.password);
     let mut app = App::new(
         landing.unwrap_or(Opened {
             body: body.to_string(),
@@ -155,6 +162,9 @@ pub fn run(
         settings,
         picker,
     );
+    if let Some((path, password)) = unlocked {
+        app.passwords.insert(docs::absolute(&path), password);
+    }
     if options.stream_stdin {
         app.stream = Some(Stream::stdin());
     }
@@ -498,6 +508,9 @@ struct App {
     previous_skin: Option<Skin>,
     /// Typing a search; holds the scroll position it started from.
     searching: Option<usize>,
+    unlock: Option<Unlock>,
+    /// Passwords of the documents opened with one, by path.
+    passwords: HashMap<PathBuf, String>,
     hints: Option<Hints>,
     help: bool,
     hover: Option<Hover>,
@@ -569,6 +582,8 @@ impl App {
             finder: None,
             previous_skin: None,
             searching: None,
+            unlock: None,
+            passwords: HashMap::new(),
             hints: None,
             help: false,
             hover: None,

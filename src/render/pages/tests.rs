@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use image::{Rgb, Rgba};
 
-use super::fixtures::{Builder, pages, show, show_lines, text_page};
+use super::fixtures::{Builder, locked, pages, show, show_lines, text_page};
 use super::*;
 
 const LETTER: &str = "0 0 612 792";
@@ -106,25 +106,6 @@ mod opening {
         );
         let doc = PagedDocument::open(locked, Some("open sesame")).expect("password should fit");
         assert_eq!(doc.text(0).as_str(), "secret");
-    }
-
-    fn locked(password: &str) -> Vec<u8> {
-        use lopdf::encryption::{EncryptionState, EncryptionVersion, Permissions};
-        let mut doc = lopdf::Document::load_mem(&text_page("secret")).expect("fixture should load");
-        let id = lopdf::Object::string_literal("0123456789abcdef");
-        doc.trailer.set("ID", vec![id.clone(), id]);
-        let state = EncryptionState::try_from(EncryptionVersion::V2 {
-            document: &doc,
-            owner_password: "owner",
-            user_password: password,
-            key_length: 128,
-            permissions: Permissions::all(),
-        })
-        .expect("encryption should be configured");
-        doc.encrypt(&state).expect("fixture should encrypt");
-        let mut out = Vec::new();
-        doc.save_to(&mut out).expect("fixture should save");
-        out
     }
 
     #[test]

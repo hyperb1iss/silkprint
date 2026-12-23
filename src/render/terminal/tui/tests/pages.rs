@@ -4,7 +4,8 @@ use pretty_assertions::assert_eq;
 
 use super::*;
 use crate::render::pages::PagedDocument;
-use crate::render::pages::fixtures::{Builder, show, show_lines};
+use crate::render::pages::fixtures::{Builder, locked, show, show_lines};
+use crate::render::terminal::model::LinkTarget;
 
 const LETTER: &str = "0 0 612 792";
 
@@ -352,7 +353,7 @@ fn a_pdf_is_found_again_where_it_was_left() {
     let path = dir.path().join("report.pdf");
     std::fs::write(&path, report()).expect("write");
     let open = || {
-        let document = docs::read_local(&path).expect("readable");
+        let document = docs::read_local(&path, None).expect("readable");
         Reader::with(document, narrow(), Some(kitty()))
     };
     let mut reader = open();
@@ -387,7 +388,7 @@ fn a_new_version_of_a_pdf_keeps_the_page() {
 fn links_from_markdown_can_name_a_page() {
     let dir = project(&[("a.md", "[third](report.pdf#page=3)\n")]);
     std::fs::write(dir.path().join("report.pdf"), report()).expect("write");
-    let document = docs::read_local(&dir.path().join("a.md")).expect("readable");
+    let document = docs::read_local(&dir.path().join("a.md"), None).expect("readable");
     let mut reader = Reader::with(document, narrow(), Some(kitty()));
     let link = reader.find("third");
     reader.click(link);
@@ -436,4 +437,46 @@ fn the_text_of_a_pdf_shows_its_figures_in_either_colors() {
     reader.settle();
     assert_eq!(reader.app.tab().layout.figures.len(), 1);
     assert_ne!(reader.app.tab().figure_keys, themed);
+}
+
+#[test]
+fn a_locked_pdf_asks_for_its_password() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (notes, report) = (dir.path().join("notes.md"), dir.path().join("report.pdf"));
+    std::fs::write(&notes, "See [the report](report.pdf).").expect("write");
+    std::fs::write(&report, locked("open q sesame")).expect("write");
+    let document = docs::read_local(&notes, None).expect("readable");
+    let mut reader = Reader::with(document, narrow(), None);
+
+    reader
+        .app
+        .follow(&LinkTarget::Url("report.pdf".to_string()));
+    reader.draw();
+    let screen = reader.screen();
+    assert!(screen.contains("password for report.pdf:"), "{screen}");
+    reader.app.on_paste("wrong\n");
+    reader.draw();
+    let screen = reader.screen();
+    assert!(screen.contains("report.pdf: \u{2022}\u{2022}\u{2022}\u{2022}\u{2022}"));
+    assert!(!screen.contains("wrong"), "never shown");
+    reader.press("enter");
+    assert!(reader.screen().contains("wrong password for report.pdf:"));
+
+    // Letters are typed, not taken for keys.
+    reader.type_text("open q sesame").press("enter");
+    reader.settle();
+    assert_eq!(reader.screen_page().trim(), "secret");
+    assert_eq!(reader.app.tabs.len(), 1);
+
+    // It's there again without asking, and so is its next version.
+    reader.press("b F");
+    reader.settle();
+    assert_eq!(reader.screen_page().trim(), "secret");
+    reader.app.reload(0);
+    assert!(reader.app.unlock.is_none());
+
+    // Never mind.
+    reader.app.passwords.clear();
+    reader.press("b F").press("esc");
+    assert!(!reader.screen().contains("password for"));
 }

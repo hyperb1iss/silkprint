@@ -71,7 +71,11 @@ impl Reader {
     }
 
     fn file(path: &Path) -> Self {
-        Self::with(docs::read_local(path).expect("readable"), settings(), None)
+        Self::with(
+            docs::read_local(path, None).expect("readable"),
+            settings(),
+            None,
+        )
     }
 
     fn resize(mut self, width: u16, height: u16) -> Self {

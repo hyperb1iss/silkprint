@@ -171,7 +171,7 @@ impl PagedDocument {
 
     /// Opens a file if it is a PDF: going by its name, or else by how it
     /// starts.
-    pub fn read(path: &Path) -> Result<Option<Self>, SilkprintError> {
+    pub fn read(path: &Path, password: Option<&str>) -> Result<Option<Self>, SilkprintError> {
         let unreadable = |source| SilkprintError::InputRead {
             path: path.display().to_string(),
             source,
@@ -186,7 +186,7 @@ impl PagedDocument {
             return Ok(None);
         }
         file.read_to_end(&mut bytes).map_err(unreadable)?;
-        Self::open(bytes, None).map(Some)
+        Self::open(bytes, password).map(Some)
     }
 
     /// At least 1.

@@ -7,6 +7,7 @@ use silkprint::render::pages::PagedDocument;
 
 use crate::cli_ui::display_warnings;
 use crate::pdf_mode::{build_render_options, resolve_theme_source};
+use crate::unlock::open_pages;
 
 fn long_flag_explicit(name: &str) -> bool {
     let assignment = format!("{name}=");
@@ -168,8 +169,9 @@ fn is_interactive(cli: &Cli) -> bool {
 }
 
 fn handle_read(cli: &Cli, input_path: &Path) -> miette::Result<()> {
-    if let Some(pages) = PagedDocument::read(input_path)? {
-        return handle_read_pdf(cli, input_path, pages);
+    let (pages, password) = open_pages(input_path)?;
+    if let Some(pages) = pages {
+        return handle_read_pdf(cli, input_path, pages, password);
     }
     let document = read_document_input(input_path)?;
     let base_dir = silkprint::render::origin::local_base_dir(input_path);
@@ -187,7 +189,12 @@ fn handle_read(cli: &Cli, input_path: &Path) -> miette::Result<()> {
     )
 }
 
-fn handle_read_pdf(cli: &Cli, path: &Path, pages: PagedDocument) -> miette::Result<()> {
+fn handle_read_pdf(
+    cli: &Cli,
+    path: &Path,
+    pages: PagedDocument,
+    password: Option<String>,
+) -> miette::Result<()> {
     // The interactive reader shows the pages themselves.
     let interactive = is_interactive(cli);
     let input = if interactive {
@@ -200,6 +207,7 @@ fn handle_read_pdf(cli: &Cli, path: &Path, pages: PagedDocument) -> miette::Resu
         ReadSource {
             input,
             pages: interactive.then_some(pages),
+            password,
             base_dir: silkprint::render::origin::local_base_dir(path),
             watch_path: Some(path.to_path_buf()),
             origin: Some(silkprint::render::origin::DocumentOrigin::local(
@@ -237,6 +245,7 @@ fn handle_read_remote(
 struct ReadSource {
     input: String,
     pages: Option<PagedDocument>,
+    password: Option<String>,
     base_dir: Option<PathBuf>,
     watch_path: Option<PathBuf>,
     origin: Option<silkprint::render::origin::DocumentOrigin>,
@@ -291,6 +300,7 @@ fn handle_read_source(cli: &Cli, source: ReadSource) -> miette::Result<()> {
                 glyph_override: glyph_tier,
                 images: !cli.no_images,
                 pages: source.pages,
+                password: source.password,
                 base_dir: source.base_dir,
                 origin: source.origin,
                 watch_path: source.watch_path,

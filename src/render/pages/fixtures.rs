@@ -183,3 +183,23 @@ pub(crate) fn glyph_page(lines: &[Vec<&str>]) -> Vec<u8> {
     );
     builder.finish(&[page], "")
 }
+
+/// A page that says "secret", for whoever has the password.
+pub(crate) fn locked(password: &str) -> Vec<u8> {
+    use lopdf::encryption::{EncryptionState, EncryptionVersion, Permissions};
+    let mut doc = lopdf::Document::load_mem(&text_page("secret")).expect("fixture should load");
+    let id = lopdf::Object::string_literal("0123456789abcdef");
+    doc.trailer.set("ID", vec![id.clone(), id]);
+    let state = EncryptionState::try_from(EncryptionVersion::V2 {
+        document: &doc,
+        owner_password: "owner",
+        user_password: password,
+        key_length: 128,
+        permissions: Permissions::all(),
+    })
+    .expect("encryption should be configured");
+    doc.encrypt(&state).expect("fixture should encrypt");
+    let mut out = Vec::new();
+    doc.save_to(&mut out).expect("fixture should save");
+    out
+}

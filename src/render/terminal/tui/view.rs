@@ -691,18 +691,26 @@ impl App {
 
         let x = row.x + 2;
         let room = usize::from(end.saturating_sub(x + 2));
+        if let Some(unlock) = &self.unlock {
+            let label = if unlock.failed {
+                ("error", "wrong password for ")
+            } else {
+                ("panel.accent", "password for ")
+            };
+            let name = truncate_plain(&unlock.name(), room / 2);
+            let typed = "\u{2022}".repeat(unlock.typed.chars().count());
+            return Some(self.draw_prompt(
+                row,
+                x,
+                room,
+                (label.0, &format!("{}{name}: ", label.1)),
+                &typed,
+                buf,
+            ));
+        }
         if self.searching.is_some() {
-            let accent = self.chrome.style("panel.accent");
             let query = &self.tab().search.query;
-            // Long queries keep their end in view, where the typing happens.
-            let mut shown = query.as_str();
-            while display_width(shown) + 2 > room && !shown.is_empty() {
-                shown = &shown[shown.chars().next().map_or(0, char::len_utf8)..];
-            }
-            buf.set_string(x, row.y, "/", accent);
-            let strong = self.chrome.style("panel.strong");
-            let (at, _) = buf.set_stringn(x + 1, row.y, shown, room, strong);
-            return Some(Cell::new(at, row.y));
+            return Some(self.draw_prompt(row, x, room, ("panel.accent", "/"), query, buf));
         }
         if let Some(toast) = &self.toast {
             let name = if toast.error { "error" } else { "panel.strong" };
@@ -726,6 +734,29 @@ impl App {
         }
         self.draw_breadcrumbs(x, row.y, room, buf);
         None
+    }
+
+    /// Something being typed, after a label with its style. Returns where the
+    /// cursor belongs.
+    fn draw_prompt(
+        &self,
+        row: Rect,
+        x: u16,
+        room: usize,
+        (style, label): (&str, &str),
+        typed: &str,
+        buf: &mut Buffer,
+    ) -> Cell {
+        let (x, _) = buf.set_stringn(x, row.y, label, room, self.chrome.style(style));
+        let room = room.saturating_sub(display_width(label));
+        // What is long keeps its end in view, where the typing happens.
+        let mut shown = typed;
+        while display_width(shown) + 1 > room && !shown.is_empty() {
+            shown = &shown[shown.chars().next().map_or(0, char::len_utf8)..];
+        }
+        let strong = self.chrome.style("panel.strong");
+        let (at, _) = buf.set_stringn(x, row.y, shown, room, strong);
+        Cell::new(at, row.y)
     }
 
     fn draw_breadcrumbs(&self, x: u16, y: u16, room: usize, buf: &mut Buffer) {
