@@ -4377,6 +4377,7 @@ dependencies = [
  "scraper",
  "serde",
  "serde_yaml_ng",
+ "signal-hook",
  "syntect",
  "tempfile",
  "thiserror 2.0.21",
@@ -4388,8 +4389,8 @@ dependencies = [
  "typst-layout",
  "typst-pdf",
  "typst-svg",
- "unicode-width 0.2.2",
  "unicode-segmentation",
+ "unicode-width 0.2.2",
  "ureq",
  "url",
 ]

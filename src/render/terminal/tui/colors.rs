@@ -13,8 +13,6 @@ use std::time::{Duration, Instant};
 
 use crate::render::terminal::highlight::{CodeLines, highlight_block};
 
-use super::figures::WORKER_NAME;
-
 /// Longest a finished block waits for others. Applying colors means laying
 /// the document out again, which is worth sharing between blocks.
 const BATCH: Duration = Duration::from_millis(150);
@@ -98,7 +96,7 @@ impl Colorist {
         for idx in 0..count {
             let (shared, tx) = (Arc::clone(&shared), tx.clone());
             let _ = std::thread::Builder::new()
-                .name(format!("{WORKER_NAME}-code-{idx}"))
+                .name(format!("silkprint-colors-{idx}"))
                 .spawn(move || work(&shared, &tx));
         }
         Self {

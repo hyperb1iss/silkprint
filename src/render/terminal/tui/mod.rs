@@ -28,9 +28,10 @@ mod view;
 mod tests;
 
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io;
+use std::io::{self, IsTerminal as _};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event};
@@ -50,7 +51,7 @@ use self::actions::{Chord, Keymap};
 use self::chrome::Chrome;
 use self::colors::Colorist;
 use self::docs::{Fetch, Stream, Watch};
-use self::figures::{FigureContext, FigureStore, Progress, WORKER_NAME};
+use self::figures::{FigureContext, FigureStore, Progress};
 use self::files::{Bookmark, Entry, bookmarks_from_config};
 use self::finder::Finder;
 use self::select::{Point, Selection};
@@ -150,16 +151,18 @@ pub fn run(
 
     let preferences = app.reader_config();
     let mut terminal = ratatui::init();
-    quiet_worker_panics();
+    quiet_other_threads();
+    app.signals = Signals::listen();
     let modes = InputModes::enable();
     let result = modes.and_then(|_modes| app.run_loop(&mut terminal));
-    ratatui::restore();
     // Several readers are often open at once. One that changed nothing must
     // not undo what another one saved.
     if app.reader_config() != preferences {
         super::config::save(&app.reader_config());
     }
     app.save_session();
+    // Last, because it panics when the terminal is gone.
+    ratatui::restore();
     result
 }
 
@@ -174,21 +177,109 @@ fn query_graphics() -> Option<Picker> {
         stdio: QueryStdioOptions::stdio_dev_tty().ok(),
         ..QueryStdioOptions::default()
     };
-    Picker::from_query_stdio_with_options(options).ok()
+    // The query leaves the terminal raw when there's no answer. This puts it
+    // back the way it was.
+    let raw = ratatui::crossterm::terminal::enable_raw_mode().is_ok();
+    let picker = Picker::from_query_stdio_with_options(options).ok();
+    if raw {
+        let _ = ratatui::crossterm::terminal::disable_raw_mode();
+    }
+    picker
 }
 
 /// ratatui's panic hook leaves the alternate screen, which is right when the
 /// reader dies and wrong when a worker gave up on one bad image.
-fn quiet_worker_panics() {
+fn quiet_other_threads() {
     let previous = std::panic::take_hook();
+    let reader = std::thread::current().id();
     std::panic::set_hook(Box::new(move |info| {
-        let worker = std::thread::current()
-            .name()
-            .is_some_and(|name| name.starts_with(WORKER_NAME));
-        if !worker {
+        if std::thread::current().id() == reader {
             previous(info);
         }
     }));
+}
+
+/// Requests from outside to stop: `kill`, or the terminal's window closing.
+/// Quitting as usual restores the terminal and saves how far things were read.
+#[derive(Default)]
+struct Signals {
+    stop: Arc<AtomicBool>,
+}
+
+impl Signals {
+    fn listen() -> Self {
+        let signals = Self::default();
+        #[cfg(unix)]
+        {
+            use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+            use signal_hook::flag;
+            for signal in [SIGHUP, SIGTERM] {
+                // The second one doesn't wait.
+                let stop = || Arc::clone(&signals.stop);
+                let _ = flag::register_conditional_shutdown(signal, 1, stop());
+                let _ = flag::register(signal, stop());
+            }
+            // The reader sees Ctrl-C as a key. As a signal, it's meant for the
+            // editor that has the terminal at the moment.
+            let _ = flag::register(SIGINT, Arc::default());
+        }
+        signals
+    }
+
+    fn stop(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+}
+
+/// The terminal that keys come from. When its window closes, crossterm asks it
+/// for more over and over and never returns, so look first.
+struct Keyboard {
+    #[cfg(unix)]
+    tty: Option<std::fs::File>,
+}
+
+impl Keyboard {
+    fn open() -> Self {
+        Self {
+            #[cfg(unix)]
+            tty: {
+                use std::os::fd::AsFd as _;
+                let stdin = io::stdin();
+                if stdin.is_terminal() {
+                    stdin.as_fd().try_clone_to_owned().map(Into::into).ok()
+                } else {
+                    std::fs::File::open("/dev/tty").ok()
+                }
+            },
+        }
+    }
+
+    /// Wait for something to happen, at most this long. Returns whether the
+    /// terminal is still there.
+    fn wait(&self, patience: Duration) -> bool {
+        #[cfg(unix)]
+        if let Some(tty) = &self.tty {
+            use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+            use std::os::fd::AsFd as _;
+
+            let mut fds = [PollFd::new(tty.as_fd(), PollFlags::POLLIN)];
+            let timeout = PollTimeout::try_from(patience).unwrap_or(PollTimeout::MAX);
+            // Interrupted, most likely by a signal that the window changed size.
+            if poll(&mut fds, timeout).is_err() {
+                return true;
+            }
+            let state = fds[0].revents().unwrap_or(PollFlags::empty());
+            if state.intersects(PollFlags::POLLHUP | PollFlags::POLLERR) {
+                return false;
+            }
+            // macOS can't poll /dev/tty.
+            if !state.contains(PollFlags::POLLNVAL) {
+                return true;
+            }
+        }
+        let _ = event::poll(patience);
+        true
+    }
 }
 
 /// Mouse capture and bracketed paste, undone on drop.
@@ -402,6 +493,7 @@ struct App {
     fetch: Option<Fetch>,
     stream: Option<Stream>,
     areas: Areas,
+    signals: Signals,
     /// The screen was used by something else and must be redrawn in full.
     repaint: bool,
     quit: bool,
@@ -462,6 +554,7 @@ impl App {
             watch: Watch::default(),
             fetch: None,
             stream: None,
+            signals: Signals::default(),
             areas: Areas::default(),
             repaint: false,
             quit: false,
@@ -481,8 +574,9 @@ impl App {
     // ─── Event loop ──────────────────────────────────────────────
 
     fn run_loop(&mut self, terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
+        let keyboard = Keyboard::open();
         let mut stale = true;
-        while !self.quit {
+        while !self.quit && !self.signals.stop() {
             stale |= self.tick(Instant::now());
             if std::mem::take(&mut self.repaint) {
                 terminal.clear()?;
@@ -498,7 +592,13 @@ impl App {
             // Take every waiting event before drawing again, so a fast wheel
             // never builds a backlog of frames.
             let mut wait = self.patience(Instant::now());
-            while !self.quit && event::poll(wait)? {
+            while !self.quit {
+                if !keyboard.wait(wait) {
+                    return Ok(());
+                }
+                if !event::poll(Duration::ZERO)? {
+                    break;
+                }
                 stale |= self.on_event(&event::read()?);
                 wait = Duration::ZERO;
             }

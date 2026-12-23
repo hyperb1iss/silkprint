@@ -31,7 +31,6 @@ use super::math::math_image;
 use super::titles::{set_title, title_image};
 
 /// Name prefix of the worker threads; the panic hook leaves these alone.
-pub(super) const WORKER_NAME: &str = "silkprint-figures";
 /// The kitty placeholder encoding can address this many rows per image.
 const MAX_ROWS: u32 = 297;
 /// Bounds on decoding images from untrusted documents.
@@ -519,7 +518,7 @@ fn spawn_workers(picker: &Picker, shared: &Arc<Shared>, tx: &Sender<Done>) {
     for idx in 0..count {
         let (picker, shared, tx) = (picker.clone(), Arc::clone(shared), tx.clone());
         let _ = std::thread::Builder::new()
-            .name(format!("{WORKER_NAME}-{idx}"))
+            .name(format!("silkprint-figures-{idx}"))
             .spawn(move || {
                 while let Some(job) = shared.next() {
                     if tx.send(run(&picker, job)).is_err() {
