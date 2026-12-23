@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::render::image;
+use crate::render::image::{self, PictureSize};
 use crate::theme::ResolvedTheme;
 
 use super::caps::{ColorTier, GlyphTier};
@@ -277,7 +277,7 @@ impl Composer<'_> {
             Block::Alert { kind, title, body } => self.alert(*kind, title, body, width),
             // Folds inside folds stay open: only top-level ones can be toggled.
             Block::Details { summary, body, .. } => self.details(summary, body, true, width),
-            Block::Image { src, alt } => self.image(src, alt, width),
+            Block::Image { src, alt, size } => self.image(src, alt, *size, width),
             Block::Rule => vec![self.rule(width)],
             Block::Math { source, display } => self.math(source, *display, width),
             Block::DescriptionList(items) => self.description_list(items, width),
@@ -745,8 +745,12 @@ impl Composer<'_> {
         lines
     }
 
-    fn image(&mut self, src: &str, alt: &Span, width: usize) -> Vec<Line> {
-        if let Some(mut figure) = self.figure(FigureSource::Image(src.to_string()), width) {
+    fn image(&mut self, src: &str, alt: &Span, size: PictureSize, width: usize) -> Vec<Line> {
+        let source = FigureSource::Image {
+            src: src.to_string(),
+            size,
+        };
+        if let Some(mut figure) = self.figure(source, width) {
             if alt.link.is_some() {
                 // Blank cells under the picture, to click on.
                 for line in &mut figure {

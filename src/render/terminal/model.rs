@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
+use crate::render::image::PictureSize;
 use crate::render::origin::DocumentOrigin;
 
 /// Index into [`RenderedDoc::links`].
@@ -228,6 +229,7 @@ pub enum Block {
     Image {
         src: String,
         alt: Span,
+        size: PictureSize,
     },
     Rule,
     Math {

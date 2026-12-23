@@ -9,6 +9,8 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation as _;
 
+use crate::render::image::PictureSize;
+
 use super::layout::display_width;
 use super::model::{LinkId, Rgb};
 use super::style::Style;
@@ -172,7 +174,10 @@ impl Line {
 /// What a [`Figure`] draws.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum FigureSource {
-    Image(String),
+    Image {
+        src: String,
+        size: PictureSize,
+    },
     Mermaid(String),
     Math(String),
     /// A title in the theme's heading font, at most `width` cells wide. The

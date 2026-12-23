@@ -36,6 +36,7 @@ fn limits(theme: &ResolvedTheme, cell: (u32, u32)) -> RasterLimits {
     RasterLimits {
         scale: text_px(cell) * MATH_SCALE / body.max(1.0),
         max_dim: 5000.0,
+        width: None,
     }
 }
 

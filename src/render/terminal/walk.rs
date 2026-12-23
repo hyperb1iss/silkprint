@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use comrak::nodes::{AstNode, ListType, NodeValue, TableAlignment};
 
-use crate::render::image;
+use crate::render::image::{self, PictureSize};
 use crate::render::origin::DocumentOrigin;
 use crate::render::semantics::{code_fence_language, wikilink_target};
 use crate::warnings::{SilkprintWarning, WarningCollector};
@@ -230,6 +230,7 @@ impl<'a> Walker<'a, '_> {
             out.push(Block::Image {
                 src: self.resolve_reference(&link.url),
                 alt: Span::new(alt, Role::Muted, Mods::default()),
+                size: PictureSize::Natural,
             });
             return;
         }
@@ -402,7 +403,11 @@ impl<'a> Walker<'a, '_> {
             link,
             ..Span::new(alt, Role::Muted, Mods::default())
         };
-        Some(Block::Image { src, alt })
+        Some(Block::Image {
+            src,
+            alt,
+            size: PictureSize::Natural,
+        })
     }
 
     fn inline_children(&mut self, node: &'a AstNode<'a>) -> Vec<Span> {
@@ -1115,7 +1120,7 @@ mod tests {
         ] {
             let (doc, _) = walked(source);
             assert!(
-                matches!(&doc.blocks[0], Block::Image { src, alt } if src == "a.png" && alt.text == "shot"),
+                matches!(&doc.blocks[0], Block::Image { src, alt, .. } if src == "a.png" && alt.text == "shot"),
                 "{source}: {:?}",
                 doc.blocks
             );

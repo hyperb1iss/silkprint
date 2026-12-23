@@ -16,7 +16,7 @@ use scraper::Html;
 use scraper::node::{Element, Node};
 
 use crate::render::html::tags::{text, too_deep};
-use crate::render::image;
+use crate::render::image::{self, PictureSize};
 use crate::render::origin::DocumentOrigin;
 
 use super::model::{
@@ -268,11 +268,10 @@ impl Builder<'_> {
                 let src = el.attr("src").unwrap_or_default();
                 let resolved_src = self.resolve_reference(src);
                 let alt = el.attr("alt").unwrap_or_default();
-                // Promote real raster images (logos, screenshots) to block-level
-                // so they render as actual graphics. Decorative inline images —
-                // shields.io-style SVG badges with no raster extension — stay as
-                // text placeholders so a badge row doesn't explode into a stack.
-                if is_raster_src(&resolved_src) && !self.inline_only {
+                let size = PictureSize::declared(el.attr("width"), el.attr("height"));
+                // Logos and screenshots become pictures of their own. Badges
+                // are SVG and come in rows, so they stay text.
+                if (is_raster_src(&resolved_src) || is_large(size)) && !self.inline_only {
                     self.flush();
                     self.blocks.push(Block::Image {
                         src: resolved_src,
@@ -282,6 +281,7 @@ impl Builder<'_> {
                             mods,
                             link,
                         },
+                        size,
                     });
                 } else {
                     let label = image::label(alt, src);
@@ -531,6 +531,16 @@ pub(super) fn is_raster_src(src: &str) -> bool {
     ) && path.contains('.')
 }
 
+/// Whether an image asks for more room than a badge would.
+fn is_large(size: PictureSize) -> bool {
+    match size {
+        PictureSize::Natural => false,
+        PictureSize::Width(px) => px >= 64,
+        PictureSize::Height(px) => px >= 48,
+        PictureSize::Share(_) => true,
+    }
+}
+
 /// Whether an element requests center alignment via `align="center"` or an
 /// inline `text-align: center` style. (`<center>` is handled by tag name.)
 /// Whether an opening tag on its own asks for centering.
@@ -630,6 +640,26 @@ mod tests {
             "link text centered: {centered_text}"
         );
         assert_eq!(links.len(), 1, "one link registered");
+    }
+
+    #[test]
+    fn images_with_a_size_are_pictures_even_without_a_file_type() {
+        let sizes = |attributes: &str| {
+            let html = format!("<p><img src=\"https://x.io/a1b2\" {attributes}></p>");
+            to_blocks(&html, &mut Vec::new())
+                .into_iter()
+                .find_map(|block| match block {
+                    Block::Image { size, .. } => Some(size),
+                    _ => None,
+                })
+        };
+        assert_eq!(sizes("width=600"), Some(PictureSize::Width(600)));
+        assert_eq!(sizes("width='50%'"), Some(PictureSize::Share(50)));
+        assert_eq!(sizes("width=120px height=9"), Some(PictureSize::Width(120)));
+        assert_eq!(sizes("height=90"), Some(PictureSize::Height(90)));
+        for badge in ["", "height=20", "width=32", "width=auto", "width=-5"] {
+            assert_eq!(sizes(badge), None, "{badge}");
+        }
     }
 
     #[test]

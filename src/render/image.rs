@@ -17,6 +17,41 @@ use super::typst::{Fonts, check_snippet};
 /// Virtual path prefix for image bytes served through the Typst world.
 pub const IMAGE_VPATH_PREFIX: &str = "/__image_";
 
+/// How large a document wants a picture to be, in pixels of a web page.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum PictureSize {
+    #[default]
+    Natural,
+    Width(u16),
+    Height(u16),
+    /// Percent of the width there is.
+    Share(u16),
+}
+
+impl PictureSize {
+    /// The size given by the attributes of an `<img>`. The proportions of a
+    /// picture are its own, so of two numbers only the width counts.
+    pub(crate) fn declared(width: Option<&str>, height: Option<&str>) -> Self {
+        /// Only ever a plain number: this ends up in Typst source.
+        fn number(text: &str) -> Option<u16> {
+            let value = text.trim().parse::<f64>().ok()?;
+            let limit = f64::from(u16::MAX);
+            (value.is_finite() && value > 0.0)
+                .then(|| format!("{:.0}", value.clamp(1.0, limit)).parse().ok())
+                .flatten()
+        }
+        let pixels = |raw: &str| number(raw.trim().trim_end_matches("px"));
+        if let Some(percent) = width.and_then(|raw| raw.trim().strip_suffix('%')) {
+            return number(percent).map_or(Self::Natural, Self::Share);
+        }
+        width
+            .and_then(pixels)
+            .map(Self::Width)
+            .or_else(|| height.and_then(pixels).map(Self::Height))
+            .unwrap_or_default()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageMode {
     Compile,

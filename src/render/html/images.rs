@@ -4,7 +4,7 @@ use scraper::node::Element;
 use scraper::{Html, Selector};
 
 use crate::render::escape::{escape_typst_content, escape_typst_string};
-use crate::render::image::{self, PreparedImages};
+use crate::render::image::{self, PictureSize, PreparedImages};
 
 use super::{Context, tags};
 
@@ -29,7 +29,7 @@ pub(super) fn emit(el: &Element, out: &mut String, images: &PreparedImages, ctx:
     let label = if title.is_empty() { alt } else { title };
 
     if let Some(typst_path) = images.typst_path(src) {
-        let width_arg = parse_width(el)
+        let width_arg = width_of(el)
             .map(|width| format!(", width: {width}"))
             .unwrap_or_default();
         let escaped_src = escape_typst_string(typst_path);
@@ -63,24 +63,15 @@ fn emit_placeholder(out: &mut String, label: &str, ctx: Context) {
     }
 }
 
-const MAX_IMAGE_PT: f64 = 454.0;
+const MAX_IMAGE_PT: u16 = 454;
 
-fn parse_width(el: &Element) -> Option<String> {
-    let raw = el.attr("width")?.trim();
-    // Only the parsed number goes into the Typst source, never the text.
-    let number = |text: &str| {
-        let value = text.trim().parse::<f64>().ok()?;
-        (value.is_finite() && value > 0.0).then_some(value)
-    };
-
-    if let Some(percent) = raw.strip_suffix('%') {
-        return number(percent).map(|value| format!("{value}%"));
+fn width_of(el: &Element) -> Option<String> {
+    match PictureSize::declared(el.attr("width"), None) {
+        PictureSize::Share(percent) => Some(format!("{percent}%")),
+        PictureSize::Width(px) if px > MAX_IMAGE_PT => Some("80%".to_string()),
+        PictureSize::Width(px) => Some(format!("{px}pt")),
+        PictureSize::Natural | PictureSize::Height(_) => None,
     }
-    let value = number(raw.strip_suffix("px").unwrap_or(raw))?;
-    if value > MAX_IMAGE_PT {
-        return Some("80%".to_string());
-    }
-    Some(format!("{value}pt"))
 }
 
 #[cfg(test)]

@@ -27,15 +27,16 @@ use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::sliced::SlicedProtocol;
 
 use crate::render::assets::Assets;
+use crate::render::image::PictureSize;
 use crate::render::pages::{
     Figure as PageFigure, Highlight, PageStyle, PagedDocument, Paper, Rect as PageRect,
 };
 use crate::render::terminal::lines::{FigureSizes, FigureSource};
 use crate::render::terminal::model::Rgb;
-use crate::render::terminal::palette::Palette;
+use crate::render::terminal::palette::{Palette, contrast, luminance};
 use crate::theme::ResolvedTheme;
 
-use super::diagrams::{SVG_LIMITS, mermaid_image, raster_svg};
+use super::diagrams::{RasterLimits, SVG_LIMITS, mermaid_image, raster_svg};
 use super::math::math_image;
 use super::titles::{set_title, title_image};
 
@@ -166,21 +167,21 @@ impl FigureContext {
     pub(super) fn key(&self, source: &FigureSource) -> FigureKey {
         let mut hasher = DefaultHasher::new();
         source.hash(&mut hasher);
-        if let (FigureSource::Image(_), Some(cuttings)) = (source, &self.cuttings) {
+        if let (FigureSource::Image { .. }, Some(cuttings)) = (source, &self.cuttings) {
             (cuttings.id, self.cell).hash(&mut hasher);
             hash_paper(cuttings.paper, &mut hasher);
-        } else if let FigureSource::Image(src) = source
+        } else if let FigureSource::Image { src, .. } = source
             && let Some(content) = self.assets.fingerprint(src)
         {
-            content.hash(&mut hasher);
-        } else if let FigureSource::Image(src) = source {
+            (content, self.cell).hash(&mut hasher);
+        } else if let FigureSource::Image { src, .. } = source {
             // A changed file gets a new key, so live reload refreshes it.
             let path = resolve(src, self.base_dir.as_deref());
             path.as_ref()
                 .and_then(|path| std::fs::metadata(path).ok())
                 .and_then(|meta| meta.modified().ok())
                 .hash(&mut hasher);
-            path.hash(&mut hasher);
+            (path, self.cell).hash(&mut hasher);
         } else {
             (self.theme_key, self.page, self.cell, &self.font_dirs).hash(&mut hasher);
         }
@@ -188,22 +189,28 @@ impl FigureContext {
     }
 
     /// Pixels, or why there are none if that's worth telling the reader.
-    fn load(&self, source: &FigureSource) -> Result<DynamicImage, Option<String>> {
+    fn load(&self, source: &FigureSource) -> Result<(DynamicImage, Kind), Option<String>> {
         let image = match source {
             FigureSource::Mermaid(source) => {
-                return mermaid_image(source, &self.theme, self.page, self.cell).map_err(Some);
+                return mermaid_image(source, &self.theme, self.page, self.cell)
+                    .map(|image| (image, Kind::Flow))
+                    .map_err(Some);
             }
-            FigureSource::Image(src) => match &self.cuttings {
-                Some(cuttings) => cuttings.draw(src, self.cell),
-                None => load_image(src, self),
+            FigureSource::Image { src, size } => match &self.cuttings {
+                Some(cuttings) => cuttings
+                    .draw(src, self.cell)
+                    .map(|image| (image, Kind::Flow)),
+                None => load_image(src, *size, self),
             },
             FigureSource::Math(source) => {
                 math_image(source, &self.theme, &self.font_dirs, self.page, self.cell)
+                    .map(|image| (image, Kind::Flow))
             }
             FigureSource::Heading { level, text, width } => {
                 let ink = Palette::new(&self.theme).heading(*level);
                 set_title(text, *level, *width, &self.theme, self.cell)
                     .and_then(|title| title_image(&title, &self.theme, self.cell, self.page, ink))
+                    .map(|image| (image, Kind::Title))
             }
         };
         image.ok_or(None)
@@ -212,8 +219,11 @@ impl FigureContext {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
-    /// Layout waits to hear how large it is.
+    /// Drawn for this terminal. Layout waits to hear how large it is.
     Flow,
+    /// The same for a picture as it was found, whose pixels are those of a web
+    /// page.
+    Picture,
     /// Measured in advance, and so cheap to draw again that the pixels go once
     /// encoded.
     Title,
@@ -238,7 +248,7 @@ enum Job {
 }
 
 enum Done {
-    Loaded(FigureKey, Result<DynamicImage, Option<String>>, Kind),
+    Loaded(FigureKey, Result<(DynamicImage, Kind), Option<String>>),
     Encoded(Slot, Option<SlicedProtocol>),
 }
 
@@ -439,14 +449,13 @@ impl FigureStore {
 
     fn accept(&mut self, done: Done, progress: &mut Progress) {
         match done {
-            Done::Loaded(key, image, kind) => {
-                progress.layout |= kind == Kind::Flow && !matches!(image, Err(None));
-                progress.paint |= kind == Kind::Sheet || image.is_ok();
-                if kind == Kind::Sheet {
-                    self.shared.with(|queue| queue.drawing.remove(&key));
-                }
+            Done::Loaded(key, image) => {
+                let sheet = self.shared.with(|queue| queue.drawing.remove(&key));
+                let title = matches!(image, Ok((_, Kind::Title)));
+                progress.layout |= !sheet && !title && !matches!(image, Err(None));
+                progress.paint |= sheet || image.is_ok();
                 let pixels = match image {
-                    Ok(image) => Pixels::Ready {
+                    Ok((image, kind)) => Pixels::Ready {
                         image: Arc::new(image),
                         used: self.tick,
                         kind,
@@ -648,15 +657,19 @@ impl FigureSizes for Sizes<'_> {
         }
         let key = self.context.key(source);
         match self.store.pixels.get(&key) {
-            Some(Pixels::Ready { image, .. }) => {
+            Some(Pixels::Ready { image, kind, .. }) => {
+                let cell = self.context.cell;
+                let max_cols = u32::try_from(max_cols).unwrap_or(u32::MAX);
                 // Photos should fit on screen whole; diagrams stay readable
                 // and scroll instead.
-                let max_rows = match source {
-                    FigureSource::Image(_) => u32::from(self.max_rows).clamp(1, MAX_ROWS),
-                    _ => MAX_ROWS,
+                let (pixels, max_rows) = match source {
+                    FigureSource::Image { size, .. } => (
+                        wished(image.dimensions(), *kind, *size, cell, max_cols),
+                        u32::from(self.max_rows).clamp(1, MAX_ROWS),
+                    ),
+                    _ => (image.dimensions(), MAX_ROWS),
                 };
-                let max_cols = u32::try_from(max_cols).unwrap_or(u32::MAX);
-                Some(fit(image.dimensions(), self.context.cell, max_cols, max_rows).0)
+                Some(fit(pixels, cell, max_cols, max_rows).0)
             }
             Some(_) => None,
             None => {
@@ -674,7 +687,42 @@ impl FigureSizes for Sizes<'_> {
     }
 }
 
-/// Cells and pixels a figure takes: natural size, shrunk to fit, never blown up.
+/// Pixels of this display to a pixel of a web page. A line of text is about 20
+/// of the latter high, and near that size pictures are better left sharp.
+fn density(cell: (u32, u32)) -> f32 {
+    let density = u16::try_from(cell.1).map_or(1.0, f32::from) / 20.0;
+    if density < 1.25 { 1.0 } else { density }
+}
+
+/// The pixels a picture should take up if there is room for it.
+fn wished(
+    (width, height): (u32, u32),
+    kind: Kind,
+    size: PictureSize,
+    cell: (u32, u32),
+    max_cols: u32,
+) -> (u32, u32) {
+    let web = |px: u16| whole_pixel(f32::from(px) * density(cell)).max(1);
+    let scaled = |value: u32, to: u32, from: u32| {
+        let value = u64::from(value) * u64::from(to) / u64::from(from.max(1));
+        u32::try_from(value.max(1)).unwrap_or(u32::MAX)
+    };
+    let to_width = |to: u32| (to, scaled(height, to, width));
+    match size {
+        PictureSize::Width(px) => to_width(web(px)),
+        PictureSize::Height(px) => (scaled(width, web(px), height), web(px)),
+        PictureSize::Share(percent) => {
+            let room = max_cols.saturating_mul(cell.0);
+            to_width(scaled(room, u32::from(percent), 100))
+        }
+        PictureSize::Natural if kind == Kind::Picture => {
+            to_width(whole_pixel(fraction(width) * density(cell)))
+        }
+        PictureSize::Natural => (width, height),
+    }
+}
+
+/// Cells and pixels a figure takes: its size, shrunk to fit, never blown up.
 fn fit(
     (width, height): (u32, u32),
     cell: (u32, u32),
@@ -736,15 +784,12 @@ fn run(picker: &Picker, job: Job) -> Done {
     match job {
         Job::Load(key, source, context) => {
             let image = catch_unwind(AssertUnwindSafe(|| context.load(&source)));
-            let kind = match source {
-                FigureSource::Heading { .. } => Kind::Title,
-                _ => Kind::Flow,
-            };
-            Done::Loaded(key, image.unwrap_or(Err(None)), kind)
+            Done::Loaded(key, image.unwrap_or(Err(None)))
         }
         Job::Draw(key, sheet) => {
             let image = catch_unwind(AssertUnwindSafe(|| sheet.draw()));
-            Done::Loaded(key, image.unwrap_or(Err(None)), Kind::Sheet)
+            let image = image.unwrap_or(Err(None));
+            Done::Loaded(key, image.map(|image| (image, Kind::Sheet)))
         }
         Job::Encode(slot, image, marks) => {
             let protocol = catch_unwind(AssertUnwindSafe(|| match slot.part {
@@ -756,27 +801,78 @@ fn run(picker: &Picker, job: Job) -> Done {
     }
 }
 
+/// What to put behind a picture that would vanish on the page, like a black
+/// logo without a background on a dark theme.
+fn card(image: &DynamicImage, page: Rgb) -> Option<Rgb> {
+    /// Enough pixels to judge by.
+    const SAMPLES: usize = 20_000;
+    if !image.color().has_alpha() {
+        return None;
+    }
+    let every = pixel_count(image).div_ceil(SAMPLES).max(1);
+    let ink: Vec<Rgb> = image
+        .pixels()
+        .step_by(every)
+        .filter(|(_, _, Rgba([.., alpha]))| *alpha > 127)
+        .map(|(_, _, Rgba([r, g, b, _]))| Rgb(r, g, b))
+        .collect();
+    let lost = |paper: Rgb| {
+        ink.iter()
+            .filter(|ink| contrast(**ink, paper) < 1.5)
+            .count()
+    };
+    let other = if luminance(page) < 0.2 {
+        Rgb(255, 255, 255)
+    } else {
+        Rgb(24, 24, 27)
+    };
+    let gone = lost(page);
+    (gone * 3 > ink.len() && lost(other) < gone).then_some(other)
+}
+
+fn pixel_count(image: &DynamicImage) -> usize {
+    let count = u64::from(image.width()) * u64::from(image.height());
+    usize::try_from(count).unwrap_or(usize::MAX)
+}
+
+/// Pixels to draw a figure with in its slot.
+fn drawn_size(image: &DynamicImage, slot: Slot, cell: (u32, u32)) -> (u32, u32) {
+    let (cols, rows) = (u32::from(slot.cols), u32::from(slot.rows));
+    let (cells, pixels) = fit(image.dimensions(), cell, cols, rows);
+    if cells == (slot.cols, slot.rows) {
+        return pixels;
+    }
+    // Layout made more room than the picture has pixels.
+    let grown = |side: u32| side.saturating_mul(MAX_IMAGE_DIM);
+    let picture = (grown(image.width()), grown(image.height()));
+    fit(picture, cell, cols, rows).1
+}
+
 /// Scale the pixels to the slot and hand them to the terminal protocol. The
 /// canvas is exactly the slot's cells, so the protocol never rescales.
 fn encode(picker: &Picker, slot: Slot, image: &DynamicImage) -> Option<SlicedProtocol> {
     let font = picker.font_size();
     let cell = (u32::from(font.width.max(1)), u32::from(font.height.max(1)));
-    let (_, (width, height)) = fit(
-        image.dimensions(),
-        cell,
-        u32::from(slot.cols),
-        u32::from(slot.rows),
-    );
+    let (width, height) = drawn_size(image, slot, cell);
     let Rgb(r, g, b) = slot.page;
     let mut canvas = RgbaImage::from_pixel(
         u32::from(slot.cols) * cell.0,
         u32::from(slot.rows) * cell.1,
         Rgba([r, g, b, 255]),
     );
+    if let Some(Rgb(r, g, b)) = card(image, slot.page) {
+        let card = RgbaImage::from_pixel(width, height, Rgba([r, g, b, 255]));
+        imageops::overlay(&mut canvas, &card, 0, 0);
+    }
     if image.dimensions() == (width, height) {
         imageops::overlay(&mut canvas, &image.to_rgba8(), 0, 0);
     } else {
-        let scaled = image.resize_exact(width, height, imageops::FilterType::Triangle);
+        let filter = if width > image.width() {
+            imageops::FilterType::CatmullRom
+        } else {
+            imageops::FilterType::Triangle
+        };
+        let scaled = image.resize_exact(width, height, filter);
         imageops::overlay(&mut canvas, &scaled.to_rgba8(), 0, 0);
     }
     SlicedProtocol::new_with_resize(
@@ -866,7 +962,11 @@ fn fraction(value: u32) -> f32 {
 
 // ─── Image files ─────────────────────────────────────────────────
 
-fn load_image(src: &str, context: &FigureContext) -> Option<DynamicImage> {
+fn load_image(
+    src: &str,
+    size: PictureSize,
+    context: &FigureContext,
+) -> Option<(DynamicImage, Kind)> {
     let bytes = if let Some(bytes) = context.assets.get(src) {
         Cow::Borrowed(bytes.as_ref())
     } else if crate::render::image::is_remote_image(src) {
@@ -875,7 +975,16 @@ fn load_image(src: &str, context: &FigureContext) -> Option<DynamicImage> {
         Cow::Owned(std::fs::read(resolve(src, context.base_dir.as_deref())?).ok()?)
     };
     if is_svg(src, &bytes) {
-        return raster_svg(&bytes, Rgb(255, 255, 255), SVG_LIMITS);
+        let density = density(context.cell);
+        let limits = RasterLimits {
+            scale: density,
+            width: match size {
+                PictureSize::Width(px) => Some(f32::from(px) * density),
+                _ => None,
+            },
+            ..SVG_LIMITS
+        };
+        return raster_svg(&bytes, None, limits).map(|image| (image, Kind::Flow));
     }
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
@@ -885,7 +994,8 @@ fn load_image(src: &str, context: &FigureContext) -> Option<DynamicImage> {
     limits.max_image_height = Some(MAX_IMAGE_DIM);
     limits.max_alloc = Some(MAX_IMAGE_ALLOC);
     reader.limits(limits);
-    reader.decode().ok()
+    let image = reader.decode().ok()?;
+    Some((image, Kind::Picture))
 }
 
 /// Remote badges often serve SVG without saying so in the URL.
@@ -956,12 +1066,72 @@ mod tests {
         assert_eq!(fit((0, 0), CELL, 0, 0).0, (1, 1));
     }
 
+    fn picture(src: &str, size: PictureSize) -> FigureSource {
+        FigureSource::Image {
+            src: src.to_string(),
+            size,
+        }
+    }
+
+    #[test]
+    fn pictures_take_the_room_they_would_on_a_web_page() {
+        let dense = (20, 40);
+        let wish = |kind, size, cell| wished((300, 100), kind, size, cell, 80);
+        let natural = PictureSize::Natural;
+        assert_eq!(wish(Kind::Picture, natural, CELL), (300, 100));
+        assert_eq!(wish(Kind::Picture, natural, (9, 22)), (300, 100));
+        assert_eq!(wish(Kind::Picture, natural, dense), (600, 200));
+        assert_eq!(wish(Kind::Flow, natural, dense), (300, 100));
+        for kind in [Kind::Picture, Kind::Flow] {
+            assert_eq!(wish(kind, PictureSize::Width(150), CELL), (150, 50));
+            assert_eq!(wish(kind, PictureSize::Width(150), dense), (300, 100));
+            assert_eq!(wish(kind, PictureSize::Height(50), dense), (300, 100));
+            assert_eq!(wish(kind, PictureSize::Share(50), CELL), (400, 133));
+        }
+    }
+
+    #[test]
+    fn a_picture_gets_a_card_only_where_it_would_vanish() {
+        const WHITE: Rgb = Rgb(255, 255, 255);
+        const DARK: Rgb = Rgb(18, 16, 26);
+        let logo = |ink: &str| {
+            let svg = format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'>\
+                 <circle cx='20' cy='20' r='12' fill='{ink}'/></svg>"
+            );
+            raster_svg(svg.as_bytes(), None, SVG_LIMITS).expect("svg")
+        };
+        assert_eq!(card(&logo("black"), DARK), Some(WHITE));
+        assert_eq!(card(&logo("black"), WHITE), None);
+        assert!(card(&logo("white"), WHITE).is_some());
+        assert_eq!(card(&logo("white"), DARK), None);
+        assert_eq!(card(&logo("#e135ff"), DARK), None);
+        assert_eq!(card(&logo("none"), DARK), None, "nothing to see at all");
+        let photo = DynamicImage::from(image::RgbImage::new(9, 9));
+        assert_eq!(card(&photo, DARK), None, "it has a background");
+    }
+
+    #[test]
+    fn a_picture_with_too_few_pixels_fills_its_slot() {
+        let slot = Slot {
+            key: 1,
+            cols: 12,
+            rows: 4,
+            page: Rgb(0, 0, 0),
+            part: Part::Whole,
+        };
+        let image = RgbaImage::from_pixel(30, 20, Rgba([255, 0, 0, 255])).into();
+        assert_eq!(drawn_size(&image, slot, CELL), (120, 80));
+        let exact = RgbaImage::new(115, 71).into();
+        assert_eq!(drawn_size(&exact, slot, CELL), (115, 71), "left sharp");
+    }
+
     #[test]
     fn a_figure_loads_then_encodes_at_exactly_its_slot() {
         let dir = tempfile::tempdir().expect("tempdir");
         png(dir.path(), "a.png", 205, 90);
         let context = context(Some(dir.path().to_path_buf()));
-        let source = FigureSource::Image("a.png".to_string());
+        let source = picture("a.png", PictureSize::Natural);
         let mut store = FigureStore::new(Some(Picker::halfblocks()));
 
         let sizes = store.sizes(&context, 40);
@@ -1029,7 +1199,7 @@ mod tests {
     #[test]
     fn unloadable_figures_fall_back_and_are_not_retried() {
         let context = context(None);
-        let source = FigureSource::Image("missing.png".to_string());
+        let source = picture("missing.png", PictureSize::Natural);
         let mut store = FigureStore::new(Some(Picker::halfblocks()));
         let sizes = store.sizes(&context, 40);
         sizes.cells(&source, 80);

@@ -44,11 +44,14 @@ const MAX_MERMAID_BYTES: usize = 32 * 1024;
 #[derive(Clone, Copy)]
 pub(super) struct RasterLimits {
     pub(super) scale: f32,
+    /// Counts in place of the scale.
+    pub(super) width: Option<f32>,
     pub(super) max_dim: f32,
 }
 
 pub(super) const SVG_LIMITS: RasterLimits = RasterLimits {
     scale: 1.0,
+    width: None,
     max_dim: 4000.0,
 };
 
@@ -116,7 +119,11 @@ fn is_reasonable(picture: &usvg::ImageKind) -> bool {
     clippy::cast_precision_loss,
     clippy::as_conversions
 )]
-pub(super) fn raster_svg(svg: &[u8], bg: Rgb, limits: RasterLimits) -> Option<DynamicImage> {
+pub(super) fn raster_svg(
+    svg: &[u8],
+    background: impl Into<Option<Rgb>>,
+    limits: RasterLimits,
+) -> Option<DynamicImage> {
     let embedded = usvg::ImageHrefResolver::default_data_resolver();
     let options = usvg::Options {
         fontdb: FONTDB.clone(),
@@ -140,20 +147,22 @@ pub(super) fn raster_svg(svg: &[u8], bg: Rgb, limits: RasterLimits) -> Option<Dy
     let size = tree.size();
     let (sw, sh) = (size.width().max(1.0), size.height().max(1.0));
     let largest = (limits.max_dim / sw).min(limits.max_dim / sh);
-    let scale = limits.scale.min(largest).max(0.01);
+    let scale = limits.width.map_or(limits.scale, |width| width / sw);
+    let scale = scale.min(largest).max(0.01);
     let width = (sw * scale).ceil().max(1.0) as u32;
     let height = (sh * scale).ceil().max(1.0) as u32;
 
     let mut pixmap = tiny_skia::Pixmap::new(width, height)?;
-    pixmap.fill(tiny_skia::Color::from_rgba8(bg.0, bg.1, bg.2, 255));
+    if let Some(Rgb(r, g, b)) = background.into() {
+        pixmap.fill(tiny_skia::Color::from_rgba8(r, g, b, 255));
+    }
     resvg::render(
         &tree,
         tiny_skia::Transform::from_scale(scale, scale),
         &mut pixmap.as_mut(),
     );
 
-    // Opaque background → premultiplied RGBA equals straight RGBA.
-    RgbaImage::from_raw(width, height, pixmap.data().to_vec()).map(DynamicImage::ImageRgba8)
+    RgbaImage::from_raw(width, height, pixmap.take_demultiplied()).map(DynamicImage::ImageRgba8)
 }
 
 #[cfg(test)]
