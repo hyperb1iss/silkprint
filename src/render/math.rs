@@ -22,7 +22,14 @@ pub(crate) fn scope() -> &'static Scope {
 /// This only vouches for the syntax. A formula can still name something Typst
 /// doesn't know, which shows once it is compiled.
 pub(crate) fn equation(formula: &str, display: bool) -> Result<String, String> {
+    /// Each of these can hold everything before it, and a tree tens of
+    /// thousands of them deep overflows the stack just by going away.
+    const LINKS: [char; 4] = ['/', '^', '_', '!'];
+    const MAX_LINKS: usize = 2000;
     let formula = formula.trim();
+    if formula.matches(LINKS).count() > MAX_LINKS {
+        return Err("it is too long".to_string());
+    }
     let markup = if display {
         format!("$ {formula} $")
     } else {
@@ -40,6 +47,9 @@ pub(crate) fn equation(formula: &str, display: bool) -> Result<String, String> {
     if equation.kind() != SyntaxKind::Equation {
         return Err("it isn't a formula".to_string());
     }
+    if is_too_deep(equation) {
+        return Err("it is nested too deeply".to_string());
+    }
     if runs_code(equation) {
         return Err("formulas can't run Typst code".to_string());
     }
@@ -47,6 +57,21 @@ pub(crate) fn equation(formula: &str, display: bool) -> Result<String, String> {
         return Err("it uses LaTeX that can't be translated".to_string());
     }
     Ok(markup)
+}
+
+/// Typst bounds how deep brackets go, but not chains such as `a/a/a`, where
+/// every fraction is inside of the next one, and laying them out overflows the
+/// stack.
+fn is_too_deep(node: &SyntaxNode) -> bool {
+    const MAX_DEPTH: usize = 100;
+    let mut left = vec![(node, 0)];
+    while let Some((node, depth)) = left.pop() {
+        if depth > MAX_DEPTH {
+            return true;
+        }
+        left.extend(node.children().map(|child| (child, depth + 1)));
+    }
+    false
 }
 
 fn runs_code(node: &SyntaxNode) -> bool {
@@ -127,6 +152,22 @@ mod tests {
         ] {
             assert!(equation(formula, true).is_err(), "{formula}");
             assert!(equation(formula, false).is_err(), "{formula}");
+        }
+    }
+
+    #[test]
+    fn endless_chains_are_refused() {
+        let chain = |link: &str, length: usize| vec!["a"; length].join(link);
+        assert!(equation(&chain("/", 20), true).is_ok());
+        assert!(
+            equation(&chain(" + a/a + ", 1000), true).is_ok(),
+            "side by side"
+        );
+        for length in [200, 2000, 200_000] {
+            assert!(equation(&chain("/", length), true).is_err(), "{length}");
+        }
+        for link in ["^", "_", "!"] {
+            assert!(equation(&chain(link, 200_000), true).is_err(), "{link}");
         }
     }
 
