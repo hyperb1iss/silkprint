@@ -13,8 +13,9 @@ use zip::ZipArchive;
 const MAX_ENTRIES: usize = 20_000;
 /// Decompressed size allowed for one file.
 const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
-/// Decompressed size allowed across every file read.
-const MAX_TOTAL_BYTES: u64 = 768 * 1024 * 1024;
+/// Decompressed size allowed across every file read, whatever the size of the
+/// archive.
+const TOTAL_BYTES: std::ops::RangeInclusive<u64> = 32 * 1024 * 1024..=256 * 1024 * 1024;
 
 pub struct Archive<'a> {
     zip: ZipArchive<Cursor<&'a [u8]>>,
@@ -41,10 +42,17 @@ impl<'a> Archive<'a> {
                 names.entry(path.to_lowercase()).or_insert(idx);
             }
         }
+        // Text shrinks to a tenth at best. Pictures hardly shrink at all, and
+        // a book can be full of them.
+        let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        let remaining = size
+            .saturating_mul(100)
+            .clamp(*TOTAL_BYTES.start(), *TOTAL_BYTES.end())
+            .max(size.saturating_mul(2));
         Ok(Self {
             zip,
             names,
-            remaining: MAX_TOTAL_BYTES,
+            remaining,
         })
     }
 
@@ -63,6 +71,11 @@ impl<'a> Archive<'a> {
     ///
     /// `Ok(None)` means there is no such file.
     pub fn read(&mut self, path: &str) -> Result<Option<Vec<u8>>, String> {
+        self.read_up_to(MAX_FILE_BYTES, path)
+    }
+
+    /// The same with a limit of its own, for files that get parsed.
+    pub fn read_up_to(&mut self, limit: u64, path: &str) -> Result<Option<Vec<u8>>, String> {
         let Some(&idx) = self.names.get(&path.to_lowercase()) else {
             return Ok(None);
         };
@@ -72,7 +85,7 @@ impl<'a> Archive<'a> {
             .map_err(|err| format!("Reading {path} failed: {err}."))?;
         // The declared size is only a claim, so the limit is enforced on the
         // bytes that actually come out.
-        let limit = MAX_FILE_BYTES.min(self.remaining);
+        let limit = limit.min(self.remaining);
         let mut bytes = Vec::new();
         entry
             .take(limit + 1)

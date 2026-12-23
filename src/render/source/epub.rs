@@ -18,6 +18,10 @@ const FONT_SCRAMBLING: &[&str] = &[
     "http://ns.adobe.com/pdf/enc#RC",
 ];
 
+/// A page takes many times its size once it is parsed. Few whole books have
+/// this much text.
+const MAX_PAGE_BYTES: u64 = 16 * 1024 * 1024;
+
 pub fn convert(bytes: &[u8]) -> Result<Converted, Malformed> {
     let malformed = |message: String| Malformed {
         format: FORMAT,
@@ -43,7 +47,7 @@ pub fn convert(bytes: &[u8]) -> Result<Converted, Malformed> {
         if package.is_contents_page(path) {
             continue;
         }
-        let page = match reader.archive.read(path) {
+        let page = match reader.archive.read_up_to(MAX_PAGE_BYTES, path) {
             Ok(Some(bytes)) => parse_xhtml(&bytes),
             Ok(None) => continue,
             Err(message) => {
@@ -101,7 +105,7 @@ struct Chapter {
 /// Bought books keep their text encrypted, and no error is clearer than
 /// saying so.
 fn refuse_encrypted(archive: &mut Archive<'_>) -> Result<(), String> {
-    let Some(bytes) = archive.read("META-INF/encryption.xml")? else {
+    let Some(bytes) = archive.read_up_to(MAX_PAGE_BYTES, "META-INF/encryption.xml")? else {
         return Ok(());
     };
     let page = parse_xhtml(&bytes);
@@ -143,7 +147,7 @@ impl Package {
     fn read(archive: &mut Archive<'_>) -> Result<Self, String> {
         let path = package_path(archive)?;
         let bytes = archive
-            .read(&path)?
+            .read_up_to(MAX_PAGE_BYTES, &path)?
             .ok_or_else(|| format!("The book's index, {path}, is missing."))?;
         let page = parse_xhtml(&bytes);
         let folder = parent(&path);
@@ -234,7 +238,7 @@ impl Package {
     fn contents(&self, archive: &mut Archive<'_>) -> Vec<Entry> {
         let mut read = |path: &Option<String>| {
             let path = path.as_ref()?;
-            let bytes = archive.read(path).ok()??;
+            let bytes = archive.read_up_to(MAX_PAGE_BYTES, path).ok()??;
             Some((path.clone(), parse_xhtml(&bytes)))
         };
         let from_navigation = read(&self.navigation)
@@ -247,7 +251,7 @@ impl Package {
 }
 
 fn package_path(archive: &mut Archive<'_>) -> Result<String, String> {
-    if let Some(bytes) = archive.read("META-INF/container.xml")? {
+    if let Some(bytes) = archive.read_up_to(MAX_PAGE_BYTES, "META-INF/container.xml")? {
         let page = parse_xhtml(&bytes);
         let path = elements(page.tree.root())
             .filter(|element| local_name(*element) == "rootfile")
@@ -509,7 +513,7 @@ impl Library<'_, '_> {
             if let Some(sheet) = sheet {
                 let archive = &mut *self.archive;
                 let source = sheets.entry(sheet).or_insert_with_key(|sheet| {
-                    let bytes = archive.read(sheet).ok().flatten();
+                    let bytes = archive.read_up_to(MAX_PAGE_BYTES, sheet).ok().flatten();
                     bytes.map_or_else(String::new, |bytes| text::decode(&bytes, None))
                 });
                 css.add(source);
