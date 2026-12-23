@@ -457,8 +457,9 @@ enum ExtractedNode {
         display: bool,
     },
     Alert {
-        title: String,
-        icon: &'static str,
+        kind: &'static str,
+        /// What the document calls it, if not by its kind.
+        title: Option<String>,
     },
     DescriptionList,
     DescriptionItem,
@@ -575,13 +576,17 @@ fn extract_node(node: &AstNode<'_>) -> ExtractedNode {
             display: m.display_math,
         },
         NodeValue::Alert(a) => {
-            let alert_type = a.alert_type;
-            let title = a
-                .title
-                .clone()
-                .unwrap_or_else(|| alert_type.default_title().to_string());
-            let (icon, _) = alert_icon_and_color(alert_type);
-            ExtractedNode::Alert { title, icon }
+            use comrak::nodes::AlertType;
+            let kind = match a.alert_type {
+                AlertType::Tip => "tip",
+                AlertType::Important => "important",
+                AlertType::Warning => "warning",
+                AlertType::Caution => "caution",
+                // Note, and any kind comrak adds later.
+                _ => "note",
+            };
+            let title = a.title.clone();
+            ExtractedNode::Alert { kind, title }
         }
         NodeValue::DescriptionList => ExtractedNode::DescriptionList,
         NodeValue::DescriptionItem(_) => ExtractedNode::DescriptionItem,
@@ -890,16 +895,12 @@ fn emit_extracted<'a>(node: &'a AstNode<'a>, extracted: ExtractedNode, ctx: &mut
         }
 
         // ─── Alert (GitHub-style) ────────────────────────────────
-        ExtractedNode::Alert { title, icon } => {
-            ctx.newline();
-            ctx.push("#block(\n");
-            ctx.push("  stroke: (left: 3pt + rgb(\"#4a5dbd\")),\n");
-            ctx.push("  radius: (right: 4pt),\n");
-            ctx.push("  inset: 12pt,\n");
-            ctx.push("  width: 100%,\n");
-            ctx.push(")[\n");
-            let title = escape_typst_content(&title);
-            let _ = writeln!(ctx.out, "  #strong[{icon} {title}]; \\");
+        ExtractedNode::Alert { kind, title } => {
+            let title = title.map_or_else(
+                || "none".to_string(),
+                |title| format!("[{}]", escape_typst_content(&title)),
+            );
+            let _ = writeln!(ctx.out, "\n#silkprint-alert(\"{kind}\", {title})[");
             emit_children(node, ctx);
             ctx.push("]\n");
         }
@@ -1685,19 +1686,6 @@ fn escape_html_text(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
-}
-
-/// Get icon and color field name for an alert type.
-fn alert_icon_and_color(alert_type: comrak::nodes::AlertType) -> (&'static str, &'static str) {
-    use comrak::nodes::AlertType;
-    match alert_type {
-        AlertType::Tip => ("\u{1F4A1}", "tip_color"),
-        AlertType::Important => ("\u{2757}", "important_color"),
-        AlertType::Warning => ("\u{26A0}\u{FE0F}", "warning_color"),
-        AlertType::Caution => ("\u{1F6D1}", "caution_color"),
-        // Note, and any kind comrak adds later.
-        _ => ("\u{2139}\u{FE0F}", "note_color"),
-    }
 }
 
 /// Inspect a parsed AST for unusual content patterns and emit relevant warnings.

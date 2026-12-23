@@ -5,6 +5,7 @@ use crate::RenderOptions;
 use crate::render::escape::{escape_typst_content, escape_typst_string};
 use crate::render::frontmatter::FrontMatter;
 use crate::theme::ResolvedTheme;
+use crate::theme::contrast::{mix, readable};
 
 /// Generate the Typst preamble (set/show rules) from theme + front matter + options.
 ///
@@ -65,6 +66,7 @@ pub fn generate(
 
     // ─── Blockquotes ─────────────────────────────────────────────
     emit_blockquote_rule(&mut out, t);
+    emit_alert_function(&mut out, t);
 
     // ─── Tables ──────────────────────────────────────────────────
     emit_table_rules(&mut out, t);
@@ -671,6 +673,52 @@ fn emit_blockquote_rule(out: &mut String, t: &crate::theme::tokens::ThemeTokens)
     out.push_str("}\n\n");
 }
 
+/// `#silkprint-alert("tip", none)[body]`, or with a title of its own.
+fn emit_alert_function(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
+    let a = &t.alerts;
+    let page = default_if_empty(&t.page.background, "#ffffff");
+    let text = default_if_empty(&t.text.color, "#1a1a2e");
+    // A theme that says nothing about alerts still gets whole ones.
+    let is_unset = a.border_width.is_empty();
+    let border_width = default_if_empty(&a.border_width, "3pt");
+
+    out.push_str("#let silkprint-alerts = (\n");
+    for (kind, color, icon, label) in [
+        ("note", &a.note_color, "\u{2139}\u{fe0f}", "Note"),
+        ("tip", &a.tip_color, "\u{1f4a1}", "Tip"),
+        ("important", &a.important_color, "\u{2757}", "Important"),
+        ("warning", &a.warning_color, "\u{26a0}\u{fe0f}", "Warning"),
+        ("caution", &a.caution_color, "\u{1f6d1}", "Caution"),
+    ] {
+        let color = default_if_empty(color, "#4a5dbd");
+        let fill = mix(page, color, a.background_opacity);
+        let ink = readable(color, &fill, text);
+        let icon = if a.show_icon || is_unset { icon } else { "" };
+        let label = if a.show_label || is_unset { label } else { "" };
+        let _ = writeln!(
+            out,
+            "  {kind}: (rgb(\"{color}\"), rgb(\"{fill}\"), rgb(\"{ink}\"), [{icon}], [{label}]),"
+        );
+    }
+    out.push_str(")\n");
+    let _ = writeln!(
+        out,
+        "#let silkprint-alert(kind, title, body) = {{
+  let (color, fill, ink, icon, label) = silkprint-alerts.at(kind)
+  let title = if title == none {{ label }} else {{ title }}
+  let title = (icon, title).filter(it => it != []).join([ ])
+  block(
+    fill: fill,
+    stroke: (left: {border_width} + color),
+    radius: (right: 4pt),
+    inset: 12pt,
+    width: 100%,
+  )[#if title != none {{ strong(text(fill: ink, title)); linebreak() }} #body]
+}}
+"
+    );
+}
+
 fn emit_table_rules(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
     let cell_padding = default_if_empty(&t.table.cell_padding, "10pt");
 
@@ -983,6 +1031,22 @@ mod tests {
         assert!(preamble.contains("#set document("));
         assert!(preamble.contains("\"Test Doc\""));
         assert!(preamble.contains("\"Nova\""));
+    }
+
+    #[test]
+    fn alerts_have_the_colors_of_the_theme() {
+        for info in crate::theme::builtin::list_themes() {
+            let source = crate::ThemeSource::BuiltIn(info.name.to_string());
+            let mut warnings = crate::warnings::WarningCollector::new();
+            let theme = crate::theme::load_theme(&source, &mut warnings).expect("theme");
+            let t = &theme.tokens;
+            let mut out = String::new();
+            super::emit_alert_function(&mut out, t);
+            for color in [&t.alerts.tip_color, &t.alerts.caution_color] {
+                let color = format!("(rgb(\"{color}\")");
+                assert!(out.contains(&color), "{}: {color} in {out}", info.name);
+            }
+        }
     }
 
     #[test]

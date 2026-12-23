@@ -169,6 +169,26 @@ expression: typst
   ]
 }
 
+#let silkprint-alerts = (
+  note: (rgb("#0a5fd1"), rgb("#e5eaeb"), rgb("#0a5fd1"), [ℹ️], [Note]),
+  tip: (rgb("#1f6a36"), rgb("#e7ebdc"), rgb("#1f6a36"), [💡], [Tip]),
+  important: (rgb("#b31e7f"), rgb("#f6e3e3"), rgb("#b31e7f"), [❗], [Important]),
+  warning: (rgb("#7a5400"), rgb("#f0e9d6"), rgb("#7a5400"), [⚠️], [Warning]),
+  caution: (rgb("#ab1d28"), rgb("#f5e3da"), rgb("#ab1d28"), [🛑], [Caution]),
+)
+#let silkprint-alert(kind, title, body) = {
+  let (color, fill, ink, icon, label) = silkprint-alerts.at(kind)
+  let title = if title == none { label } else { title }
+  let title = (icon, title).filter(it => it != []).join([ ])
+  block(
+    fill: fill,
+    stroke: (left: 3pt + color),
+    radius: (right: 4pt),
+    inset: 12pt,
+    width: 100%,
+  )[#if title != none { strong(text(fill: ink, title)); linebreak() } #body]
+}
+
 #set table(
   stroke: (x: none, y: 0.5pt + rgb("#e2d6b6")),
   inset: (x: 9pt, y: 6pt),

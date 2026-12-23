@@ -67,6 +67,14 @@ pub fn mix(from: &str, to: &str, amount: f64) -> String {
     format!("#{:02x}{:02x}{:02x}", blend(0), blend(1), blend(2))
 }
 
+/// `color`, moved toward `text` as far as it takes to read small print in it.
+pub fn readable(color: &str, on: &str, text: &str) -> String {
+    (0..10)
+        .map(|step| mix(color, text, f64::from(step) / 10.0))
+        .find(|color| contrast_ratio(color, on).is_none_or(|ratio| ratio >= 4.5))
+        .unwrap_or_else(|| text.to_string())
+}
+
 /// Whether two colors read as different at a glance.
 pub fn distinct(a: &str, b: &str) -> bool {
     let (Some(a), Some(b)) = (channels(a), channels(b)) else {
