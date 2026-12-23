@@ -17,6 +17,9 @@ use crate::warnings::{SilkprintWarning, WarningCollector};
 /// Virtual path prefix for mermaid SVGs served through the Typst World.
 pub const MERMAID_VPATH_PREFIX: &str = "/__mermaid_";
 
+/// Label size in the diagram's own units.
+pub const LABEL_PX: f32 = 13.0;
+
 /// The diagrams of one document, keyed by virtual path once rendered.
 pub struct Diagrams {
     options: mermaid_rs_renderer::RenderOptions,
@@ -74,7 +77,15 @@ pub fn render_one(source: &str, theme: &ResolvedTheme) -> Result<Vec<u8>, String
 fn render(source: &str, options: &mermaid_rs_renderer::RenderOptions) -> Result<Vec<u8>, String> {
     let parsed = parse_mermaid(source).map_err(|err| err.to_string())?;
     let layout = compute_layout(&parsed.graph, &options.theme, &options.layout);
-    Ok(render_svg(&layout, &options.theme, &options.layout).into_bytes())
+    let svg = render_svg(&layout, &options.theme, &options.layout);
+    // Put back the quotes around the font name, which the renderer strips.
+    let quoted = &options.theme.font_family;
+    let bare = quoted.replace('\'', "").replace(", ", ",");
+    let svg = svg.replace(
+        &format!("font-family=\"{bare}\""),
+        &format!("font-family=\"{quoted}\""),
+    );
+    Ok(svg.into_bytes())
 }
 
 /// Build mermaid `RenderOptions` from the `SilkPrint` theme.
@@ -118,11 +129,13 @@ fn build_render_options(theme: &ResolvedTheme) -> mermaid_rs_renderer::RenderOpt
         &t.table.header_border_color
     };
 
-    // Font
-    let font = if t.fonts.body.is_empty() {
-        "Inter, ui-sans-serif, system-ui, sans-serif"
+    // Labels are short and small, which suits the heading face better than a
+    // text serif. The name needs quotes: CSS doesn't allow a bare word to
+    // start with a digit, so an unquoted "Source Serif 4" is no font at all.
+    let font = if t.fonts.heading.is_empty() {
+        "Inter, sans-serif".to_string()
     } else {
-        &t.fonts.body
+        format!("'{}', sans-serif", t.fonts.heading.replace(['\'', '"'], ""))
     };
 
     opts.theme.background = bg.to_string();
@@ -136,8 +149,8 @@ fn build_render_options(theme: &ResolvedTheme) -> mermaid_rs_renderer::RenderOpt
     opts.theme.edge_label_background = bg.to_string();
     opts.theme.cluster_background = node_fill.to_string();
     opts.theme.cluster_border = border.to_string();
-    opts.theme.font_family = font.to_string();
-    opts.theme.font_size = 13.0;
+    opts.theme.font_family = font;
+    opts.theme.font_size = LABEL_PX;
 
     // Sequence diagram colors
     opts.theme.sequence_actor_fill = node_fill.to_string();
@@ -174,6 +187,16 @@ mod tests {
         ] {
             assert!(render_source(source).is_ok(), "should render: {source}");
         }
+    }
+
+    #[test]
+    fn labels_keep_a_quoted_font_name() {
+        let mut options = mermaid_rs_renderer::RenderOptions::modern();
+        options.theme.font_family = "'Source Serif 4', sans-serif".to_string();
+        let source = "flowchart LR\n  A[HMMMH] --> B\n";
+        let svg = String::from_utf8(render(source, &options).expect("svg")).expect("utf-8");
+        assert!(svg.contains(r#"font-family="'Source Serif 4', sans-serif""#));
+        assert!(!svg.contains(r#"font-family="Source"#), "{svg}");
     }
 
     #[test]

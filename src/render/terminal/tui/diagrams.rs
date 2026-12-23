@@ -23,15 +23,17 @@ static FONTDB: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
     for font in crate::fonts::load_bundled_fonts() {
         fontdb.load_font_data(font);
     }
+    // What SVGs get when they ask for a font we don't have. Without these,
+    // usvg looks for Times New Roman and drops the text when it's missing.
+    fontdb.set_serif_family("Source Serif 4");
+    fontdb.set_sans_serif_family("Inter");
+    fontdb.set_monospace_family("JetBrains Mono");
     Arc::new(fontdb)
 });
 
 /// Reject oversized mermaid input and cap the rasterized output dimensions so
 /// untrusted documents can't drive unbounded render/allocation work.
 const MAX_MERMAID_BYTES: usize = 32 * 1024;
-/// Mermaid's own label size. Diagrams are scaled so labels match the
-/// terminal's text.
-const MERMAID_FONT_PX: f32 = 14.0;
 
 #[derive(Clone, Copy)]
 pub(super) struct RasterLimits {
@@ -55,8 +57,9 @@ pub(super) fn mermaid_image(
         return None;
     }
     let svg = crate::render::mermaid::render_one(source, theme).ok()?;
+    // Labels come out the size of the terminal's text.
     let limits = RasterLimits {
-        scale: text_px(cell) / MERMAID_FONT_PX,
+        scale: text_px(cell) / crate::render::mermaid::LABEL_PX,
         ..SVG_LIMITS
     };
     raster_svg(&svg, bg, limits)
@@ -99,4 +102,43 @@ pub(super) fn raster_svg(svg: &[u8], bg: Rgb, limits: RasterLimits) -> Option<Dy
 
     // Opaque background → premultiplied RGBA equals straight RGBA.
     RgbaImage::from_raw(width, height, pixmap.data().to_vec()).map(DynamicImage::ImageRgba8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::terminal::style::parse_hex;
+
+    /// Whether anything in `image` is drawn in `ink`.
+    fn shows(image: &DynamicImage, ink: Rgb) -> bool {
+        image.to_rgb8().pixels().any(|p| {
+            p.0.iter()
+                .zip([ink.0, ink.1, ink.2])
+                .all(|(a, b)| a.abs_diff(b) < 24)
+        })
+    }
+
+    #[test]
+    fn mermaid_labels_show_in_every_theme() {
+        for info in crate::theme::builtin::list_themes() {
+            let theme = super::super::load_theme_or_default(info.name);
+            let bg = parse_hex(&theme.tokens.page.background).expect("page color");
+            let ink = parse_hex(&theme.tokens.text.color).expect("text color");
+            let source = "flowchart LR\n  A[HMMMH] --> B[HMMMH]\n";
+            let image = mermaid_image(source, &theme, bg, (10, 20)).expect("diagram");
+            assert!(shows(&image, ink), "{} has no labels", info.name);
+        }
+    }
+
+    #[test]
+    fn svg_text_survives_an_unknown_font() {
+        for family in ["No Such Font", "Verdana, sans-serif", "ui-monospace"] {
+            let svg = format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='80' height='30'>\
+                 <text x='5' y='20' font-family='{family}' fill='#000'>HMMMH</text></svg>"
+            );
+            let image = raster_svg(svg.as_bytes(), Rgb(255, 255, 255), SVG_LIMITS).expect("svg");
+            assert!(shows(&image, Rgb(0, 0, 0)), "{family}");
+        }
+    }
 }
