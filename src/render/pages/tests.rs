@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use image::{Rgb, Rgba};
 
-use super::fixtures::{Builder, pages, show, text_page};
+use super::fixtures::{Builder, pages, show, show_lines, text_page};
 use super::*;
 
 const LETTER: &str = "0 0 612 792";
@@ -758,5 +758,170 @@ mod drawing {
         let started = Instant::now();
         let _ = doc.render(0, 100, &PageStyle::default());
         assert!(started.elapsed() < guard::PAGE_LIMIT + guard::SCAN_LIMIT + Duration::from_secs(5));
+    }
+}
+
+mod reflowing {
+    use super::*;
+
+    #[test]
+    fn columns_become_paragraphs() {
+        let markdown = open(pages(&[two_columns()])).reflow();
+        let (title, body) = markdown.split_once("\n\n").unwrap_or_default();
+        assert_eq!(title, "# A Title Across Both Columns");
+        assert!(
+            body.starts_with("The left column begins the story and carries"),
+            "{body}"
+        );
+        assert!(body.contains("Hyphenation is common in such"), "{body}");
+        assert!(
+            body.contains("where it is finished without a break."),
+            "{body}"
+        );
+        assert_eq!(
+            body.trim_end()
+                .lines()
+                .filter(|line| !line.is_empty())
+                .count(),
+            1,
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn running_heads_and_page_numbers_go_and_sentences_continue() {
+        let page = |number: u8, lines: &[&str]| {
+            show(72.0, 760.0, 8.0, "Annual Report")
+                + &show(500.0, 760.0, 8.0, &format!("Section {number}"))
+                + &show_lines(72.0, 700.0, lines)
+                + &show(300.0, 30.0, 8.0, &format!("{}", number + 11))
+        };
+        let markdown = open(pages(&[
+            page(
+                1,
+                &[
+                    "The first page ends in the middle of a sentence that",
+                    "is long enough to fill its lines and then goes",
+                ],
+            ),
+            page(
+                2,
+                &[
+                    "on after the break. A new sentence follows on the",
+                    "second page and is complete.",
+                ],
+            ),
+            page(3, &["Another paragraph sits alone on the third page."]),
+        ]))
+        .reflow();
+        assert_eq!(
+            markdown,
+            "The first page ends in the middle of a sentence that is long enough to fill its lines \
+             and then goes on after the break. A new sentence follows on the second page and is \
+             complete.\n\nAnother paragraph sits alone on the third page.\n"
+        );
+    }
+
+    #[test]
+    fn lists_keep_their_items_and_nesting() {
+        let bullet = |x: f32, y: f32, text: &str| {
+            format!("BT /F1 10 Tf {x} {y} Td (\\225) Tj ET\n") + &show(x + 10.0, y, 10.0, text)
+        };
+        let content = show(72.0, 700.0, 10.0, "Things to bring on the trip:")
+            + &bullet(80.0, 686.0, "a tent")
+            + &bullet(98.0, 674.0, "with pegs")
+            + &bullet(80.0, 662.0, "water")
+            + &show(72.0, 640.0, 10.0, "1. wake up early")
+            + &show(72.0, 628.0, 10.0, "2. leave");
+        assert_eq!(
+            open(pages(&[content])).reflow(),
+            "Things to bring on the trip:\n\n- a tent\n    - with pegs\n- water\n1. wake up early\n2. leave\n"
+        );
+    }
+
+    #[test]
+    fn compound_words_keep_their_hyphen() {
+        let content = show_lines(
+            72.0,
+            700.0,
+            &[
+                "This well-known example shows that a well-",
+                "known word keeps its hyphen, while a bro-",
+                "ken one loses it, because nothing else in",
+                "the text is spelled like the former, but the",
+                "latter is.",
+            ],
+        );
+        let markdown = open(pages(&[content])).reflow();
+        assert!(
+            markdown.contains("that a well-known word keeps"),
+            "{markdown}"
+        );
+        assert!(markdown.contains("while a broken one"), "{markdown}");
+    }
+
+    #[test]
+    fn the_result_reads_back_as_the_same_text() {
+        let tricky = [
+            "# not a heading",
+            "1984. Not a list, but a year",
+            "- - -",
+            "a *b* _c_ `d` [e](f) <g> ~h~ ^i^ $j$ ==k== :heart: |l| \\ & &amp;",
+            "[[wiki]] and [^1] and ![x](y)",
+            "see https://example.com/a_b_c for more",
+        ];
+        for line in tricky {
+            let markdown = open(text_page(line)).reflow();
+            let arena = comrak::Arena::new();
+            let root = crate::render::markdown::parse(&arena, &markdown);
+            let mut plain = String::new();
+            for node in root.descendants() {
+                match &node.data.borrow().value {
+                    comrak::nodes::NodeValue::Text(text) => plain.push_str(text),
+                    comrak::nodes::NodeValue::Document
+                    | comrak::nodes::NodeValue::Paragraph
+                    | comrak::nodes::NodeValue::Link(_) => {}
+                    other => panic!("{line:?} became {other:?} via {markdown:?}"),
+                }
+            }
+            assert_eq!(plain, line, "via {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn documents_without_text_reflow_to_nothing() {
+        assert_eq!(open(pages(&[String::new(), String::new()])).reflow(), "");
+    }
+
+    #[test]
+    fn our_own_documents_survive_the_round_trip() {
+        let source = "# Field Notes\n\nA paragraph that is long enough to wrap at least once when it \
+                      is set on a page, so that joining lines is tested as well as finding them.\n\n\
+                      ## Birds\n\n- heron\n- kingfisher\n\n```\nlet x = 1;\n    let y = 2;\n```\n\n\
+                      See [the site](https://example.com).\n";
+        let (pdf, _) = crate::render(source, None, &crate::RenderOptions::default())
+            .expect("document should render");
+        let doc = open(pdf.bytes);
+        let markdown = doc.reflow();
+        for expected in [
+            "# Field Notes\n",
+            "wrap at least once when it is set on a page, so that joining lines",
+            "## Birds\n",
+            "- heron\n- kingfisher\n",
+            "```\nlet x = 1;\n    let y = 2;\n```",
+        ] {
+            assert!(
+                markdown.contains(expected),
+                "missing {expected:?} in:\n{markdown}"
+            );
+        }
+        let has_link =
+            |link: &Link| link.target == LinkTarget::Url("https://example.com".to_owned());
+        assert!((0..doc.page_count()).any(|page| doc.links(page).iter().any(has_link)));
+        assert!(
+            doc.outline()
+                .iter()
+                .any(|entry| entry.title == "Birds" && entry.level == 1)
+        );
     }
 }

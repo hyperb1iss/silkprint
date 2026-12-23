@@ -1,4 +1,5 @@
-//! Reads PDFs: page images, positioned text, search and navigation.
+//! Reads PDFs: page images, positioned text, search, navigation, and reflow to
+//! Markdown.
 //!
 //! [`PagedDocument`] is the whole interface. It knows nothing about terminals
 //! and can be shared freely between threads. All coordinates are points (1/72
@@ -17,6 +18,7 @@ mod guard;
 mod layout;
 mod prose;
 mod raster;
+mod reflow;
 mod scan;
 mod structure;
 #[cfg(test)]
@@ -25,7 +27,9 @@ mod text;
 mod worker;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError};
+use std::thread;
 
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use image::RgbaImage;
@@ -256,6 +260,35 @@ impl PagedDocument {
             .ok_or_else(|| page_error(page, "it has no drawable area".to_owned()))?;
         raster::dress(&mut image, style, &contents.images, page_size.0);
         Ok(image)
+    }
+
+    /// The whole document as Markdown, with headings inferred from type size
+    /// and columns, page breaks and running headers resolved. Empty if the
+    /// document has no text. Reads every page, so call it off the UI thread.
+    pub fn reflow(&self) -> String {
+        let next = AtomicUsize::new(0);
+        let pages: Vec<OnceLock<reflow::Page>> =
+            (0..self.page_count()).map(|_| OnceLock::new()).collect();
+        thread::scope(|scope| {
+            for _ in 0..self.0.pool.capacity() {
+                scope.spawn(|| {
+                    loop {
+                        let page = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(slot) = pages.get(page) else {
+                            break;
+                        };
+                        slot.get_or_init(|| {
+                            reflow::Page::new(&self.text(page), self.page_size(page))
+                        });
+                    }
+                });
+            }
+        });
+        let pages: Vec<reflow::Page> = pages
+            .into_iter()
+            .map(|slot| slot.into_inner().unwrap_or_default())
+            .collect();
+        reflow::markdown(&pages, self.outline())
     }
 
     fn destinations(&self) -> Arc<Destinations> {
