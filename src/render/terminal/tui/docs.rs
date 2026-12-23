@@ -29,6 +29,9 @@ use super::{App, Clicks, FileList, Side};
 /// Documents whose reading position is remembered.
 const MAX_POSITIONS: usize = 200;
 
+/// How long a file may be empty before it's taken for its new content.
+const SAVE_PATIENCE: Duration = Duration::from_secs(1);
+
 /// How often to look for more piped text.
 pub(super) const STREAM_PATIENCE: Duration = Duration::from_millis(30);
 
@@ -448,6 +451,7 @@ impl App {
 
     pub(super) fn switch_tab(&mut self, idx: usize) {
         if idx < self.tabs.len() && idx != self.active {
+            self.remember_position(self.active);
             self.active = idx;
             self.entered_document();
         }
@@ -651,10 +655,14 @@ impl App {
         let changed = self.watch.changed();
         let mut stale = false;
         for idx in 0..self.tabs.len() {
-            let touched = self.tabs[idx]
+            let tab = &self.tabs[idx];
+            let touched = tab
                 .path
                 .as_deref()
-                .is_some_and(|path| changed.iter().any(|other| same_file(other, path)));
+                .is_some_and(|path| changed.iter().any(|other| same_file(other, path)))
+                || tab
+                    .emptied
+                    .is_some_and(|since| since.elapsed() > SAVE_PATIENCE);
             if touched {
                 self.reload(idx);
                 stale = true;
@@ -675,6 +683,14 @@ impl App {
         let Some(path) = self.tabs[idx].path.clone() else {
             return;
         };
+        // Some programs empty a file before they write it. Showing that would
+        // lose the reader's place.
+        let is_empty = std::fs::metadata(&path).is_ok_and(|meta| meta.len() == 0);
+        if is_empty && self.tabs[idx].emptied.is_none() {
+            self.tabs[idx].emptied = Some(Instant::now());
+            return;
+        }
+        self.tabs[idx].emptied = None;
         // Mid-save the file can be briefly missing; the next event follows.
         if let Ok(opened) = self.read(&path) {
             self.tabs[idx].refresh(opened);

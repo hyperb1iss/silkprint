@@ -6,7 +6,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -145,6 +145,8 @@ pub(super) struct TabState {
     /// The text of these pages has not been read into `source`.
     unread: bool,
     making: Option<Making>,
+    /// When the file was found empty, which may only be a program saving it.
+    pub(super) emptied: Option<Instant>,
     /// What a preview could not be made from, so as not to keep trying.
     unprintable: Option<u64>,
     /// `source` with syntax roles, once it has been shown.
@@ -197,6 +199,7 @@ impl TabState {
             sheets: None,
             unread: false,
             making: None,
+            emptied: None,
             unprintable: None,
             highlighted: None,
             fingerprints: Vec::new(),

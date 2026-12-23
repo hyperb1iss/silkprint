@@ -864,6 +864,22 @@ fn saving_a_session_keeps_what_other_readers_saved() {
 }
 
 #[test]
+fn every_tab_keeps_its_place() {
+    let dir = project(&[("a.md", &long_document(40)), ("b.md", &long_document(40))]);
+    let mut reader = Reader::file(&dir.path().join("a.md"));
+    reader.app.open_file(&dir.path().join("b.md"), None);
+    reader.press("H G");
+    let end = reader.app.tab().position();
+    reader.press("L ] ]");
+    let session = reader.app.session(ReaderSession::default());
+    let a = session
+        .positions
+        .iter()
+        .find(|saved| saved.path.ends_with("a.md"));
+    assert_eq!(a.map(|saved| saved.position), Some(end));
+}
+
+#[test]
 fn a_directory_lands_on_its_readme_or_the_file_finder() {
     let dir = project(&[("Readme.md", "# Hi\n"), ("empty/x.md", "# X\n")]);
     let landing = docs::landing_document(dir.path()).expect("readme");
@@ -905,6 +921,28 @@ fn saving_the_file_reloads_it_in_place_and_marks_what_changed() {
     assert_eq!(bar.symbol(), reader.app.glyphs.quote_bar());
     reader.press("esc");
     assert!(reader.app.tab().changed.is_empty());
+}
+
+#[test]
+fn a_file_that_is_empty_for_a_moment_keeps_the_place() {
+    let dir = project(&[("a.md", &long_document(40))]);
+    let path = dir.path().join("a.md");
+    let mut reader = Reader::file(&path);
+    reader.press("] ] ] ] ] ]");
+    let section = reader.app.tab().breadcrumbs().join("/");
+    std::fs::write(&path, "").expect("write");
+    reader.wait_until("the change", |reader| reader.app.tab().emptied.is_some());
+    assert!(reader.app.tab().source.contains("Section 9"));
+    std::fs::write(&path, long_document(41)).expect("write");
+    reader.wait_until("the reload", |reader| {
+        reader.app.tab().source.contains("Section 40")
+    });
+    assert_eq!(reader.app.tab().breadcrumbs().join("/"), section);
+    // It really was emptied.
+    std::fs::write(&path, "").expect("write");
+    reader.wait_until("the empty file", |reader| {
+        reader.app.tab().source.is_empty()
+    });
 }
 
 #[test]
