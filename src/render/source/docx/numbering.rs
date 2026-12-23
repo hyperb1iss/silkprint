@@ -24,8 +24,8 @@ struct List {
     /// Lists that share this count together.
     counter: String,
     levels: Vec<Level>,
-    /// Levels this list starts over at.
-    restarts: Vec<(usize, u64)>,
+    /// Levels where this list starts over instead of counting on.
+    restarts: Vec<usize>,
 }
 
 /// The number of one paragraph.
@@ -38,7 +38,6 @@ pub struct Number {
     pub label: Option<String>,
     /// The bullet is a box to tick.
     pub checked: Option<bool>,
-    pub indent: Option<i64>,
 }
 
 #[derive(Debug, Default)]
@@ -96,9 +95,10 @@ impl Numbering {
                     levels[level] = read_level(definition);
                 }
                 if let Some(start) =
-                    val(change, "startOverride").and_then(|start| start.parse().ok())
+                    val(change, "startOverride").and_then(|start| start.parse::<u64>().ok())
                 {
-                    restarts.push((level, start));
+                    levels[level].start = start;
+                    restarts.push(level);
                 }
             }
             numbering.lists.insert(
@@ -113,13 +113,19 @@ impl Numbering {
         numbering
     }
 
+    /// How far a list moves its paragraphs in, numbered or not.
+    pub fn indent(&self, id: &str, level: usize) -> Option<i64> {
+        self.lists.get(id)?.levels[level.min(LEVELS - 1)].indent
+    }
+
     /// Count one more paragraph in a list. `None` when it shows no number.
     pub fn next(&mut self, id: &str, level: usize) -> Option<Number> {
         let list = self.lists.get_mut(id)?;
         let level = level.min(LEVELS - 1);
         let counters = self.counters.entry(list.counter.clone()).or_default();
-        for (level, start) in list.restarts.drain(..) {
-            counters[level] = start.checked_sub(1);
+        if let Some(at) = list.restarts.iter().position(|restart| *restart == level) {
+            list.restarts.swap_remove(at);
+            counters[level] = None;
         }
         let definition = &list.levels[level];
         let value = match counters[level] {
@@ -132,7 +138,7 @@ impl Numbering {
         }
 
         let bullet = definition.format == "bullet";
-        if definition.format == "none" || definition.pattern.trim().is_empty() && !bullet {
+        if definition.format == "none" || definition.pattern.trim().is_empty() {
             return None;
         }
         let checked = match definition.pattern.chars().next() {
@@ -145,7 +151,6 @@ impl Numbering {
             value: (!bullet).then_some(value),
             label: (!bullet).then(|| label(&list.levels, level, counters)),
             checked,
-            indent: definition.indent,
         })
     }
 }

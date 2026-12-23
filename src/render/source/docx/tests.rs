@@ -138,6 +138,45 @@ fn lists_nest_count_and_continue() {
 }
 
 #[test]
+fn lists_start_over_only_where_they_say() {
+    // The way Pandoc writes a list: every level starts over at a number, and
+    // a list without marks holds the paragraphs that go on with an item.
+    let numbers = "
+        <w:abstractNum w:abstractNumId='0'>
+          <w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%1.'/><w:pPr><w:ind w:left='720'/></w:pPr></w:lvl>
+          <w:lvl w:ilvl='1'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%2.'/><w:pPr><w:ind w:left='1440'/></w:pPr></w:lvl>
+        </w:abstractNum>
+        <w:abstractNum w:abstractNumId='1'>
+          <w:lvl w:ilvl='0'><w:numFmt w:val='bullet'/><w:lvlText w:val=' '/><w:pPr><w:ind w:left='720'/></w:pPr></w:lvl>
+        </w:abstractNum>
+        <w:num w:numId='1'><w:abstractNumId w:val='0'/></w:num>
+        <w:num w:numId='2'><w:abstractNumId w:val='0'/>
+          <w:lvlOverride w:ilvl='0'><w:startOverride w:val='1'/></w:lvlOverride>
+          <w:lvlOverride w:ilvl='1'><w:startOverride w:val='4'/></w:lvlOverride></w:num>
+        <w:num w:numId='3'><w:abstractNumId w:val='1'/></w:num>";
+    let body = [
+        item(1, 0, "one"),
+        item(3, 0, "more on one"),
+        item(1, 0, "two"),
+        item(2, 1, "four"),
+        item(2, 1, "five"),
+        item(1, 0, "three"),
+        p("", "a break"),
+        item(2, 0, "again"),
+    ]
+    .concat();
+
+    let markdown = Package::new(&body)
+        .with("word/numbering.xml", "numbering", numbers)
+        .body();
+
+    assert_eq!(
+        markdown,
+        "1. one\n\n   more on one\n\n2. two\n\n   4. four\n   5. five\n\n3. three\n\na break\n\n1. again\n"
+    );
+}
+
+#[test]
 fn numbered_headings_keep_their_numbers() {
     let heading = |level: u8, text: &str| {
         p(

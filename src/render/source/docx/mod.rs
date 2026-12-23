@@ -109,8 +109,11 @@ pub fn convert(bytes: &[u8]) -> Result<Converted, Malformed> {
 
 // ─── XML ─────────────────────────────────────────────────────────
 
+/// XML takes many times its size once it is parsed.
+const MAX_PART_BYTES: u64 = 64 * 1024 * 1024;
+
 fn part(archive: &mut Archive<'_>, path: &str) -> Result<Option<String>, String> {
-    let Some(bytes) = archive.read(path)? else {
+    let Some(bytes) = archive.read_up_to(MAX_PART_BYTES, path)? else {
         return Ok(None);
     };
     Ok(Some(text::decode(&bytes, xml::encoding(&bytes).as_deref())))
@@ -461,25 +464,19 @@ impl Reader<'_, '_> {
             .filter(|level| *level < 9)
             .map(|level| Role::Heading(level + 1));
         let role = outline.or(style.role);
-        let number = settings
-            .and_then(|settings| child(settings, "numPr"))
-            .map(|number| (val(number, "numId"), val(number, "ilvl")))
-            .map(|(id, level)| {
-                (
-                    id.map(str::to_string),
-                    level.and_then(|level| level.parse().ok()),
-                )
-            })
-            .or_else(|| style.number.clone());
         let indent = settings
             .and_then(|settings| child(settings, "ind"))
             .and_then(styles::indent);
         let is_blank = line.visible == 0 && line.parts.is_empty() && line.content.is_blank();
-        let number = number
-            .filter(|_| !is_blank)
-            .and_then(|(id, level)| self.numbering.next(&id?, level.unwrap_or(0)));
+        let list = list_of(settings, &style).filter(|_| !is_blank);
+        let number = list
+            .as_ref()
+            .and_then(|(id, level)| self.numbering.next(id, *level));
         let indent = indent
-            .or(number.as_ref().and_then(|number| number.indent))
+            .or_else(|| {
+                let (id, level) = list.as_ref()?;
+                self.numbering.indent(id, *level)
+            })
             .or(style.indent)
             .unwrap_or(0);
 
@@ -986,6 +983,18 @@ fn is_contents(node: Node<'_, '_>) -> bool {
         .and_then(|settings| child(settings, "docPartObj"))
         .and_then(|part| val(part, "docPartGallery"))
         .is_some_and(|gallery| gallery == "Table of Contents")
+}
+
+/// The list a paragraph is in, and how deep.
+fn list_of(settings: Option<Node<'_, '_>>, style: &ParagraphStyle) -> Option<(String, usize)> {
+    let (id, level) = settings
+        .and_then(|settings| child(settings, "numPr"))
+        .map(|number| {
+            let level = val(number, "ilvl").and_then(|level| level.parse().ok());
+            (val(number, "numId").map(str::to_string), level)
+        })
+        .or_else(|| style.number.clone())?;
+    Some((id?, level.unwrap_or(0)))
 }
 
 /// Remove the line that introduced a table of contents left out.
