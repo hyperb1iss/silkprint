@@ -19,7 +19,7 @@ pub(super) fn open_target(url: &str, base_dir: Option<&Path>) -> Result<OsString
     resolve_link(file, base_dir).map(PathBuf::into_os_string)
 }
 
-/// Resolve a relative link to an existing path inside the document's directory.
+/// Resolve a relative link to an existing path inside the document's project.
 pub(super) fn resolve_link(link: &str, base_dir: Option<&Path>) -> Result<PathBuf, &'static str> {
     if uri_scheme(link).is_some() {
         return Err("not a file");
@@ -31,11 +31,23 @@ pub(super) fn resolve_link(link: &str, base_dir: Option<&Path>) -> Result<PathBu
         .and_then(|base| base.canonicalize().ok())
         .ok_or("document directory unavailable")?;
     let target = base.join(link).canonicalize().map_err(|_| "no such file")?;
-    if target.starts_with(&base) {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    if target.starts_with(project_root(&base, home.as_deref())) {
         Ok(target)
     } else {
-        Err("outside this directory")
+        Err("outside this project")
     }
+}
+
+/// How far up a document's links may reach: the repository it lives in, or
+/// only its own directory when it isn't in one. A repository at the home
+/// directory (dotfiles, usually) doesn't count, because that would open up
+/// everything the user owns.
+fn project_root<'a>(base: &'a Path, home: Option<&Path>) -> &'a Path {
+    base.ancestors()
+        .take_while(|dir| home.is_none_or(|home| !home.starts_with(dir)))
+        .find(|dir| dir.join(".git").exists())
+        .unwrap_or(base)
 }
 
 #[cfg(test)]
@@ -52,14 +64,38 @@ mod tests {
     }
 
     #[test]
-    fn links_stay_inside_the_document_directory() {
+    fn links_reach_the_repository_root_but_no_further() {
         let outside = tempfile::tempdir().expect("tempdir");
-        let docs = outside.path().join("docs");
-        std::fs::create_dir(&docs).expect("mkdir");
-        std::fs::write(docs.join("a.md"), "# hi").expect("write");
+        let repo = outside.path().join("repo");
+        let docs = repo.join("docs");
+        std::fs::create_dir_all(&docs).expect("mkdir");
+        std::fs::write(repo.join("README.md"), "# hi").expect("write");
         std::fs::write(outside.path().join("secret.md"), "no").expect("write");
-        assert!(resolve_link("a.md", Some(&docs)).is_ok());
-        assert!(resolve_link("../secret.md", Some(&docs)).is_err());
+
+        assert_eq!(
+            resolve_link("../README.md", Some(&docs)),
+            Err("outside this project"),
+            "without a repository, the directory is the limit"
+        );
+        std::fs::create_dir(repo.join(".git")).expect("mkdir");
+        assert!(resolve_link("../README.md", Some(&docs)).is_ok());
+        assert_eq!(
+            resolve_link("../../secret.md", Some(&docs)),
+            Err("outside this project")
+        );
+    }
+
+    #[test]
+    fn a_repository_at_home_does_not_open_up_everything() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let home = home.path();
+        let docs = home.join("dev/project/docs");
+        std::fs::create_dir_all(&docs).expect("mkdir");
+        std::fs::create_dir(home.join(".git")).expect("mkdir");
+        assert_eq!(project_root(&docs, Some(home)), docs);
+        assert_eq!(project_root(home, Some(home)), home);
+        std::fs::create_dir(home.join("dev/project/.git")).expect("mkdir");
+        assert_eq!(project_root(&docs, Some(home)), home.join("dev/project"));
     }
 
     #[cfg(unix)]
