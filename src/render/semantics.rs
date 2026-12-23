@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 
 pub(crate) fn code_fence_language(info: &str) -> &str {
@@ -13,6 +14,41 @@ pub(crate) fn is_http_url(value: &str) -> bool {
     uri_scheme(value).is_some_and(|scheme| {
         scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
     })
+}
+
+/// Anchor for a heading: lowercase words joined by single dashes.
+pub(crate) fn heading_slug(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch.is_alphanumeric() {
+            out.extend(ch.to_lowercase());
+        } else if matches!(ch, ' ' | '-' | '_') && !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.truncate(out.trim_end_matches('-').len());
+    out
+}
+
+/// Hands out heading anchors in document order, suffixing repeats with `-1`,
+/// `-2` the way GitHub does.
+#[derive(Debug, Default)]
+pub(crate) struct AnchorCounter {
+    seen: HashMap<String, usize>,
+}
+
+impl AnchorCounter {
+    pub(crate) fn next(&mut self, title: &str) -> String {
+        let slug = heading_slug(title);
+        let count = self.seen.entry(slug.clone()).or_default();
+        let anchor = if *count == 0 {
+            slug
+        } else {
+            format!("{slug}-{count}")
+        };
+        *count += 1;
+        anchor
+    }
 }
 
 pub(crate) fn wikilink_target(target: &str) -> String {
@@ -119,6 +155,15 @@ mod tests {
         assert_eq!(code_fence_language("rust,ignore"), "rust");
         assert_eq!(code_fence_language("python linenos"), "python");
         assert_eq!(code_fence_language(""), "");
+    }
+
+    #[test]
+    fn heading_anchors_slug_and_disambiguate_repeats() {
+        let mut anchors = AnchorCounter::default();
+        assert_eq!(anchors.next("Getting Started!"), "getting-started");
+        assert_eq!(anchors.next("A & B -- C_d"), "a-b-c-d");
+        assert_eq!(anchors.next("Getting started"), "getting-started-1");
+        assert_eq!(anchors.next("Getting started"), "getting-started-2");
     }
 
     #[test]

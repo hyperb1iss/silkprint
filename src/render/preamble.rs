@@ -1,6 +1,7 @@
 use std::fmt::Write;
 
 use crate::RenderOptions;
+use crate::render::escape::{escape_typst_content, escape_typst_string};
 use crate::render::frontmatter::FrontMatter;
 use crate::theme::ResolvedTheme;
 
@@ -767,7 +768,7 @@ fn emit_title_page(
         let _ = writeln!(
             out,
             "    #text(font: \"{title_font}\", size: {title_size}, weight: 700, fill: rgb(\"{title_color}\"))[{}]",
-            escape_typst_string(title)
+            escape_typst_content(title)
         );
     }
     if let Some(subtitle) = &fm.subtitle {
@@ -775,7 +776,7 @@ fn emit_title_page(
         let _ = writeln!(
             out,
             "    #text(size: 16pt, fill: rgb(\"{subtitle_color}\"))[{}]",
-            escape_typst_string(subtitle)
+            escape_typst_content(subtitle)
         );
     }
 
@@ -790,7 +791,7 @@ fn emit_title_page(
         let _ = writeln!(
             out,
             "    #text(size: 14pt, fill: rgb(\"{author_color}\"))[{}]",
-            escape_typst_string(author)
+            escape_typst_content(author)
         );
     }
     if let Some(date) = &fm.date {
@@ -798,7 +799,7 @@ fn emit_title_page(
         let _ = writeln!(
             out,
             "    #text(size: 12pt, fill: rgb(\"{date_color}\"))[{}]",
-            escape_typst_string(&date.0)
+            escape_typst_content(&date.0)
         );
     }
 
@@ -824,11 +825,6 @@ fn resolve_font_name<'a>(name: &'a str, t: &'a crate::theme::tokens::ThemeTokens
         "mono" if !t.fonts.mono.is_empty() => &t.fonts.mono,
         other => other,
     }
-}
-
-/// Escape characters that are special in Typst string literals (inside `"`).
-fn escape_typst_string(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
 #[cfg(test)]
@@ -868,6 +864,19 @@ mod tests {
         assert!(preamble.contains("#set document("));
         assert!(preamble.contains("\"Test Doc\""));
         assert!(preamble.contains("\"Nova\""));
+    }
+
+    #[test]
+    fn title_page_text_is_content_not_code() {
+        let mut theme = test_theme();
+        theme.tokens.title_page.enabled = true;
+        let options = RenderOptions::default();
+        let fm = FrontMatter {
+            title: Some("C# and #1 [x".to_string()),
+            ..Default::default()
+        };
+        let preamble = generate(&theme, Some(&fm), &options);
+        assert!(preamble.contains("[C\\# and \\#1 \\[x]"));
     }
 
     #[test]

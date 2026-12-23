@@ -10,7 +10,9 @@ use crate::warnings::{SilkprintWarning, WarningCollector};
 use super::escape::{escape_typst_content, escape_typst_string};
 use super::image::{PreparedImage, PreparedImages};
 use super::mermaid::Diagrams;
-use super::semantics::{code_fence_language, is_known_code_fence_language, wikilink_target};
+use super::semantics::{
+    AnchorCounter, code_fence_language, heading_slug, is_known_code_fence_language, wikilink_target,
+};
 
 /// Configure comrak with all extensions enabled per SPEC Section 8.2.
 pub fn comrak_options() -> Options<'static> {
@@ -49,25 +51,24 @@ fn normalize_markdown(input: &str) -> String {
     let lines: Vec<_> = input.lines().collect();
     let has_trailing_newline = input.ends_with('\n');
     let mut normalized = Vec::with_capacity(lines.len());
-    let mut fenced_code_delimiter: Option<&str> = None;
+    let mut open_fence: Option<Fence> = None;
     let mut index = 0;
 
     while index < lines.len() {
         let line = lines[index];
         let trimmed_start = line.trim_start();
 
-        if let Some(delimiter) = code_fence_delimiter(trimmed_start) {
-            match fenced_code_delimiter {
-                Some(active) if active == delimiter => fenced_code_delimiter = None,
-                None => fenced_code_delimiter = Some(delimiter),
-                Some(_) => {}
+        if let Some(open) = &open_fence {
+            if open.is_closed_by(trimmed_start) {
+                open_fence = None;
             }
             normalized.push(line.to_string());
             index += 1;
             continue;
         }
 
-        if fenced_code_delimiter.is_some() || line.trim().is_empty() {
+        open_fence = Fence::opening(trimmed_start);
+        if open_fence.is_some() || line.trim().is_empty() {
             normalized.push(line.to_string());
             index += 1;
             continue;
@@ -79,7 +80,7 @@ fn normalize_markdown(input: &str) -> String {
             if current.trim().is_empty() {
                 break;
             }
-            if code_fence_delimiter(current.trim_start()).is_some() {
+            if Fence::opening(current.trim_start()).is_some() {
                 break;
             }
             index += 1;
@@ -100,10 +101,24 @@ fn normalize_markdown(input: &str) -> String {
     output
 }
 
-fn code_fence_delimiter(line: &str) -> Option<&str> {
-    ["```", "~~~"]
-        .into_iter()
-        .find(|delimiter| line.starts_with(delimiter))
+/// An open code fence, which only a run at least as long can close.
+struct Fence {
+    marker: char,
+    length: usize,
+}
+
+impl Fence {
+    fn opening(line: &str) -> Option<Self> {
+        let marker = line.chars().next().filter(|ch| matches!(ch, '`' | '~'))?;
+        let info = line.trim_start_matches(marker);
+        let length = line.len() - info.len();
+        (length >= 3 && !(marker == '`' && info.contains('`'))).then_some(Self { marker, length })
+    }
+
+    fn is_closed_by(&self, line: &str) -> bool {
+        let rest = line.trim_start_matches(self.marker);
+        line.len() - rest.len() >= self.length && rest.trim().is_empty()
+    }
 }
 
 fn should_promote_display_math_block(lines: &[&str]) -> bool {
@@ -200,12 +215,14 @@ pub fn emit_typst<'a>(
 
     // First pass: collect footnote definitions by name so we can inline them
     // at the reference site (Typst's #footnote[...] model).
-    let footnotes = collect_footnote_definitions(root, images, &mut diagrams, warnings);
+    let anchors = HeadingAnchors::collect(root);
+    let footnotes = collect_footnote_definitions(root, images, &anchors, &mut diagrams, warnings);
 
     let mut ctx = EmitContext {
         out: String::with_capacity(8192),
         indent: 0,
         footnotes,
+        anchors: &anchors,
         table_alignments: Vec::new(),
         table_cell_index: 0,
         in_table_header: false,
@@ -230,6 +247,7 @@ struct EmitContext<'w> {
     out: String,
     indent: usize,
     footnotes: HashMap<String, String>,
+    anchors: &'w HeadingAnchors,
     table_alignments: Vec<TableAlignment>,
     table_cell_index: usize,
     in_table_header: bool,
@@ -247,6 +265,67 @@ impl EmitContext<'_> {
     fn newline(&mut self) {
         self.out.push('\n');
     }
+}
+
+/// Typst labels for the headings that in-document links point at.
+///
+/// Typst rejects a link to a label that does not exist, so only links whose
+/// target heading was found here are emitted as jumps.
+#[derive(Default)]
+struct HeadingAnchors {
+    /// Label of each linked heading, keyed by its source position.
+    labels: HashMap<(usize, usize), String>,
+    /// The same labels keyed by anchor.
+    targets: HashMap<String, String>,
+}
+
+impl HeadingAnchors {
+    fn collect<'a>(root: &'a AstNode<'a>) -> Self {
+        let linked: HashSet<String> = root
+            .descendants()
+            .filter_map(|node| match &node.data.borrow().value {
+                NodeValue::Link(link) => link.url.strip_prefix('#').map(heading_slug),
+                NodeValue::WikiLink(link) => link.url.strip_prefix('#').map(heading_slug),
+                _ => None,
+            })
+            .collect();
+        let mut anchors = Self::default();
+        if linked.is_empty() {
+            return anchors;
+        }
+
+        let mut counter = AnchorCounter::default();
+        for node in root.children() {
+            if !matches!(node.data.borrow().value, NodeValue::Heading(_)) {
+                continue;
+            }
+            let mut title = String::new();
+            collect_text(node, &mut title);
+            let anchor = counter.next(&title);
+            if linked.contains(&anchor) {
+                let label = format!("silkprint-heading-{}", anchors.labels.len());
+                anchors.labels.insert(source_position(node), label.clone());
+                anchors.targets.insert(anchor, label);
+            }
+        }
+        anchors
+    }
+
+    fn label(&self, heading: &AstNode<'_>) -> Option<&str> {
+        self.labels
+            .get(&source_position(heading))
+            .map(String::as_str)
+    }
+
+    fn target(&self, url: &str) -> Option<&str> {
+        let anchor = heading_slug(url.strip_prefix('#')?);
+        self.targets.get(&anchor).map(String::as_str)
+    }
+}
+
+fn source_position(node: &AstNode<'_>) -> (usize, usize) {
+    let start = node.data.borrow().sourcepos.start;
+    (start.line, start.column)
 }
 
 /// Extract data we need from a node, cloning what's necessary to avoid
@@ -469,6 +548,9 @@ fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
             }
             ctx.push(" ");
             emit_children(node, ctx);
+            if let Some(label) = ctx.anchors.label(node) {
+                let _ = write!(ctx.out, " <{label}>");
+            }
             ctx.newline();
         }
 
@@ -480,6 +562,11 @@ fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
 
         // ─── Text ────────────────────────────────────────────────
         ExtractedNode::Text(text) => {
+            // `#super[2]` followed by `(` or `.` would parse as a call or a
+            // field access, and a `;` would be swallowed as its terminator.
+            if ctx.out.ends_with([']', ')']) && text.starts_with(['(', '.', ';']) {
+                ctx.push("\\");
+            }
             let escaped = escape_typst_content(&text);
             ctx.push(&escaped);
         }
@@ -497,18 +584,10 @@ fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
         }
 
         // ─── Strong (bold) ───────────────────────────────────────
-        ExtractedNode::Strong => {
-            ctx.push("*");
-            emit_children(node, ctx);
-            ctx.push("*");
-        }
+        ExtractedNode::Strong => emit_emphasis(node, ctx, '*', "strong"),
 
         // ─── Emphasis (italic) ───────────────────────────────────
-        ExtractedNode::Emph => {
-            ctx.push("_");
-            emit_children(node, ctx);
-            ctx.push("_");
-        }
+        ExtractedNode::Emph => emit_emphasis(node, ctx, '_', "emph"),
 
         // ─── Strikethrough / spoilered text ────────────────────────
         ExtractedNode::Strikethrough | ExtractedNode::SpoileredText => {
@@ -550,26 +629,21 @@ fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
             literal,
             num_backticks,
         } => {
-            let ticks_count = num_backticks.max(1);
-            let ticks: String = "`".repeat(ticks_count);
-            if literal.starts_with('`') || literal.ends_with('`') {
-                let _ = write!(ctx.out, "{ticks} {literal} {ticks}");
+            // Typst reads two backticks as empty raw text and three as a
+            // block with a language tag, so only a single pair is safe.
+            if num_backticks > 1 || literal.is_empty() || literal.contains('`') {
+                let _ = write!(ctx.out, "#raw(\"{}\")", escape_typst_string(&literal));
             } else {
-                let _ = write!(ctx.out, "{ticks}{literal}{ticks}");
+                let _ = write!(ctx.out, "`{literal}`");
             }
         }
 
         // ─── Link / wikilink ────────────────────────────────────────
         ExtractedNode::Link { url } => {
-            let _ = write!(ctx.out, "#link(\"{}\")[", escape_typst_string(&url));
-            emit_children(node, ctx);
-            ctx.push("]");
+            emit_link(node, ctx, &url);
         }
         ExtractedNode::WikiLink { url } => {
-            let target = wikilink_target(&url);
-            let _ = write!(ctx.out, "#link(\"{}\")[", escape_typst_string(&target));
-            emit_children(node, ctx);
-            ctx.push("]");
+            emit_link(node, ctx, &wikilink_target(&url));
         }
 
         // ─── Image ───────────────────────────────────────────────
@@ -577,13 +651,7 @@ fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
             let mut alt_text = String::new();
             collect_text(node, &mut alt_text);
 
-            let label = if !title.is_empty() {
-                title.clone()
-            } else if !alt_text.is_empty() {
-                alt_text.clone()
-            } else {
-                url.clone()
-            };
+            let caption = if title.is_empty() { alt_text } else { title };
 
             let standalone = is_standalone_image(node);
 
@@ -598,15 +666,17 @@ fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
                 if standalone {
                     ctx.push("\n#figure(\n");
                     let _ = writeln!(ctx.out, "  image(\"{escaped_path}\"),");
-                    if !label.is_empty() {
-                        let _ = writeln!(ctx.out, "  caption: [{}],", escape_typst_content(&label));
+                    if !caption.is_empty() {
+                        let _ =
+                            writeln!(ctx.out, "  caption: [{}],", escape_typst_content(&caption));
                     }
                     ctx.push(")\n");
                 } else {
                     let _ = write!(ctx.out, "#box(image(\"{escaped_path}\", height: 1.1em))");
                 }
             } else {
-                emit_image_placeholder(ctx, &label, standalone);
+                let label = if caption.is_empty() { &url } else { &caption };
+                emit_image_placeholder(ctx, label, standalone);
             }
         }
 
@@ -823,6 +893,36 @@ fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
             );
             emit_children(node, ctx);
         }
+    }
+}
+
+fn emit_link<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>, url: &str) {
+    if let Some(label) = ctx.anchors.target(url) {
+        let _ = write!(ctx.out, "#link(<{label}>)[");
+    } else {
+        let _ = write!(ctx.out, "#link(\"{}\")[", escape_typst_string(url));
+    }
+    emit_children(node, ctx);
+    ctx.push("]");
+}
+
+/// Emit bold or italic content.
+///
+/// Typst treats `*` and `_` between two word characters as literal text, so
+/// emphasis that touches a word uses the function form instead.
+fn emit_emphasis<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>, marker: char, func: &str) {
+    let touches_word = ctx.out.ends_with(char::is_alphanumeric)
+        || node.next_sibling().is_some_and(|next| {
+            matches!(extract_node(next), ExtractedNode::Text(text) if text.starts_with(char::is_alphanumeric))
+        });
+    if touches_word {
+        let _ = write!(ctx.out, "#{func}[");
+        emit_children(node, ctx);
+        ctx.push("]");
+    } else {
+        ctx.out.push(marker);
+        emit_children(node, ctx);
+        ctx.out.push(marker);
     }
 }
 
@@ -1228,6 +1328,7 @@ fn render_fragment(ctx: &mut EmitContext<'_>, render: impl FnOnce(&mut EmitConte
 fn collect_footnote_definitions<'a>(
     root: &'a AstNode<'a>,
     images: &'a PreparedImages,
+    anchors: &HeadingAnchors,
     diagrams: &mut Diagrams,
     warnings: &mut WarningCollector,
 ) -> HashMap<String, String> {
@@ -1238,78 +1339,68 @@ fn collect_footnote_definitions<'a>(
             _ => None,
         })
         .collect();
-    let by_name: HashMap<&str, &'a AstNode<'a>> = definitions
-        .iter()
-        .map(|(name, node)| (name.as_str(), *node))
-        .collect();
-
-    let mut rendered = HashMap::new();
-    let mut started = HashSet::new();
-    for (name, _) in &definitions {
-        render_footnote(
-            name,
-            &by_name,
-            &mut started,
-            &mut rendered,
-            images,
-            diagrams,
-            warnings,
-        );
-    }
-    rendered
-}
-
-/// Render one definition, first rendering every definition it references.
-///
-/// `started` breaks reference cycles: a footnote that leads back to itself
-/// finds no rendered body and falls back to a plain marker.
-fn render_footnote<'a>(
-    name: &str,
-    definitions: &HashMap<&str, &'a AstNode<'a>>,
-    started: &mut HashSet<String>,
-    rendered: &mut HashMap<String, String>,
-    images: &PreparedImages,
-    diagrams: &mut Diagrams,
-    warnings: &mut WarningCollector,
-) {
-    let Some(&node) = definitions.get(name) else {
-        return;
-    };
-    if !started.insert(name.to_string()) {
-        return;
-    }
-
-    for descendant in node.descendants() {
-        let reference = match &descendant.data.borrow().value {
-            NodeValue::FootnoteReference(reference) => reference.name.clone(),
-            _ => continue,
-        };
-        render_footnote(
-            &reference,
-            definitions,
-            started,
-            rendered,
-            images,
-            diagrams,
-            warnings,
-        );
-    }
-
-    let mut ctx = EmitContext {
-        out: String::new(),
-        indent: 0,
-        footnotes: rendered.clone(),
-        table_alignments: Vec::new(),
-        table_cell_index: 0,
-        in_table_header: false,
-        in_tight_list: false,
+    let mut footnotes = Footnotes {
+        definitions: definitions.iter().cloned().collect(),
+        started: HashSet::new(),
+        rendered: HashMap::new(),
         images,
+        anchors,
         diagrams,
         warnings,
     };
-    emit_children(node, &mut ctx);
-    let body = ctx.out;
-    rendered.insert(name.to_string(), body);
+    for (name, _) in &definitions {
+        footnotes.render(name);
+    }
+    footnotes.rendered
+}
+
+struct Footnotes<'a, 'w> {
+    definitions: HashMap<String, &'a AstNode<'a>>,
+    /// Breaks reference cycles: a footnote that leads back to itself finds no
+    /// rendered body and falls back to a plain marker.
+    started: HashSet<String>,
+    rendered: HashMap<String, String>,
+    images: &'w PreparedImages,
+    anchors: &'w HeadingAnchors,
+    diagrams: &'w mut Diagrams,
+    warnings: &'w mut WarningCollector,
+}
+
+impl Footnotes<'_, '_> {
+    /// Render one definition, first rendering every definition it references.
+    fn render(&mut self, name: &str) {
+        let Some(&node) = self.definitions.get(name) else {
+            return;
+        };
+        if !self.started.insert(name.to_string()) {
+            return;
+        }
+
+        for descendant in node.descendants() {
+            let reference = match &descendant.data.borrow().value {
+                NodeValue::FootnoteReference(reference) => reference.name.clone(),
+                _ => continue,
+            };
+            self.render(&reference);
+        }
+
+        let mut ctx = EmitContext {
+            out: String::new(),
+            indent: 0,
+            footnotes: self.rendered.clone(),
+            anchors: self.anchors,
+            table_alignments: Vec::new(),
+            table_cell_index: 0,
+            in_table_header: false,
+            in_tight_list: false,
+            images: self.images,
+            diagrams: self.diagrams,
+            warnings: self.warnings,
+        };
+        emit_children(node, &mut ctx);
+        let body = ctx.out;
+        self.rendered.insert(name.to_string(), body);
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════════
@@ -1556,6 +1647,66 @@ mod tests {
         assert_eq!(normalize_markdown(input), input);
     }
 
+    fn typst(input: &str) -> String {
+        let arena = comrak::Arena::new();
+        let root = parse(&arena, input);
+        let theme = ResolvedTheme {
+            tokens: crate::theme::tokens::ThemeTokens::default(),
+            tmtheme_xml: String::new(),
+        };
+        let mut warnings = WarningCollector::new();
+        emit_typst(root, &theme, &PreparedImages::default(), &mut warnings).0
+    }
+
+    #[test]
+    fn in_document_links_jump_to_labelled_headings() {
+        let out = typst("# Intro\n\n[go](#the-end)\n\n## The End\n\n## Intro\n\n[up](#intro-1)\n");
+        assert!(out.contains("#link(<silkprint-heading-0>)[go]"), "{out}");
+        assert!(out.contains("== The End <silkprint-heading-0>\n"), "{out}");
+        assert!(out.contains("== Intro <silkprint-heading-1>\n"), "{out}");
+        assert!(out.contains("\n= Intro\n"), "{out}");
+    }
+
+    #[test]
+    fn links_to_missing_headings_never_name_a_label() {
+        let out = typst("# Intro\n\n[go](#nowhere)\n");
+        assert!(out.contains("#link(\"#nowhere\")[go]"), "{out}");
+    }
+
+    #[test]
+    fn emphasis_inside_a_word_uses_the_function_form() {
+        assert!(typst("un**believ**able").contains("un#strong[believ]able"));
+        assert!(typst("a **b** c").contains("a *b* c"));
+    }
+
+    #[test]
+    fn text_after_a_function_call_is_not_an_argument() {
+        assert!(typst("x^2^(y)").contains("#super[2]\\(y)"));
+        assert!(typst("x^2^; z").contains("#super[2]\\; z"));
+    }
+
+    #[test]
+    fn inline_code_with_backticks_becomes_a_raw_call() {
+        assert!(typst("``a`b``").contains("#raw(\"a`b\")"));
+        assert!(typst("`plain`").contains("`plain`"));
+    }
+
+    #[test]
+    fn images_without_alt_text_get_no_caption() {
+        let out = typst("![](pic.png)");
+        assert!(out.contains("image(\"pic.png\")"), "{out}");
+        assert!(!out.contains("caption"), "{out}");
+    }
+
+    #[test]
+    fn normalize_tracks_the_fence_that_is_actually_open() {
+        let input = "````md\n```\n$ x = y $\n````\n\n$ a = b $\n";
+        assert_eq!(
+            normalize_markdown(input),
+            "````md\n```\n$ x = y $\n````\n\n$$ a = b $$\n"
+        );
+    }
+
     #[test]
     fn normalize_keeps_code_fence_math_untouched() {
         let input = "```typ\n$ x = y $\n```\n";
@@ -1709,7 +1860,7 @@ mod tests {
     fn emit_footnote_referenced_from_another_footnote() {
         let result = emit("One[^a].\n\n[^a]: Outer[^b].\n[^b]: Inner.\n");
         assert!(
-            result.contains("One#footnote[Outer#footnote[Inner.].]"),
+            result.contains("One#footnote[Outer#footnote[Inner.]\\.]\\."),
             "got: {result}"
         );
     }
@@ -1718,7 +1869,7 @@ mod tests {
     fn emit_cyclic_footnotes_terminates() {
         let result = emit("One[^a].\n\n[^a]: Outer[^b].\n[^b]: Back[^a].\n");
         assert!(
-            result.contains("One#footnote[Outer#footnote[Back#super[a].].]"),
+            result.contains("One#footnote[Outer#footnote[Back#super[a]\\.]\\.]\\."),
             "got: {result}"
         );
     }
