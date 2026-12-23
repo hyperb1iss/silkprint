@@ -29,6 +29,7 @@ use crate::render::image::PictureSize;
 use crate::render::pages::{
     Figure as PageFigure, Highlight, PageStyle, PagedDocument, Paper, Rect as PageRect,
 };
+use crate::render::remote::percent_decode;
 use crate::render::terminal::lines::{FigureSizes, FigureSource};
 use crate::render::terminal::model::Rgb;
 use crate::render::terminal::palette::{Palette, contrast, luminance};
@@ -1070,7 +1071,10 @@ fn resolve(src: &str, base: Option<&Path>) -> Option<PathBuf> {
         return None;
     }
     let base = base?.canonicalize().ok()?;
-    let target = base.join(src).canonicalize().ok()?;
+    // Links write a space as `%20`, but a name with that in it goes first.
+    let target = [src, &percent_decode(src)]
+        .into_iter()
+        .find_map(|src| base.join(src).canonicalize().ok())?;
     target.starts_with(&base).then_some(target)
 }
 
@@ -1284,6 +1288,8 @@ mod tests {
             .expect("symlink");
 
         assert!(resolve("ok.png", Some(&docs)).is_some());
+        assert!(resolve("%6Fk.png", Some(&docs)).is_some());
+        assert!(resolve("%2E%2E%2Fsecret.png", Some(&docs)).is_none());
         assert!(resolve("../secret.png", Some(&docs)).is_none());
         assert!(resolve("link.png", Some(&docs)).is_none());
         assert!(resolve("/etc/passwd", Some(&docs)).is_none());

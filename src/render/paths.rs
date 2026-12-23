@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use super::remote::percent_decode;
+
 /// Why [`resolve_in_project`] fails for a path that leads nowhere.
 pub(crate) const NO_SUCH_FILE: &str = "no such file";
 
@@ -9,7 +11,8 @@ pub(crate) const NO_SUCH_FILE: &str = "no such file";
 /// project.
 ///
 /// Both sides are compared as real paths, so neither `..` nor a symlink can
-/// step outside. An absolute path is fine as long as it lands inside.
+/// step outside. An absolute path is fine as long as it lands inside. Links
+/// write a space as `%20`, but a name with that in it goes first.
 pub(crate) fn resolve_in_project(path: &Path, base_dir: &Path) -> Result<PathBuf, &'static str> {
     // The parent of a bare file name is empty, meaning the current directory.
     let base_dir = if base_dir.as_os_str().is_empty() {
@@ -20,7 +23,11 @@ pub(crate) fn resolve_in_project(path: &Path, base_dir: &Path) -> Result<PathBuf
     let base = base_dir
         .canonicalize()
         .map_err(|_| "document directory unavailable")?;
-    let target = base.join(path).canonicalize().map_err(|_| NO_SUCH_FILE)?;
+    let decoded = percent_decode(&path.to_string_lossy());
+    let target = [path, Path::new(&decoded)]
+        .into_iter()
+        .find_map(|path| base.join(path).canonicalize().ok())
+        .ok_or(NO_SUCH_FILE)?;
     if target.starts_with(project_root(&base, std::env::home_dir().as_deref())) {
         Ok(target)
     } else {
@@ -64,6 +71,30 @@ mod tests {
         ] {
             assert_eq!(reach(&secret), Err("outside this project"), "{secret:?}");
         }
+    }
+
+    #[test]
+    fn paths_may_be_written_as_in_a_link() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let docs = root.path().join("docs");
+        std::fs::create_dir(&docs).expect("mkdir");
+        for name in [
+            "docs/my file.md",
+            "docs/50%25.md",
+            "docs/50%.md",
+            "secret.md",
+        ] {
+            std::fs::write(root.path().join(name), "").expect("write");
+        }
+        let name = |link: &str| {
+            let path = resolve_in_project(Path::new(link), &docs)?;
+            Ok(path.file_name().expect("a name").to_os_string())
+        };
+        assert_eq!(name("my%20file.md"), Ok("my file.md".into()));
+        assert_eq!(name("50%25.md"), Ok("50%25.md".into()));
+        assert_eq!(name("50%.md"), Ok("50%.md".into()));
+        assert_eq!(name("%2E%2E%2Fsecret.md"), Err("outside this project"));
+        assert_eq!(name("other%20file.md"), Err(NO_SUCH_FILE));
     }
 
     #[test]
