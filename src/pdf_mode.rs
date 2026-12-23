@@ -1,5 +1,5 @@
-use std::io::{self, IsTerminal, Write};
-use std::path::Path;
+use std::io::{self, IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use tracing::debug;
@@ -11,14 +11,20 @@ use silkprint::{PaperSize, RenderOptions, ThemeSource};
 
 use crate::cli_ui::{SEPARATOR, coral, cyan, dim, display_warnings, green, make_spinner, purple};
 
-fn handle_check(cli: &Cli, input_path: &Path, options: &RenderOptions) -> miette::Result<()> {
+/// How standard input is named on the command line.
+const STDIN: &str = "-";
+
+fn handle_check(
+    cli: &Cli,
+    input: &str,
+    input_path: &Path,
+    options: &RenderOptions,
+) -> miette::Result<()> {
     let start = Instant::now();
 
-    let input = read_document_input(input_path)?.body;
-
-    let (_pdf, mut warnings) = silkprint::render(&input, Some(input_path), options)?;
+    let (_pdf, mut warnings) = silkprint::render(input, Some(input_path), options)?;
     if cli.validate_links {
-        append_link_warnings(&input, Some(input_path), &mut warnings);
+        append_link_warnings(input, Some(input_path), &mut warnings);
     }
     let elapsed = start.elapsed();
 
@@ -27,7 +33,7 @@ fn handle_check(cli: &Cli, input_path: &Path, options: &RenderOptions) -> miette
     eprintln!(
         "  {} {} validated in {:.0?}",
         green("\u{2713}"),
-        input_path.display(),
+        input_name(input_path),
         elapsed,
     );
 
@@ -35,15 +41,14 @@ fn handle_check(cli: &Cli, input_path: &Path, options: &RenderOptions) -> miette
 }
 
 fn handle_dump_typst(
+    input: &str,
     input_path: &Path,
     output: Option<&str>,
     options: &RenderOptions,
     quiet: bool,
 ) -> miette::Result<()> {
-    let input = read_document_input(input_path)?.body;
-
     let (typst_source, warnings) =
-        silkprint::render_to_typst_with_path(&input, Some(input_path), options)?;
+        silkprint::render_to_typst_with_path(input, Some(input_path), options)?;
 
     if !quiet {
         display_warnings(&warnings);
@@ -78,10 +83,9 @@ fn handle_dump_typst(
     Ok(())
 }
 
-fn handle_dump_html(cli: &Cli, input_path: &Path) -> miette::Result<()> {
-    let input = read_document_input(input_path)?.body;
+fn handle_dump_html(cli: &Cli, input: &str, input_path: &Path) -> miette::Result<()> {
     let (html, warnings) =
-        silkprint::render_to_html_with_path(&input, Some(input_path), cli.validate_links)?;
+        silkprint::render_to_html_with_path(input, Some(input_path), cli.validate_links)?;
 
     if !cli.quiet {
         display_warnings(&warnings);
@@ -113,7 +117,12 @@ fn handle_dump_html(cli: &Cli, input_path: &Path) -> miette::Result<()> {
 }
 
 #[allow(clippy::too_many_lines)]
-fn handle_render(cli: &Cli, input_path: &Path, options: &RenderOptions) -> miette::Result<()> {
+fn handle_render(
+    cli: &Cli,
+    input: &str,
+    input_path: &Path,
+    options: &RenderOptions,
+) -> miette::Result<()> {
     let start = Instant::now();
     let verbose = cli.verbose > 0;
     let use_spinner = !cli.quiet && !verbose && io::stderr().is_terminal();
@@ -133,24 +142,11 @@ fn handle_render(cli: &Cli, input_path: &Path, options: &RenderOptions) -> miett
     let spinner = if use_spinner {
         Some(make_spinner(&format!(
             "Rendering {} with {}",
-            input_path
-                .file_name()
-                .map_or("input", |n| n.to_str().unwrap_or("input")),
+            input_name(input_path.file_name().map_or(input_path, Path::new)),
             cli.theme,
         )))
     } else {
         None
-    };
-
-    debug!("reading input: {}", input_path.display());
-    let input = match read_document_input(input_path) {
-        Ok(document) => document.body,
-        Err(err) => {
-            if let Some(ref sp) = spinner {
-                sp.finish_and_clear();
-            }
-            return Err(err.into());
-        }
     };
 
     if verbose {
@@ -162,7 +158,7 @@ fn handle_render(cli: &Cli, input_path: &Path, options: &RenderOptions) -> miett
     }
 
     debug!("rendering with theme: {}", cli.theme);
-    let render_result = silkprint::render(&input, Some(input_path), options);
+    let render_result = silkprint::render(input, Some(input_path), options);
 
     if let Some(ref sp) = spinner {
         sp.finish_and_clear();
@@ -170,7 +166,7 @@ fn handle_render(cli: &Cli, input_path: &Path, options: &RenderOptions) -> miett
 
     let (pdf, mut warnings) = render_result?;
     if cli.validate_links {
-        append_link_warnings(&input, Some(input_path), &mut warnings);
+        append_link_warnings(input, Some(input_path), &mut warnings);
     }
     let output_path = cli.resolve_output_path(input_path);
     let page_count = pdf.page_count;
@@ -294,16 +290,84 @@ pub(crate) fn build_render_options(cli: &Cli) -> miette::Result<RenderOptions> {
     })
 }
 
-pub(crate) fn run_pdf(cli: &Cli, input_path: &Path) -> miette::Result<()> {
+fn input_name(path: &Path) -> String {
+    if path == Path::new(STDIN) {
+        "standard input".to_string()
+    } else {
+        path.display().to_string()
+    }
+}
+
+/// Whether a document is waiting on standard input. A terminal doesn't count,
+/// and neither does `/dev/null` or a descriptor a parent process merely left
+/// open.
+fn stdin_has_document() -> bool {
+    let stdin = io::stdin();
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd;
+        use std::os::unix::fs::FileTypeExt;
+        let Ok(fd) = stdin.as_fd().try_clone_to_owned() else {
+            return false;
+        };
+        std::fs::File::from(fd)
+            .metadata()
+            .is_ok_and(|meta| meta.file_type().is_fifo() || meta.is_file())
+    }
+    #[cfg(not(unix))]
+    {
+        !stdin.is_terminal()
+    }
+}
+
+/// Read the document from standard input. `asked` is whether the user named
+/// it, or we only noticed it.
+fn read_stdin(asked: bool) -> miette::Result<String> {
+    let mut body = String::new();
+    io::stdin().read_to_string(&mut body).map_err(|source| {
+        silkprint::error::SilkprintError::InputRead {
+            path: "standard input".to_string(),
+            source,
+        }
+    })?;
+    if body.is_empty() && !asked {
+        crate::require_input(None)?;
+    }
+    Ok(body)
+}
+
+pub(crate) fn run_pdf(cli: &Cli, input: Option<PathBuf>) -> miette::Result<()> {
     let options = build_render_options(cli)?;
+    let asked = input.as_deref() == Some(Path::new(STDIN));
+    let (input_path, input) = if asked || (input.is_none() && stdin_has_document()) {
+        // There is no file name to borrow, so the PDF goes to standard output,
+        // unless that would fill the screen with it.
+        let writes_pdf = !(cli.check || cli.dump_typst || cli.dump_html);
+        if writes_pdf && cli.output.is_none() && (cli.open || io::stdout().is_terminal()) {
+            return Err(miette::miette!(
+                "A PDF made from standard input needs a name. Add `-o <FILE>`."
+            ));
+        }
+        (PathBuf::from(STDIN), read_stdin(asked)?)
+    } else {
+        let path = crate::require_input(input)?;
+        debug!("reading input: {}", path.display());
+        let body = read_document_input(&path)?.body;
+        (path, body)
+    };
+    // Images in a document from standard input are relative to the current
+    // directory, which is what the parent of "-" amounts to.
+    let (input_path, input) = (input_path.as_path(), input.as_str());
+
     if cli.check {
-        return handle_check(cli, input_path, &options);
+        return handle_check(cli, input, input_path, &options);
     }
     if cli.dump_typst {
-        return handle_dump_typst(input_path, cli.output.as_deref(), &options, cli.quiet);
+        let output = cli.output.as_deref();
+        return handle_dump_typst(input, input_path, output, &options, cli.quiet);
     }
     if cli.dump_html {
-        return handle_dump_html(cli, input_path);
+        return handle_dump_html(cli, input, input_path);
     }
-    handle_render(cli, input_path, &options)
+    handle_render(cli, input, input_path, &options)
 }

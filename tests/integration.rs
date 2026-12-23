@@ -205,6 +205,84 @@ fn test_render_stdout() {
 }
 
 #[test]
+fn test_pdf_from_standard_input() {
+    let dir = tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("dot.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>"#,
+    )
+    .expect("write image");
+    let body = "# From a pipe\n\n![a dot](dot.svg)\n";
+    // Named or just noticed, with the subcommand or with only a PDF flag.
+    for args in [
+        &["pdf", "-", "-o", "out.pdf"][..],
+        &["pdf", "-o", "out.pdf"],
+        &["-", "-o", "out.pdf"],
+        &["-o", "out.pdf"],
+    ] {
+        silkprint()
+            .current_dir(dir.path())
+            .args(args)
+            .write_stdin(body)
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("image").not());
+        let out = dir.path().join("out.pdf");
+        let pdf = std::fs::read(&out).expect("PDF written");
+        assert!(pdf.starts_with(b"%PDF"), "{args:?}");
+        std::fs::remove_file(out).expect("remove PDF");
+    }
+    let names: Vec<_> = std::fs::read_dir(dir.path())
+        .expect("list")
+        .map(|entry| entry.expect("entry").file_name())
+        .collect();
+    assert_eq!(names, ["dot.svg"], "nothing else is written");
+}
+
+#[test]
+fn test_pdf_from_standard_input_goes_to_standard_output() {
+    let output = silkprint()
+        .args(["pdf", "-"])
+        .write_stdin("# Piped through\n")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert!(output.starts_with(b"%PDF"));
+
+    silkprint()
+        .args(["pdf", "-", "--dump-typst"])
+        .write_stdin("# Piped through\n")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("= Piped through"));
+    silkprint()
+        .args(["pdf", "-", "--check"])
+        .write_stdin("# Piped through\n")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("standard input validated"));
+    silkprint()
+        .args(["pdf", "-", "--open"])
+        .write_stdin("# Piped through\n")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("needs a name"));
+}
+
+#[test]
+fn test_pdf_without_input_is_an_error() {
+    // An empty pipe, which is what a script leaves behind.
+    silkprint()
+        .arg("pdf")
+        .write_stdin("")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("No input file"));
+}
+
+#[test]
 fn test_theme_flag() {
     silkprint()
         .arg("--theme")

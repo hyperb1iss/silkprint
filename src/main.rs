@@ -55,8 +55,7 @@ fn main() -> miette::Result<()> {
     // Explicit subcommand pins the mode; input may live on the subcommand.
     match &cli.command {
         Some(silkprint::cli::Command::Pdf { .. }) => {
-            let input = require_input(cli.effective_input())?;
-            return run_pdf(&cli, &input);
+            return run_pdf(&cli, cli.effective_input());
         }
         #[cfg(feature = "terminal")]
         Some(silkprint::cli::Command::Read { .. }) => {
@@ -71,6 +70,5 @@ fn main() -> miette::Result<()> {
     if !cli.pdf_signaled() {
         return reader_mode::run_reader(&cli, cli.input.clone());
     }
-    let input = require_input(cli.input.clone())?;
-    run_pdf(&cli, &input)
+    run_pdf(&cli, cli.input.clone())
 }

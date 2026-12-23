@@ -142,7 +142,7 @@ pub struct Cli {
 pub enum Command {
     /// Render the Markdown file to a PDF.
     Pdf {
-        /// Path to the Markdown file to render.
+        /// Path to the Markdown file to render, or `-` for standard input.
         input: Option<PathBuf>,
     },
 
@@ -238,12 +238,13 @@ impl Cli {
 
     /// Determine the output path for PDF mode.
     ///
-    /// Returns `None` for stdout (`-o -`), otherwise resolves default
-    /// from the input filename stem.
+    /// Returns `None` for stdout (`-o -`, or no `-o` when the input is stdin),
+    /// otherwise resolves default from the input filename stem.
     pub fn resolve_output_path(&self, input: &std::path::Path) -> Option<PathBuf> {
         match self.output.as_deref() {
             Some("-") => None,
             Some(path) => Some(PathBuf::from(path)),
+            None if input == std::path::Path::new("-") => None,
             None => {
                 let stem = input.file_stem().unwrap_or_default();
                 let mut out = PathBuf::from(stem);
