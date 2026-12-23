@@ -857,6 +857,7 @@ fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
             ctx.push("  inset: 12pt,\n");
             ctx.push("  width: 100%,\n");
             ctx.push(")[\n");
+            let title = escape_typst_content(&title);
             let _ = writeln!(ctx.out, "  *{icon} {title}* \\");
             emit_children(node, ctx);
             ctx.push("]\n");
@@ -1950,6 +1951,13 @@ mod tests {
         let result = emit("| A | B |\n|---|---|\n| 1 | 2 |");
         assert!(result.contains("#table("));
         assert!(result.contains("columns: 2"));
+    }
+
+    #[test]
+    fn alert_titles_are_text() {
+        let result = typst("> [!NOTE] Use #hashtags *now*\n> body\n");
+
+        assert!(result.contains("Use \\#hashtags \\*now\\*"), "{result}");
     }
 
     #[test]
