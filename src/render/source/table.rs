@@ -77,9 +77,9 @@ pub fn build_table(rows: Vec<Vec<Cell>>, header_rows: usize) -> Option<Block> {
         let last = row.iter().rposition(|cell| !cell.is_blank());
         row.truncate(last.map_or(0, |last| last + 1));
     }
-    let widths: Vec<usize> = body.iter().chain([&header]).map(Vec::len).collect();
-    let columns = widths.iter().copied().max().filter(|width| *width > 0)?;
-    if is_mostly_gaps(widths.into_iter()) {
+    let widths = body.iter().chain([&header]).map(Vec::len);
+    let columns = widths.clone().max().filter(|width| *width > 0)?;
+    if is_mostly_gaps(body.len() + 1, columns, widths.sum()) {
         let table = Block::Table {
             aligns,
             header,

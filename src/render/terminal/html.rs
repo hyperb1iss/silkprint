@@ -15,13 +15,15 @@ use ego_tree::NodeRef;
 use scraper::Html;
 use scraper::node::{Element, Node};
 
+use crate::render::html::cells::Grid;
 use crate::render::html::tags::{text, too_deep};
 use crate::render::image::{self, PictureSize};
 use crate::render::origin::DocumentOrigin;
 use crate::render::semantics::heading_slug;
 
 use super::model::{
-    Align, Block, ItemMarker, LinkTarget, ListBlock, ListItem, Mods, Role, Span, TableBlock,
+    Align, Block, DescriptionItem, ItemMarker, LinkTarget, ListBlock, ListItem, Mods, Role, Span,
+    TableBlock,
 };
 
 /// Elements nested deeper than this flatten to their text.
@@ -324,6 +326,14 @@ impl Builder<'_> {
                 self.flush();
                 self.table(node);
             }
+            "dl" => {
+                self.flush();
+                let mut items = Vec::new();
+                self.terms(node, &mut items);
+                if !items.is_empty() {
+                    self.blocks.push(Block::DescriptionList(items));
+                }
+            }
             "details" => {
                 self.flush();
                 self.details(node, el.attr("open").is_some());
@@ -420,64 +430,103 @@ impl Builder<'_> {
     }
 
     fn table(&mut self, node: NodeRef<'_, Node>) {
-        let mut header: Vec<Vec<Span>> = Vec::new();
-        let mut rows: Vec<Vec<Vec<Span>>> = Vec::new();
-
         for caption in node.children().filter(|el| element_name(*el) == "caption") {
             self.children(caption, Mods::default(), Role::Muted, None);
             self.flush();
         }
 
-        // Only its own rows: a table in a cell brings its rows itself.
-        let sections = node
-            .children()
-            .filter(|section| matches!(element_name(*section), "thead" | "tbody" | "tfoot"));
-        let rows_of = std::iter::once(node)
-            .chain(sections)
-            .flat_map(|section| section.children())
-            .filter(|row| element_name(*row) == "tr");
-        for row in rows_of {
-            let mut cells = Vec::new();
-            let mut is_header = false;
-            for cell in row.children() {
-                match element_name(cell) {
-                    "th" => is_header = true,
-                    "td" => {}
-                    _ => continue,
-                }
+        let grid = Grid::read(node);
+        let is_mostly_gaps = grid.is_mostly_gaps();
+        let mut aligns = vec![Align::None; grid.width];
+        let mut rows: Vec<Vec<Vec<Span>>> = Vec::with_capacity(grid.rows.len());
+        for (y, cells) in grid.rows.iter().enumerate() {
+            let mut row: Vec<Vec<Span>> = Vec::new();
+            for cell in cells {
+                let is_named = cell.is_heading() && !(y == 0 && grid.has_header);
+                let mods = if is_named {
+                    Mods::default().with_bold()
+                } else {
+                    Mods::default()
+                };
                 let mut sub = self.nested(true);
-                sub.children(cell, Mods::default(), Role::Body, None);
+                sub.children(cell.node, mods, Role::Body, None);
                 sub.flush();
                 let mut lines = Vec::new();
                 cell_lines(sub.blocks, &mut lines);
-                cells.push(lines.join(&Span::body("\n")));
+                if !is_mostly_gaps {
+                    row.resize(cell.column, Vec::new());
+                }
+                row.push(lines.join(&Span::body("\n")));
+                if aligns[cell.column] == Align::None && cell.columns == 1 {
+                    aligns[cell.column] = alignment(cell.node);
+                }
             }
-            if cells.is_empty() {
-                continue;
-            }
-            if is_header && header.is_empty() {
-                header = cells;
-            } else {
-                rows.push(cells);
-            }
+            rows.push(row);
         }
-
-        if header.is_empty() && rows.is_empty() {
+        if rows.is_empty() {
             return;
         }
-        let ncols = header
-            .len()
-            .max(rows.iter().map(Vec::len).max().unwrap_or(0));
+        if is_mostly_gaps {
+            let lines = rows.iter().map(|row| row.join(&Span::body("  ")));
+            self.blocks.extend(lines.map(Block::Paragraph));
+            return;
+        }
+        let header = if grid.has_header {
+            rows.remove(0)
+        } else {
+            Vec::new()
+        };
         self.blocks.push(Block::Table(TableBlock {
-            aligns: vec![Align::None; ncols],
+            aligns,
             header,
             rows,
         }));
+    }
+
+    fn terms(&mut self, node: NodeRef<'_, Node>, items: &mut Vec<DescriptionItem>) {
+        for child in node.children() {
+            let mut sub = self.nested(self.inline_only);
+            match element_name(child) {
+                "dt" => {
+                    sub.children(child, Mods::default(), Role::Body, None);
+                    let term = std::mem::take(&mut sub.inline);
+                    items.push(DescriptionItem {
+                        term,
+                        details: Vec::new(),
+                    });
+                }
+                "dd" => {
+                    sub.children(child, Mods::default(), Role::Body, None);
+                    sub.flush();
+                    let details = std::mem::take(&mut sub.blocks);
+                    match items.last_mut() {
+                        Some(item) => item.details.extend(details),
+                        None => items.push(DescriptionItem {
+                            term: Vec::new(),
+                            details,
+                        }),
+                    }
+                }
+                // Pairs may be grouped.
+                "div" => self.terms(child, items),
+                _ => {}
+            }
+        }
     }
 }
 
 fn element_name(node: NodeRef<'_, Node>) -> &str {
     node.value().as_element().map_or("", |el| el.name())
+}
+
+fn alignment(cell: NodeRef<'_, Node>) -> Align {
+    let align = cell.value().as_element().and_then(|el| el.attr("align"));
+    match align.map(str::to_ascii_lowercase).as_deref() {
+        Some("left") => Align::Left,
+        Some("center") => Align::Center,
+        Some("right") => Align::Right,
+        _ => Align::None,
+    }
 }
 
 /// The content of a table cell as lines of text, which is all it can hold.
@@ -783,6 +832,31 @@ mod tests {
         assert!(matches!(&blocks[0], Block::List(list) if list.items.len() == 2000));
     }
 
+    #[test]
+    fn a_table_knows_its_header_and_alignment() {
+        let table = |html: &str| match to_blocks(html, &mut Vec::new()).remove(0) {
+            Block::Table(table) => table,
+            other => panic!("expected a table: {other:?}"),
+        };
+        // Headings of rows don't make the first row a header.
+        let named = table("<table><tr><th>a<td>1<tr><th>b<td align=right>2</table>");
+        assert!(named.header.is_empty());
+        assert!(named.rows.iter().all(|row| row[0][0].mods.bold));
+        assert_eq!(named.aligns, [Align::None, Align::Right]);
+    }
+
+    #[test]
+    fn definition_lists_pair_terms_with_meanings() {
+        let html = "<dl><dt>a<dd>one<div><dt>b<dd>two</div></dl>";
+        let blocks = to_blocks(html, &mut Vec::new());
+        let Some(Block::DescriptionList(items)) = blocks.first() else {
+            panic!("expected terms: {blocks:?}");
+        };
+        let terms: Vec<_> = items.iter().map(|item| spans_text(&item.term)).collect();
+        assert_eq!(terms, ["a", "b"]);
+        assert!(items.iter().all(|item| item.details.len() == 1));
+    }
+
     /// The cells of the first table, a row per line.
     fn cells(html: &str) -> String {
         let blocks = to_blocks(html, &mut Vec::new());
@@ -804,6 +878,12 @@ mod tests {
                 "<table><thead><tr><th><p>a</p></th><th>b</th></tr></thead><tbody><tr><td><div>one</div><div>two</div></td><td><ul><li>x<li>y</ul></td></tr></tbody></table>"
             ),
             "a | b / one\ntwo | \u{2022} x\n\u{2022} y"
+        );
+        assert_eq!(
+            cells(
+                "<table><tr><th rowspan=2>name<th colspan=2>size<tr><th>w<th>h<tr><td>a<td>1<td>2</table>"
+            ),
+            "name | size /  | w | h / a | 1 | 2"
         );
         assert_eq!(
             cells(

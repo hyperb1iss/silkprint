@@ -21,10 +21,7 @@ expression: typst
   ligatures: true,
 )
 
-#show math.equation: it => {
-  set text(fill: rgb("#1d1a2e"))
-  it
-}
+#show math.equation: set text(fill: rgb("#1d1a2e"))
 
 #set par(
   justify: false,
@@ -126,10 +123,8 @@ expression: typst
 }
 #show raw.where(block: false): silkprint-code
 
-#show link: it => {
-  set text(fill: rgb("#0a5fd1"), ligatures: false)
-  underline(it)
-}
+#show link: set text(fill: rgb("#0a5fd1"), ligatures: false)
+#show link: underline
 
 #let silkprint-marker(glyph) = text(font: "Inter", top-edge: 0.5em, fill: rgb("#463e5c"), glyph)
 #set list(
@@ -208,13 +203,14 @@ expression: typst
 #show table.cell.where(y: 0): set text(font: "Inter", weight: 600, fill: rgb("#ffffff"))
 #show table.cell.where(y: 0): it => {
   show raw.where(block: false): r => text(font: "JetBrains Mono", size: 1.1em, r.text)
+  show link: set text(fill: rgb("#e7effa")); show math.equation: set text(fill: rgb("#e8e8ea")); show strike: set text(fill: rgb("#f0eff2"))
   it
 }
 #show table.cell.where(y: 0): set table.cell(stroke: (bottom: 1.5pt + rgb("#0a5fd1")))
 #let silkprint-headless(body) = {
   set table(fill: (_, y) => if calc.odd(y) { rgb("#f5ecd9") })
   show table.cell.where(y: 0): set text(font: "Inter", weight: 400, fill: rgb("#1d1a2e"))
-  show table.cell.where(y: 0): it => { show raw.where(block: false): silkprint-code; it }
+  show table.cell.where(y: 0): it => { show raw.where(block: false): silkprint-code; show link: set text(fill: rgb("#0a5fd1")); show math.equation: set text(fill: rgb("#1d1a2e")); show strike: set text(fill: rgb("#6a5f7e")); it }
   show table.cell.where(y: 0): set table.cell(stroke: (bottom: 0.5pt + rgb("#e2d6b6")))
   body
 }
@@ -243,30 +239,34 @@ expression: typst
 
 #table(
   columns: 2,
-  [#strong[Feature];],
-  [#strong[Status];],
-  [Parsing],
-  [Done],
-  [Rendering],
-  [In Progress],
+  table.cell(x: 0, y: 0)[#strong[Feature];],
+  table.cell(x: 1, y: 0)[#strong[Status];],
+  table.cell(x: 0, y: 1)[Parsing],
+  table.cell(x: 1, y: 1)[Done],
+  table.cell(x: 0, y: 2)[Rendering],
+  table.cell(x: 1, y: 2)[In Progress],
 )
 
 
 == Links and Inline Formatting
 Visit #link("https://example.com")[our site]; for details.
 
+
 This has #strong[bold]; and #emph[italic]; text.
+
 
 
 == Line Break and Horizontal Rule
 Line one#linebreak();
 Line two
 
+
 #silkprint-rule
 
 
 == Subscript and Superscript
 H#sub[2];O is water. E=mc#super[2]; is famous.
+
 
 
 == Remote Image (should show placeholder)
@@ -276,10 +276,15 @@ H#sub[2];O is water. E=mc#super[2]; is famous.
 Use the `silkprint` command to render.
 
 
+
 == Nested Structure
 #align(center)[
+
 #strong[Important Notice];
 
+
+
 Please read carefully.
+
 
 ]

@@ -5,6 +5,7 @@ use scraper::node::Node;
 
 use crate::warnings::WarningCollector;
 
+use super::cells::{Cell, Grid};
 use super::{Around, Context, emit_children, parse_alignment};
 
 pub(super) fn emit(
@@ -13,100 +14,61 @@ pub(super) fn emit(
     around: &Around<'_>,
     warnings: &mut WarningCollector,
 ) {
-    let rows = collect_rows(node);
-    if rows.is_empty() {
+    let grid = Grid::read(node);
+    if grid.width == 0 {
+        return;
+    }
+    if grid.is_mostly_gaps() {
+        for row in &grid.rows {
+            out.push('\n');
+            for cell in row {
+                out.push_str(&content(cell, around, warnings));
+                out.push(' ');
+            }
+            out.push('\n');
+        }
         return;
     }
 
-    let num_cols = rows
-        .iter()
-        .map(|row| count_row_cells(*row))
-        .max()
-        .unwrap_or(0);
-
-    if num_cols == 0 {
-        return;
-    }
-
-    let _ = writeln!(out, "\n#table(");
-    let _ = writeln!(out, "  columns: {num_cols},");
-
-    for row in &rows {
-        emit_row(*row, out, around, warnings);
-    }
-
-    out.push_str(")\n");
-}
-
-fn collect_rows(table_node: NodeRef<'_, Node>) -> Vec<NodeRef<'_, Node>> {
-    let mut rows = Vec::new();
-
-    for child in table_node.children() {
-        if let Node::Element(ref el) = *child.value() {
-            match el.name() {
-                "tr" => rows.push(child),
-                "thead" | "tbody" | "tfoot" => {
-                    for grandchild in child.children() {
-                        if let Node::Element(ref gc_el) = *grandchild.value()
-                            && gc_el.name() == "tr"
-                        {
-                            rows.push(grandchild);
-                        }
-                    }
-                }
-                _ => {}
+    // The theme styles the first row as a heading, so a table without one has
+    // to opt out.
+    let (open, close) = if grid.has_header {
+        ("\n#table(", ")\n")
+    } else {
+        ("\n#silkprint-headless(table(", "))\n")
+    };
+    let _ = writeln!(out, "{open}\n  columns: {},", grid.width);
+    for (y, row) in grid.rows.iter().enumerate() {
+        for cell in row {
+            let _ = write!(out, "  table.cell(x: {}, y: {y}", cell.column);
+            if cell.columns > 1 {
+                let _ = write!(out, ", colspan: {}", cell.columns);
             }
+            if cell.rows > 1 {
+                let _ = write!(out, ", rowspan: {}", cell.rows);
+            }
+            let _ = writeln!(out, ")[{}],", content(cell, around, warnings));
         }
     }
-
-    rows
+    out.push_str(close);
 }
 
-fn count_row_cells(row: NodeRef<'_, Node>) -> usize {
-    row.children()
-        .filter(|child: &NodeRef<'_, Node>| {
-            if let Node::Element(ref el) = *child.value() {
-                matches!(el.name(), "td" | "th")
-            } else {
-                false
-            }
-        })
-        .count()
-}
-
-fn emit_row(
-    row: NodeRef<'_, Node>,
-    out: &mut String,
-    around: &Around<'_>,
-    warnings: &mut WarningCollector,
-) {
-    for child in row.children() {
-        if let Node::Element(ref el) = *child.value() {
-            let tag = el.name();
-            if matches!(tag, "td" | "th") {
-                let mut cell_content = String::new();
-                emit_children(
-                    child,
-                    &mut cell_content,
-                    around,
-                    warnings,
-                    Context::TableCell,
-                );
-
-                let align = parse_alignment(el);
-
-                let formatted = if tag == "th" {
-                    format!("#strong[{}];", cell_content.trim())
-                } else {
-                    cell_content.trim().to_string()
-                };
-
-                if let Some(a) = align {
-                    let _ = writeln!(out, "  [#align({a})[{formatted}]],");
-                } else {
-                    let _ = writeln!(out, "  [{formatted}],");
-                }
-            }
-        }
+fn content(cell: &Cell<'_>, around: &Around<'_>, warnings: &mut WarningCollector) -> String {
+    let mut content = String::new();
+    emit_children(
+        cell.node,
+        &mut content,
+        around,
+        warnings,
+        Context::TableCell,
+    );
+    let mut content = content.trim().to_string();
+    if cell.is_heading() {
+        content = format!("#strong[{content}];");
+    }
+    let align = cell.node.value().as_element().and_then(parse_alignment);
+    match align {
+        Some(align) => format!("#align({align})[{content}]"),
+        None => content,
     }
 }

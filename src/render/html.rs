@@ -19,6 +19,7 @@ use super::anchors::Labels;
 use super::escape::{escape_typst_content, typst_inline_code};
 use super::image::PreparedImages;
 
+pub(crate) mod cells;
 mod images;
 mod links;
 mod tables;
@@ -163,13 +164,20 @@ fn emit_element(
         }
 
         // ─── Block containers ────────────────────────────────────
-        "p" | "div" => {
+        "p" | "div" | "center" | "section" | "article" | "header" | "footer" | "main" | "nav"
+        | "aside" | "address" | "figure" | "figcaption" => {
             if ctx != Context::Block {
                 // In inline/table-cell context, just emit children directly
                 emit_children(node, out, around, warnings, ctx);
                 return;
             }
             emit_aligned_block(node, el, out, around, warnings);
+        }
+
+        "blockquote" => {
+            out.push('\n');
+            emit_call("quote(block: true)", node, out, around, warnings, ctx);
+            out.push('\n');
         }
 
         // ─── Table ───────────────────────────────────────────────
@@ -183,11 +191,16 @@ fn emit_element(
 
         // ─── Inline formatting ───────────────────────────────────
         "strong" | "b" => emit_call("strong", node, out, around, warnings, ctx),
-        "em" | "i" => emit_call("emph", node, out, around, warnings, ctx),
+        "em" | "i" | "cite" | "dfn" | "var" => {
+            emit_call("emph", node, out, around, warnings, ctx);
+        }
+        "s" | "del" | "strike" => emit_call("strike", node, out, around, warnings, ctx),
+        "u" | "ins" => emit_call("underline", node, out, around, warnings, ctx),
+        "mark" => emit_call("highlight", node, out, around, warnings, ctx),
         "sub" => emit_call("sub", node, out, around, warnings, ctx),
         "sup" => emit_call("super", node, out, around, warnings, ctx),
 
-        "code" => {
+        "code" | "kbd" | "samp" | "tt" => {
             let mut literal = String::new();
             collect_text(node, &mut literal);
             out.push_str(&typst_inline_code(&literal));
@@ -208,6 +221,7 @@ fn emit_element(
         // ─── Lists ──────────────────────────────────────────────
         "ul" => emit_list("list", node, out, around, warnings),
         "ol" => emit_list("enum", node, out, around, warnings),
+        "dl" => emit_terms(node, out, around, warnings),
 
         // ─── Disclosure ──────────────────────────────────────────
         // Paper can't fold, so the summary is a line above the details.
@@ -221,10 +235,14 @@ fn emit_element(
         // Table section wrappers, stray row/cell elements, list items
         // outside list context, spans, and structural html/head/body
         // all just pass through to their children.
-        "thead" | "tbody" | "tfoot" | "tr" | "td" | "th" | "li" | "span" | "details" | "html"
-        | "head" | "body" => {
+        "thead" | "tbody" | "tfoot" | "tr" | "td" | "th" | "li" | "dt" | "dd" | "span"
+        | "details" | "html" | "head" | "body" | "small" | "big" | "abbr" | "font" | "label"
+        | "time" | "q" | "picture" | "source" => {
             emit_children(node, out, around, warnings, ctx);
         }
+
+        // ─── What browsers don't show ────────────────────────────
+        "script" | "style" | "title" | "template" | "noscript" => {}
 
         // ─── Unknown tags ────────────────────────────────────────
         _ => {
@@ -279,14 +297,63 @@ fn emit_aligned_block(
     let mut content = String::new();
     emit_children(node, &mut content, around, warnings, Context::Block);
 
-    if let Some(align) = parse_alignment(el) {
+    // A paragraph of its own, also right behind another one.
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    let centered = (el.name() == "center").then_some("center");
+    if let Some(align) = parse_alignment(el).or(centered) {
         let _ = writeln!(out, "#align({align})[{content}]");
     } else {
         out.push_str(&content);
-        if !content.ends_with('\n') {
-            out.push('\n');
+        out.push_str("\n\n");
+    }
+}
+
+/// Emit a list of terms and what they mean.
+fn emit_terms(
+    node: NodeRef<'_, Node>,
+    out: &mut String,
+    around: &Around<'_>,
+    warnings: &mut WarningCollector,
+) {
+    let mut items: Vec<(String, String)> = Vec::new();
+    // Pairs may be grouped in a `<div>`.
+    for child in node.descendants().skip(1) {
+        let name = child.value().as_element().map(Element::name);
+        let is_term = name == Some("dt");
+        let list = child.ancestors().find(|it| {
+            let element = it.value().as_element();
+            element.is_some_and(|element| matches!(element.name(), "dl" | "dt" | "dd"))
+        });
+        if !(is_term || name == Some("dd")) || list.map(|list| list.id()) != Some(node.id()) {
+            continue;
+        }
+        let mut content = String::new();
+        emit_children(child, &mut content, around, warnings, Context::Inline);
+        match items.last_mut() {
+            Some((term, meaning)) if is_term && meaning.is_empty() => {
+                let _ = write!(term, ", {}", content.trim());
+            }
+            _ if is_term => items.push((content.trim().to_string(), String::new())),
+            Some((_, meaning)) => {
+                let _ = write!(meaning, "{}\n\n", content.trim());
+            }
+            None => items.push((String::new(), content)),
         }
     }
+    if items.is_empty() {
+        return;
+    }
+    out.push_str("\n#terms(\n");
+    for (term, meaning) in items {
+        let _ = writeln!(
+            out,
+            "  terms.item([#silkprint-term[{term}]], [{}]),",
+            meaning.trim()
+        );
+    }
+    out.push_str(")\n");
 }
 
 /// Emit a list as a call to `func`, either `list` or `enum`.
@@ -567,7 +634,7 @@ mod tests {
             "<details><summary>More</summary><p>Hidden</p></details>",
             &mut w,
         );
-        assert_eq!(result, "\n#strong[More];\n\nHidden\n");
+        assert_eq!(result, "\n#strong[More];\n\n\nHidden\n\n");
         assert!(w.is_empty(), "{:?}", w.warnings());
     }
 
@@ -672,6 +739,69 @@ mod tests {
             inline.is_empty() || inline.trim().is_empty(),
             "got: {inline}"
         );
+    }
+
+    #[test]
+    fn table_cells_stay_in_their_columns() {
+        let mut w = WarningCollector::new();
+        let result = emit_html_block(
+            "<table><tr><th rowspan=2>Name<th colspan=2>Size<tr><th>W<th>H\
+             <tr><td>only one<tr><td>a<td>1<td>2</table>",
+            &mut w,
+        );
+        for cell in [
+            "#table(\n  columns: 3,",
+            "table.cell(x: 0, y: 0, rowspan: 2)[#strong[Name];]",
+            "table.cell(x: 1, y: 0, colspan: 2)[#strong[Size];]",
+            "table.cell(x: 2, y: 1)[#strong[H];]",
+            "table.cell(x: 0, y: 3)[a]",
+            "table.cell(x: 2, y: 3)[2]",
+        ] {
+            assert!(result.contains(cell), "{cell} in {result}");
+        }
+        // Without headings, the first row is a row like the others.
+        let result = emit_html_block("<table><tr><td>a<tr><td>b</table>", &mut w);
+        assert!(result.contains("#silkprint-headless(table("), "{result}");
+    }
+
+    #[test]
+    fn everyday_tags_keep_their_meaning() {
+        let mut w = WarningCollector::new();
+        for (html, expected) in [
+            ("<s>a</s><del>b</del>", "#strike[a];#strike[b];"),
+            ("<ins>a</ins>", "#underline[a];"),
+            ("<mark>a</mark>", "#highlight[a];"),
+            ("<small>a</small><abbr>b</abbr>", "ab"),
+            ("<style>a{}</style>b", "b"),
+        ] {
+            assert_eq!(emit_html_inline(html, &mut w), expected);
+        }
+        assert_eq!(
+            emit_html_inline("<kbd>C</kbd>", &mut w),
+            emit_html_inline("<code>C</code>", &mut w)
+        );
+        let result = emit_html_block("<center>a</center><blockquote>b</blockquote>", &mut w);
+        assert!(result.contains("#align(center)[a]"), "{result}");
+        assert!(result.contains("#quote(block: true)[b]"), "{result}");
+        let result = emit_html_block("<p>a</p><p>b</p>", &mut w);
+        assert!(result.contains("a\n\n\nb"), "{result:?}");
+        assert!(w.warnings().is_empty());
+    }
+
+    #[test]
+    fn definition_lists_pair_terms_with_meanings() {
+        let mut w = WarningCollector::new();
+        let html =
+            "<dl><dt>a<dd>one<dd>two<div><dt>b<dt>c<dd>three<dl><dt>d<dd>four</dl></div></dl>";
+        let result = emit_html_block(html, &mut w);
+        for item in [
+            "terms.item([#silkprint-term[a]], [one\n\ntwo]),",
+            "terms.item([#silkprint-term[b, c]], [three",
+            "terms.item([#silkprint-term[d]], [four]),",
+        ] {
+            assert!(result.contains(item), "{item} in {result}");
+        }
+        assert_eq!(result.matches("four").count(), 1);
     }
 
     #[test]
