@@ -2,6 +2,7 @@
 //! text search across files.
 
 use std::collections::BTreeMap;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,7 +37,7 @@ pub(super) fn list_dir(root: &Path) -> Vec<Entry> {
             let name = path.file_name()?.to_string_lossy().into_owned();
             // Follow symlinks: a linked directory should open like one.
             let is_dir = path.is_dir();
-            let show = !name.starts_with('.') && (is_dir || is_readable(&path));
+            let show = !name.starts_with('.') && (is_dir || is_document(&path));
             show.then_some(Entry { path, name, is_dir })
         })
         .collect();
@@ -54,23 +55,28 @@ pub(super) fn list_dir(root: &Path) -> Vec<Entry> {
     entries
 }
 
-/// Whether the reader has something useful to show for this file.
-pub(super) fn is_readable(path: &Path) -> bool {
-    matches!(
-        source::by_name(path),
-        Some(SourceKind::Markdown | SourceKind::Csv | SourceKind::Image | SourceKind::Pdf)
-    )
+/// Whether a file belongs in a list of things to read, by its name.
+fn is_document(path: &Path) -> bool {
+    source::by_name(path).is_some_and(|kind| kind.is_document())
 }
 
-pub(super) fn is_markdown_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "md" | "markdown" | "mdown" | "mkd" | "mdwn" | "mkdn" | "mdx"
-            )
-        })
+/// Whether the reader can show a file, by its content if the name doesn't say.
+pub(super) fn can_open(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    if source::by_name(path).is_some() {
+        return true;
+    }
+    let mut head = Vec::new();
+    let read = std::fs::File::open(path)
+        .and_then(|file| file.take(8 * 1024).read_to_end(&mut head))
+        .is_ok();
+    read && !matches!(source::detect(path, &head), SourceKind::Unsupported(_))
+}
+
+pub(super) fn is_markdown(path: &Path) -> bool {
+    source::by_name(path) == Some(SourceKind::Markdown)
 }
 
 /// A background job streaming results; dropping it stops the job.
@@ -111,7 +117,7 @@ fn walk(root: &Path) -> impl Iterator<Item = PathBuf> + use<> {
 pub(super) fn find_files(root: &Path) -> Feed<PathBuf> {
     let root = root.to_path_buf();
     feed(move |tx, stop| {
-        for path in walk(&root).filter(|path| is_readable(path)).take(MAX_FILES) {
+        for path in walk(&root).filter(|path| is_document(path)).take(MAX_FILES) {
             if stop.load(Ordering::Relaxed) || tx.send(path).is_err() {
                 return;
             }
@@ -136,7 +142,7 @@ pub(super) fn grep(root: &Path, query: &str) -> Feed<Hit> {
     let needle = query.to_string();
     feed(move |tx, stop| {
         let mut sent = 0;
-        for path in walk(&root).filter(|path| is_markdown_path(path)) {
+        for path in walk(&root).filter(|path| is_markdown(path)) {
             let small = path
                 .metadata()
                 .is_ok_and(|meta| meta.len() <= MAX_GREP_BYTES);

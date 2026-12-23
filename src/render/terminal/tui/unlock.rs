@@ -1,17 +1,18 @@
 //! Asking for the password of a protected PDF.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 
 use super::App;
-use super::docs::{Arrival, Unopened, absolute};
+use super::docs::{Arrival, Closed, Unopened};
 use super::input::edit_text;
 
 /// A document waiting for its password.
 pub(super) struct Unlock {
-    path: PathBuf,
-    /// What to do with the document once it's open.
+    closed: Closed,
+    /// Which tab asked for it, and what to do with it once it's open.
+    tab: usize,
     then: Arrival,
     pub(super) typed: String,
     /// The last password was wrong.
@@ -20,7 +21,7 @@ pub(super) struct Unlock {
 
 impl Unlock {
     pub(super) fn name(&self) -> String {
-        super::docs::file_name(&self.path)
+        self.closed.name()
     }
 }
 
@@ -33,14 +34,8 @@ impl App {
                 self.land(self.active, opened, then);
                 true
             }
-            Err(Unopened::Locked) => {
-                self.toast = None;
-                self.unlock = Some(Unlock {
-                    path: absolute(path),
-                    then,
-                    typed: String::new(),
-                    failed: false,
-                });
+            Err(Unopened::Locked(closed)) => {
+                self.ask_password(closed, self.active, then);
                 false
             }
             Err(Unopened::Failed(message)) => {
@@ -48,6 +43,17 @@ impl App {
                 false
             }
         }
+    }
+
+    pub(super) fn ask_password(&mut self, closed: Closed, tab: usize, then: Arrival) {
+        self.toast = None;
+        self.unlock = Some(Unlock {
+            closed,
+            tab,
+            then,
+            typed: String::new(),
+            failed: false,
+        });
     }
 
     pub(super) fn unlock_key(&mut self, code: KeyCode, mods: KeyModifiers) {
@@ -70,11 +76,15 @@ impl App {
             return;
         };
         let password = std::mem::take(&mut unlock.typed);
-        self.passwords.insert(unlock.path.clone(), password);
-        match self.read(&unlock.path) {
-            Ok(opened) => self.land(self.active, opened, unlock.then),
-            Err(Unopened::Locked) => {
-                self.passwords.remove(&unlock.path);
+        let closed = unlock.closed.clone();
+        let origin = closed.origin();
+        match closed.open(Some(&password)) {
+            Ok(opened) => {
+                // To open the next version of it as well.
+                self.passwords.insert(origin, password);
+                self.land(unlock.tab, opened, unlock.then);
+            }
+            Err(Unopened::Locked(_)) => {
                 unlock.failed = true;
                 self.unlock = Some(unlock);
             }

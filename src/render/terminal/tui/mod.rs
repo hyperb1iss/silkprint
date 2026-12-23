@@ -47,15 +47,16 @@ use ratatui_image::picker::Picker;
 use ratatui_image::picker::cap_parser::QueryStdioOptions;
 
 use crate::ThemeSource;
+use crate::render::document::Document;
 use crate::render::origin::DocumentOrigin;
-use crate::render::pages::{PagedDocument, shield_panic_hook};
+use crate::render::pages::shield_panic_hook;
 use crate::theme::ResolvedTheme;
 use crate::warnings::WarningCollector;
 
 use self::actions::{Chord, Keymap};
 use self::chrome::Chrome;
 use self::colors::Colorist;
-use self::docs::{Stream, Watch};
+use self::docs::{Closed, Stream, Watch};
 use self::figures::{Cuttings, FigureContext, FigureStore, Progress};
 use self::files::{Bookmark, Entry, bookmarks_from_config};
 use self::finder::Finder;
@@ -92,9 +93,7 @@ pub struct TerminalTuiOptions {
     pub base_dir: Option<PathBuf>,
     pub watch_path: Option<PathBuf>,
     pub origin: Option<DocumentOrigin>,
-    /// The document, if it is a PDF.
-    pub pages: Option<PagedDocument>,
-    /// What opened `pages`, to open the next version of the file as well.
+    /// What opened the document, to open the next version of it as well.
     pub password: Option<String>,
     pub font_dirs: Vec<PathBuf>,
     pub settings: Option<ReaderSettings>,
@@ -112,7 +111,6 @@ impl Default for TerminalTuiOptions {
             base_dir: None,
             watch_path: None,
             origin: None,
-            pages: None,
             password: None,
             font_dirs: Vec::new(),
             settings: None,
@@ -124,7 +122,7 @@ impl Default for TerminalTuiOptions {
 
 /// Launch the interactive reader and run it until the user quits.
 pub fn run(
-    body: &str,
+    document: Document,
     theme: ResolvedTheme,
     theme_name: &str,
     options: TerminalTuiOptions,
@@ -140,16 +138,15 @@ pub fn run(
         .browse
         .as_deref()
         .and_then(docs::landing_document)
-        .and_then(|path| docs::read_local(&path, None).ok());
-    let unlocked = options.watch_path.clone().zip(options.password);
+        .and_then(|path| Closed::file(&path).open(None).ok());
+    let origin = options.origin.map(|origin| match origin {
+        DocumentOrigin::Local(path) => DocumentOrigin::Local(docs::absolute(&path)),
+        remote @ DocumentOrigin::Remote(_) => remote,
+    });
     let mut app = App::new(
         landing.unwrap_or(Opened {
-            body: body.to_string(),
-            pages: options.pages,
-            origin: options.origin.map(|origin| match origin {
-                DocumentOrigin::Local(path) => DocumentOrigin::Local(docs::absolute(&path)),
-                remote @ DocumentOrigin::Remote(_) => remote,
-            }),
+            document,
+            origin: origin.clone(),
             path: options.watch_path.as_deref().map(docs::absolute),
             base_dir: options.base_dir.as_deref().map(docs::absolute),
         }),
@@ -162,8 +159,8 @@ pub fn run(
         settings,
         picker,
     );
-    if let Some((path, password)) = unlocked {
-        app.passwords.insert(docs::absolute(&path), password);
+    if let Some(password) = options.password {
+        app.passwords.insert(origin, password);
     }
     if options.stream_stdin {
         app.stream = Some(Stream::stdin());
@@ -509,8 +506,8 @@ struct App {
     /// Typing a search; holds the scroll position it started from.
     searching: Option<usize>,
     unlock: Option<Unlock>,
-    /// Passwords of the documents opened with one, by path.
-    passwords: HashMap<PathBuf, String>,
+    /// Passwords of the documents opened with one.
+    passwords: HashMap<Option<DocumentOrigin>, String>,
     hints: Option<Hints>,
     help: bool,
     hover: Option<Hover>,
@@ -544,7 +541,10 @@ impl App {
             .iter()
             .any(|info| info.name == look.theme_name);
         let skin = Skin::new(look.theme, builtin.then_some(look.theme_name));
-        let piped = opened.origin.is_none().then(|| Stream::ended(&opened.body));
+        let piped = opened
+            .origin
+            .is_none()
+            .then(|| Stream::ended(opened.document.clone()));
         let tab = TabState::new(opened);
         let contents = settings.reader.outline.unwrap_or(tab.outline().len() > 1);
         let measure =
@@ -737,6 +737,7 @@ impl App {
                 paper: self.paper(sheets),
             }),
             base_dir: self.tab().base_dir.clone(),
+            assets: tab.assets.clone(),
             theme: Arc::clone(&self.skin.theme),
             theme_key: self.skin.key,
             font_dirs: Arc::clone(&self.font_dirs),

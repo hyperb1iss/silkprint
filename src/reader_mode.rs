@@ -1,13 +1,14 @@
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use silkprint::cli::Cli;
-use silkprint::render::input::read_document_input;
-use silkprint::render::pages::PagedDocument;
+use silkprint::render::document::Document;
+use silkprint::render::origin::DocumentOrigin;
 
 use crate::cli_ui::display_warnings;
-use crate::pdf_mode::{build_render_options, resolve_theme_source};
-use crate::unlock::open_pages;
+use crate::pdf_mode::{build_render_options, resolve_theme_source, stdin_has_document};
+use crate::unlock::unlock;
 
 fn long_flag_explicit(name: &str) -> bool {
     let assignment = format!("{name}=");
@@ -92,55 +93,41 @@ pub(crate) fn run_reader(cli: &Cli, input: Option<PathBuf>) -> miette::Result<()
     handle_read(cli, &crate::require_input(Some(input))?)
 }
 
-/// Whether something was piped or redirected into us. A terminal doesn't
-/// count, and neither does `/dev/null` or a descriptor a parent process merely
-/// left open.
-fn stdin_has_document() -> bool {
-    let stdin = io::stdin();
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsFd;
-        use std::os::unix::fs::FileTypeExt;
-        let Ok(fd) = stdin.as_fd().try_clone_to_owned() else {
-            return false;
-        };
-        std::fs::File::from(fd)
-            .metadata()
-            .is_ok_and(|meta| meta.file_type().is_fifo() || meta.is_file())
-    }
-    #[cfg(not(unix))]
-    {
-        !stdin.is_terminal()
-    }
-}
-
 /// `asked` is whether the user named standard input, or we only noticed it.
 fn handle_read_stdin(cli: &Cli, asked: bool) -> miette::Result<()> {
     // The interactive reader shows the text as it arrives. Anything else needs
     // all of it first, and so does text being typed: until that's done, the
     // keyboard belongs to it.
     let stream = is_interactive(cli) && !io::stdin().is_terminal();
-    let mut body = Vec::new();
-    if !stream {
-        io::stdin().read_to_end(&mut body).map_err(|source| {
-            silkprint::error::SilkprintError::InputRead {
-                path: "standard input".to_string(),
-                source,
-            }
-        })?;
-        if body.is_empty() && !asked {
-            return crate::require_input(None).map(drop);
-        }
+    let base_dir = std::env::current_dir().ok();
+    if stream {
+        let source = ReadSource {
+            base_dir,
+            stream_stdin: true,
+            ..ReadSource::of(Document::markdown(""))
+        };
+        return handle_read_source(cli, source);
     }
-    handle_read_source(
-        cli,
-        ReadSource {
-            input: String::from_utf8_lossy(&body).into_owned(),
-            base_dir: std::env::current_dir().ok(),
-            stream_stdin: stream,
-            ..ReadSource::default()
-        },
-    )
+    let mut bytes = Vec::new();
+    io::stdin().read_to_end(&mut bytes).map_err(|source| {
+        silkprint::error::SilkprintError::InputRead {
+            path: "standard input".to_string(),
+            source,
+        }
+    })?;
+    if bytes.is_empty() && !asked {
+        return crate::require_input(None).map(drop);
+    }
+    let bytes = Arc::new(bytes);
+    let (document, password) = unlock("the PDF", |password| {
+        Document::from_bytes(None, Arc::clone(&bytes), password)
+    })?;
+    let source = ReadSource {
+        password,
+        base_dir,
+        ..ReadSource::of(document)
+    };
+    handle_read_source(cli, source)
 }
 
 fn handle_read_directory(cli: &Cli, dir: &Path) -> miette::Result<()> {
@@ -159,7 +146,7 @@ fn handle_read_directory(cli: &Cli, dir: &Path) -> miette::Result<()> {
         ReadSource {
             base_dir: Some(dir.to_path_buf()),
             browse: Some(dir.to_path_buf()),
-            ..ReadSource::default()
+            ..ReadSource::of(Document::markdown(""))
         },
     )
 }
@@ -168,54 +155,19 @@ fn is_interactive(cli: &Cli) -> bool {
     io::stdout().is_terminal() && !cli.plain
 }
 
-fn handle_read(cli: &Cli, input_path: &Path) -> miette::Result<()> {
-    let (pages, password) = open_pages(input_path)?;
-    if let Some(pages) = pages {
-        return handle_read_pdf(cli, input_path, pages, password);
-    }
-    let document = read_document_input(input_path)?;
-    let base_dir = silkprint::render::origin::local_base_dir(input_path);
-    handle_read_source(
-        cli,
-        ReadSource {
-            input: document.body,
-            base_dir,
-            watch_path: document.watch_path.clone(),
-            origin: document
-                .watch_path
-                .map(silkprint::render::origin::DocumentOrigin::local),
-            ..ReadSource::default()
-        },
-    )
-}
-
-fn handle_read_pdf(
-    cli: &Cli,
-    path: &Path,
-    pages: PagedDocument,
-    password: Option<String>,
-) -> miette::Result<()> {
-    // The interactive reader shows the pages themselves.
-    let interactive = is_interactive(cli);
-    let input = if interactive {
-        String::new()
-    } else {
-        pages.reflow()?.markdown
+fn handle_read(cli: &Cli, path: &Path) -> miette::Result<()> {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    let (document, password) = unlock(&name.to_string_lossy(), |password| {
+        Document::open(path, password)
+    })?;
+    let source = ReadSource {
+        password,
+        base_dir: silkprint::render::origin::local_base_dir(path),
+        watch_path: Some(path.to_path_buf()),
+        origin: Some(DocumentOrigin::local(path)),
+        ..ReadSource::of(document)
     };
-    handle_read_source(
-        cli,
-        ReadSource {
-            input,
-            pages: interactive.then_some(pages),
-            password,
-            base_dir: silkprint::render::origin::local_base_dir(path),
-            watch_path: Some(path.to_path_buf()),
-            origin: Some(silkprint::render::origin::DocumentOrigin::local(
-                path.to_path_buf(),
-            )),
-            ..ReadSource::default()
-        },
-    )
+    handle_read_source(cli, source)
 }
 
 fn handle_read_remote(
@@ -223,34 +175,47 @@ fn handle_read_remote(
     raw: &str,
     input: &silkprint::render::remote::RemoteInput,
 ) -> miette::Result<()> {
-    let remote = silkprint::render::remote::fetch_remote_document(input).map_err(|message| {
+    let file = silkprint::render::remote::fetch_remote_document(input).map_err(|message| {
         silkprint::error::SilkprintError::RemoteFetch {
             url: raw.to_string(),
             message,
         }
     })?;
-    handle_read_source(
-        cli,
-        ReadSource {
-            input: remote.body,
-            base_dir: None,
-            watch_path: None,
-            origin: Some(remote.origin),
-            ..ReadSource::default()
-        },
-    )
+    let name = file.name();
+    let bytes = Arc::new(file.bytes);
+    let (document, password) = unlock(name.as_deref().unwrap_or(raw), |password| {
+        Document::from_bytes(name.as_deref(), Arc::clone(&bytes), password)
+    })?;
+    let source = ReadSource {
+        password,
+        origin: Some(DocumentOrigin::remote(file.url)),
+        ..ReadSource::of(document)
+    };
+    handle_read_source(cli, source)
 }
 
-#[derive(Default)]
 struct ReadSource {
-    input: String,
-    pages: Option<PagedDocument>,
+    document: Document,
     password: Option<String>,
     base_dir: Option<PathBuf>,
     watch_path: Option<PathBuf>,
-    origin: Option<silkprint::render::origin::DocumentOrigin>,
+    origin: Option<DocumentOrigin>,
     stream_stdin: bool,
     browse: Option<PathBuf>,
+}
+
+impl ReadSource {
+    fn of(document: Document) -> Self {
+        Self {
+            document,
+            password: None,
+            base_dir: None,
+            watch_path: None,
+            origin: None,
+            stream_stdin: false,
+            browse: None,
+        }
+    }
 }
 
 fn handle_read_source(cli: &Cli, source: ReadSource) -> miette::Result<()> {
@@ -290,16 +255,18 @@ fn handle_read_source(cli: &Cli, source: ReadSource) -> miette::Result<()> {
     }
 
     if is_interactive(cli) {
-        let (theme, theme_name, _warnings) =
-            silkprint::resolve_terminal_theme(&source.input, source.origin.as_ref(), &options)?;
+        let (theme, theme_name, _warnings) = silkprint::resolve_terminal_theme(
+            source.document.text(),
+            source.origin.as_ref(),
+            &options,
+        )?;
         silkprint::run_terminal_tui(
-            &source.input,
+            source.document,
             theme,
             &theme_name,
             silkprint::TerminalTuiOptions {
                 glyph_override: glyph_tier,
                 images: !cli.no_images,
-                pages: source.pages,
                 password: source.password,
                 base_dir: source.base_dir,
                 origin: source.origin,
@@ -324,8 +291,12 @@ fn handle_read_source(cli: &Cli, source: ReadSource) -> miette::Result<()> {
         width: effective_reader_width(cli, &reader_settings),
     };
 
+    let text = match source.document {
+        Document::Text(document) => document.body,
+        Document::Pages(pages) => pages.reflow()?.markdown,
+    };
     let (output, warnings) = silkprint::render_to_terminal_with_origin(
-        &source.input,
+        &text,
         source.origin.as_ref(),
         &options,
         &terminal_options,

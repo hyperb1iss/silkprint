@@ -26,6 +26,31 @@ pub enum SourceKind {
     Unsupported(&'static str),
 }
 
+impl SourceKind {
+    /// Whether this is something written to be read, rather than source code
+    /// or data that can be shown as well.
+    pub fn is_document(&self) -> bool {
+        !matches!(self, Self::Json | Self::Code(_) | Self::Unsupported(_))
+    }
+
+    /// Whether the document opens with its own title, so that a title page
+    /// would show it twice.
+    pub fn has_own_title(&self) -> bool {
+        matches!(self, Self::Html | Self::Docx | Self::Notebook)
+    }
+}
+
+/// How to read a document that comes bit by bit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pace {
+    /// What has come so far can be read already.
+    Gradual,
+    /// It makes no sense before all of it is there.
+    Whole,
+    /// There will be nothing to read.
+    Never,
+}
+
 const ZIP: &str = "a ZIP archive";
 const BINARY: &str = "a binary file";
 const WORD_97: &str = "an old binary Office file";
@@ -120,6 +145,27 @@ pub fn hint(what: &str) -> &'static str {
 
 pub fn is_zip(bytes: &[u8]) -> bool {
     bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06")
+}
+
+/// How to go about a document that starts this way, and has no name.
+pub fn pace(head: &[u8]) -> Pace {
+    let head = &head[..head.len().min(8 * 1024)];
+    match detect(Path::new(""), head) {
+        SourceKind::Unsupported(_) if !is_zip(head) => Pace::Never,
+        SourceKind::Markdown if !starts_like_json(&text::decode(head, None)) => Pace::Gradual,
+        SourceKind::Code(_) => Pace::Gradual,
+        _ => Pace::Whole,
+    }
+}
+
+/// JSON, rather than Markdown that starts with a link.
+fn starts_like_json(head: &str) -> bool {
+    let head = head.trim_start();
+    head.starts_with('{')
+        || head.strip_prefix('[').is_some_and(|rest| {
+            let next = rest.trim_start().chars().next();
+            next.is_none_or(|ch| matches!(ch, '{' | '[' | '"' | '-' | ']') || ch.is_ascii_digit())
+        })
 }
 
 /// Identify a document from its content, then its name.
@@ -337,6 +383,30 @@ mod tests {
             kind("data.csv", b"ab\0\x01\x02\x03"),
             SourceKind::Unsupported(BINARY)
         );
+    }
+
+    #[test]
+    fn only_text_can_be_read_as_it_comes() {
+        for head in [
+            "",
+            "# Notes",
+            "[a link](x.md) first",
+            "[![badge](x)](y)",
+            "diff --git a/x b/x\n--- a/x\n+++ b/x\n",
+        ] {
+            assert_eq!(pace(head.as_bytes()), Pace::Gradual, "{head}");
+        }
+        for head in [
+            "<!doctype html><p>a",
+            "{\"a\": ",
+            "[\n  {\"a\"",
+            "[",
+            "%PDF-1.7\n",
+            "PK\u{3}\u{4}",
+        ] {
+            assert_eq!(pace(head.as_bytes()), Pace::Whole, "{head}");
+        }
+        assert_eq!(pace(b"\x7fELF\x02\x01\x01\0"), Pace::Never);
     }
 
     #[test]

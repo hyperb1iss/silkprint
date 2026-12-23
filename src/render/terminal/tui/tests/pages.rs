@@ -50,7 +50,7 @@ fn report() -> Vec<u8> {
 
 fn opened_pdf(bytes: Vec<u8>) -> Opened {
     Opened {
-        pages: Some(PagedDocument::open(bytes, None).expect("a readable fixture")),
+        document: Document::Pages(PagedDocument::open(bytes, None).expect("a PDF")),
         ..opened("")
     }
 }
@@ -360,7 +360,7 @@ fn a_pdf_is_found_again_where_it_was_left() {
     let path = dir.path().join("report.pdf");
     std::fs::write(&path, report()).expect("write");
     let open = || {
-        let document = docs::read_local(&path, None).expect("readable");
+        let document = docs::Closed::file(&path).open(None).expect("readable");
         Reader::with(document, narrow(), Some(kitty()))
     };
     let mut reader = open();
@@ -395,7 +395,9 @@ fn a_new_version_of_a_pdf_keeps_the_page() {
 fn links_from_markdown_can_name_a_page() {
     let dir = project(&[("a.md", "[third](report.pdf#page=3)\n")]);
     std::fs::write(dir.path().join("report.pdf"), report()).expect("write");
-    let document = docs::read_local(&dir.path().join("a.md"), None).expect("readable");
+    let document = docs::Closed::file(&dir.path().join("a.md"))
+        .open(None)
+        .expect("readable");
     let mut reader = Reader::with(document, narrow(), Some(kitty()));
     let link = reader.find("third");
     reader.click(link);
@@ -452,7 +454,7 @@ fn a_locked_pdf_asks_for_its_password() {
     let (notes, report) = (dir.path().join("notes.md"), dir.path().join("report.pdf"));
     std::fs::write(&notes, "See [the report](report.pdf).").expect("write");
     std::fs::write(&report, locked("open q sesame")).expect("write");
-    let document = docs::read_local(&notes, None).expect("readable");
+    let document = docs::Closed::file(&notes).open(None).expect("readable");
     let mut reader = Reader::with(document, narrow(), None);
 
     reader

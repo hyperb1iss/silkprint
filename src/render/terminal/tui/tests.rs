@@ -21,6 +21,7 @@ use crate::render::terminal::config::{ReaderSession, SavedPosition, UserConfig};
 use crate::render::terminal::lines::FigureSource;
 use crate::render::terminal::model::Rgb;
 
+mod documents;
 mod pages;
 
 struct Reader {
@@ -30,8 +31,7 @@ struct Reader {
 
 fn opened(body: &str) -> Opened {
     Opened {
-        body: body.to_string(),
-        pages: None,
+        document: Document::markdown(body),
         origin: None,
         path: None,
         base_dir: None,
@@ -72,7 +72,7 @@ impl Reader {
 
     fn file(path: &Path) -> Self {
         Self::with(
-            docs::read_local(path, None).expect("readable"),
+            docs::Closed::file(path).open(None).expect("readable"),
             settings(),
             None,
         )
@@ -569,7 +569,7 @@ fn only_readable_files_inside_the_project_open_here() {
         ("docs/a.md", "# A\n"),
         ("docs/b.md", "# B\n"),
         ("out.md", "# Out\n"),
-        ("docs/n.bin", ""),
+        ("docs/n.bin", "\u{0}\u{1}\u{2}"),
     ]);
     let reader = Reader::file(&dir.path().join("docs/a.md"));
     let (path, jump) = reader.app.local_target("b.md#deep").expect("a sibling");
@@ -587,7 +587,7 @@ fn only_readable_files_inside_the_project_open_here() {
 }
 
 #[test]
-fn remote_documents_only_follow_markdown_on_their_own_host() {
+fn remote_documents_only_follow_links_on_their_own_host() {
     let url = url::Url::parse("https://raw.example.com/o/r/HEAD/README.md").expect("url");
     let mut document = opened("# Remote\n");
     document.origin = Some(DocumentOrigin::Remote(url));
@@ -599,7 +599,7 @@ fn remote_documents_only_follow_markdown_on_their_own_host() {
     );
     for url in [
         "https://evil.example.net/a.md",
-        "logo.png",
+        "release.zip",
         "http://raw.example.com/a.md",
     ] {
         assert!(reader.app.remote_target(url).is_none(), "{url}");

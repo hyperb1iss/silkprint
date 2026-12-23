@@ -11,8 +11,12 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::RenderOptions;
+use crate::render::assets::Assets;
+use crate::render::document::Document;
 use crate::render::origin::DocumentOrigin;
 use crate::render::pages::{PagedDocument, Reflowed};
+use crate::render::remote::file_name;
+use crate::render::source::{SourceDocument, SourceKind};
 use crate::render::terminal::caps::ColorTier;
 use crate::render::terminal::compose::{Column, ComposeOptions, compose, compose_source};
 use crate::render::terminal::glyphs::Glyphs;
@@ -20,6 +24,7 @@ use crate::render::terminal::highlight::{CodeLines, code_text, plain_block};
 use crate::render::terminal::layout::sanitize;
 use crate::render::terminal::lines::LaidOut;
 use crate::render::terminal::model::{Block, LinkId, LinkTarget, OutlineItem, RenderedDoc, Span};
+use crate::theme::ResolvedTheme;
 use crate::warnings::WarningCollector;
 
 use super::colors::{Colored, Job};
@@ -41,9 +46,10 @@ pub struct Position {
 /// A document left behind in the back/forward history.
 #[derive(Debug, Clone)]
 pub(super) struct Visit {
-    /// `None` when the text came from nowhere we could read again, such as a
-    /// pipe.
+    /// `None` for what came out of a pipe.
     pub(super) origin: Option<DocumentOrigin>,
+    /// The document itself, if getting it again would take a while.
+    pub(super) document: Option<Document>,
     pub(super) base_dir: Option<PathBuf>,
     pub(super) place: Jump,
 }
@@ -121,9 +127,7 @@ pub(super) struct Search {
 
 /// A document as opened, before layout.
 pub(super) struct Opened {
-    /// Empty when `pages` is there.
-    pub(super) body: String,
-    pub(super) pages: Option<PagedDocument>,
+    pub(super) document: Document,
     pub(super) origin: Option<DocumentOrigin>,
     pub(super) path: Option<PathBuf>,
     pub(super) base_dir: Option<PathBuf>,
@@ -133,6 +137,9 @@ pub(super) struct TabState {
     pub(super) doc: RenderedDoc,
     pub(super) source: String,
     source_key: u64,
+    /// What `source` was made from, and the pictures that came with it.
+    kind: SourceKind,
+    pub(super) assets: Assets,
     /// The document as pages: what it is, or a preview of it in print.
     pub(super) sheets: Option<Sheets>,
     /// The text of these pages has not been read into `source`.
@@ -185,6 +192,8 @@ impl TabState {
             doc: RenderedDoc::default(),
             source: String::new(),
             source_key: 0,
+            kind: SourceKind::Markdown,
+            assets: Assets::default(),
             sheets: None,
             unread: false,
             making: None,
@@ -225,7 +234,16 @@ impl TabState {
             .or_else(|| opened.path.clone().map(DocumentOrigin::local));
         self.path = opened.path;
         self.base_dir = opened.base_dir;
-        self.sheets = opened.pages.map(|doc| Sheets::new(doc, None));
+        let (text, sheets) = match opened.document {
+            Document::Text(text) => (text, None),
+            Document::Pages(doc) => {
+                let sheets = Sheets::new(doc, None);
+                (SourceDocument::markdown(""), Some(sheets))
+            }
+        };
+        self.sheets = sheets;
+        self.kind = text.kind;
+        self.assets = text.assets;
         self.unread = self.sheets.is_some();
         self.making = None;
         self.unprintable = None;
@@ -241,14 +259,36 @@ impl TabState {
         self.landed = None;
         self.outline_cursor = 0;
         self.fetch = None;
-        self.parse(opened.body);
+        self.parse(text.body);
     }
 
     pub(super) fn here(&self) -> Visit {
         Visit {
             origin: self.origin.clone(),
+            document: None,
             base_dir: self.base_dir.clone(),
             place: self.place(),
+        }
+    }
+
+    /// The same on the way to another document.
+    pub(super) fn departure(&self) -> Visit {
+        let is_remote = matches!(self.origin, Some(DocumentOrigin::Remote(_)));
+        Visit {
+            document: is_remote.then(|| self.document()),
+            ..self.here()
+        }
+    }
+
+    fn document(&self) -> Document {
+        match &self.sheets {
+            Some(sheets) if self.came_as_pages() => Document::Pages(sheets.doc.clone()),
+            _ => Document::Text(SourceDocument {
+                kind: self.kind.clone(),
+                body: self.source.clone(),
+                title: None,
+                assets: self.assets.clone(),
+            }),
         }
     }
 
@@ -260,8 +300,8 @@ impl TabState {
     }
 
     /// Take the next step through the history, back or forward.
-    pub(super) fn turn(&mut self, back: bool) -> Option<Visit> {
-        let here = self.here();
+    /// `here` goes at the other end of it.
+    pub(super) fn turn(&mut self, back: bool, here: Visit) -> Option<Visit> {
         let (from, to) = if back {
             (&mut self.back, &mut self.forward)
         } else {
@@ -275,8 +315,8 @@ impl TabState {
 
     /// Take a new version of the document, keeping the reader's place.
     pub(super) fn refresh(&mut self, opened: Opened) {
-        match (opened.pages, self.came_as_pages()) {
-            (Some(doc), true) => {
+        match (opened.document, self.came_as_pages()) {
+            (Document::Pages(doc), true) => {
                 let place = self.place();
                 let mut sheets = Sheets::new(doc, None);
                 sheets.search(&self.search.query, 0);
@@ -286,8 +326,14 @@ impl TabState {
                 self.jump = Some(place);
                 self.invalidate();
             }
-            (None, false) => self.update(opened.body),
-            (pages, _) => self.show(Opened { pages, ..opened }),
+            (Document::Text(text), false) => {
+                self.kind = text.kind;
+                self.assets = text.assets;
+                self.update(text.body);
+                // The text may be the same around a new picture.
+                self.invalidate();
+            }
+            (document, _) => self.show(Opened { document, ..opened }),
         }
     }
 
@@ -322,14 +368,16 @@ impl TabState {
         self.fingerprints = doc.blocks.iter().map(block_fingerprint).collect();
         let mut old = std::mem::replace(&mut self.doc, doc);
         self.recolor(&mut old);
-        let fallback = self
-            .path
-            .as_deref()
-            .and_then(|path| path.file_name())
-            .map_or_else(
-                || "untitled".to_string(),
-                |name| name.to_string_lossy().into_owned(),
-            );
+        let fallback = match &self.origin {
+            Some(DocumentOrigin::Local(path)) => path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned()),
+            Some(DocumentOrigin::Remote(url)) => {
+                file_name(url).or_else(|| url.host_str().map(str::to_string))
+            }
+            None => None,
+        };
+        let fallback = fallback.unwrap_or_else(|| "untitled".to_string());
         // What looks like the title of a PDF often isn't.
         let title = self.doc.title.as_deref().filter(|_| !self.came_as_pages());
         self.title = sanitize(title.unwrap_or(&fallback)).into_owned();
@@ -456,8 +504,14 @@ impl TabState {
         } else {
             let (source, path) = (self.source.clone(), self.path.clone());
             let (key, context) = (self.print_key(context), Arc::clone(context));
+            let options = RenderOptions {
+                font_dirs: context.font_dirs.to_vec(),
+                assets: self.assets.clone(),
+                title_page: self.kind.has_own_title().then_some(false),
+                ..RenderOptions::default()
+            };
             builder.spawn(move || {
-                let printed = print(&source, path.as_deref(), &context);
+                let printed = print(&source, path.as_deref(), &options, &context.theme);
                 let _ = tx.send(printed.map(|doc| Made::Pages(doc, key)));
             })
         };
@@ -1249,12 +1303,9 @@ const MAKER_STACK: usize = 64 * 1024 * 1024;
 fn print(
     source: &str,
     path: Option<&std::path::Path>,
-    context: &FigureContext,
+    options: &RenderOptions,
+    theme: &ResolvedTheme,
 ) -> Result<PagedDocument, String> {
-    let options = RenderOptions {
-        font_dirs: context.font_dirs.to_vec(),
-        ..RenderOptions::default()
-    };
     let mut warnings = WarningCollector::new();
     crate::render::frontmatter::extract(source)
         .and_then(|(front_matter, body)| {
@@ -1262,8 +1313,8 @@ fn print(
                 &body,
                 front_matter.as_ref(),
                 path,
-                &options,
-                &context.theme,
+                options,
+                theme,
                 &mut warnings,
             )
         })

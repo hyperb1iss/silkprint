@@ -1,12 +1,47 @@
 use url::{Host, Url};
 
-use super::origin::DocumentOrigin;
 use super::semantics::is_http_url;
 
+/// A file from the network.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemoteDocument {
-    pub body: String,
-    pub origin: DocumentOrigin,
+pub struct RemoteFile {
+    /// Where it was in the end.
+    pub url: Url,
+    pub media_type: Option<String>,
+    pub bytes: Vec<u8>,
+}
+
+impl RemoteFile {
+    /// What to call the file, with an extension that says what's in it if
+    /// either the address or the server knows.
+    pub fn name(&self) -> Option<String> {
+        let name = file_name(&self.url)?;
+        let media_type = self.media_type.as_deref().unwrap_or_default();
+        let is_markdown = media_type.starts_with("text/markdown");
+        if is_markdown && !name.contains('.') {
+            return Some(format!("{name}.md"));
+        }
+        Some(name)
+    }
+}
+
+/// The last part of a URL's path.
+pub fn file_name(url: &Url) -> Option<String> {
+    let name = url.path_segments()?.next_back()?;
+    let name = percent_decode(name);
+    (!name.is_empty()).then_some(name)
+}
+
+fn percent_decode(text: &str) -> String {
+    // A form is decoded the same way, once its separators stand for themselves.
+    let text = text
+        .replace('+', "%2B")
+        .replace('&', "%26")
+        .replace('=', "%3D");
+    url::form_urlencoded::parse(text.as_bytes())
+        .next()
+        .map(|(name, _)| name.into_owned())
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +80,31 @@ impl RemoteInput {
             Self::GitHub(reference) => reference.to_raw_url(),
         }
     }
+
+    /// Where to look for the document, best first. A page on GitHub is mostly
+    /// buttons around a file, so go for the file.
+    pub fn candidates(&self) -> Result<Vec<Url>, String> {
+        let url = self.url()?;
+        let file = github_file(&url);
+        Ok(file.into_iter().chain([url]).collect())
+    }
+}
+
+/// The file shown by a page on github.com, or the README of a repository.
+fn github_file(url: &Url) -> Option<Url> {
+    if url.host_str() != Some("github.com") {
+        return None;
+    }
+    let segments: Vec<&str> = url.path_segments()?.filter(|s| !s.is_empty()).collect();
+    let path = match segments.as_slice() {
+        [owner, repo] => format!("{owner}/{repo}/HEAD/README.md"),
+        [owner, repo, "tree", reference] => format!("{owner}/{repo}/{reference}/README.md"),
+        [owner, repo, "blob", rest @ ..] if rest.len() >= 2 => {
+            format!("{owner}/{repo}/{}", rest.join("/"))
+        }
+        _ => return None,
+    };
+    Url::parse(&format!("https://raw.githubusercontent.com/{path}")).ok()
 }
 
 impl GitHubReference {
@@ -141,47 +201,100 @@ fn validate_github_ref(reference: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Fetch a document, following redirects.
 #[cfg(all(not(target_arch = "wasm32"), feature = "terminal"))]
-pub fn fetch_remote_document(input: &RemoteInput) -> Result<RemoteDocument, String> {
-    let url = input.url()?;
-    let bytes = fetch_remote_bytes_cached(&url)?;
-    let body =
-        String::from_utf8(bytes).map_err(|err| format!("remote document is not UTF-8: {err}"))?;
-    Ok(RemoteDocument {
-        body,
-        origin: DocumentOrigin::remote(url),
-    })
+pub fn fetch_remote_document(input: &RemoteInput) -> Result<RemoteFile, String> {
+    let request = Request {
+        // Some sites have the Markdown their pages are made from.
+        accept: "text/markdown, text/html;q=0.9, */*;q=0.8",
+        limit: MAX_DOCUMENT_BYTES,
+        seconds: 60,
+    };
+    let mut result = Err("nothing to fetch".to_string());
+    for url in input.candidates()? {
+        result = request.fetch(url);
+        if result.is_ok() {
+            break;
+        }
+    }
+    result
+}
+
+/// Fetch a file that is part of a document, such as a picture.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn fetch_remote_bytes(url: &str) -> Result<Vec<u8>, String> {
+    let url = Url::parse(url).map_err(|err| format!("invalid URL: {err}"))?;
+    let request = Request {
+        accept: "*/*",
+        limit: MAX_REMOTE_BYTES,
+        seconds: 20,
+    };
+    request.fetch(url).map(|file| file.bytes)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn fetch_remote_bytes(url: &str) -> Result<Vec<u8>, String> {
-    use std::time::Duration;
+struct Request {
+    accept: &'static str,
+    limit: u64,
+    /// How long each step may take.
+    seconds: u64,
+}
 
-    let parsed = Url::parse(url).map_err(|err| format!("invalid URL: {err}"))?;
-    validate_fetch_url(&parsed)?;
+#[cfg(not(target_arch = "wasm32"))]
+impl Request {
+    fn fetch(&self, mut url: Url) -> Result<RemoteFile, String> {
+        validate_fetch_url(&url)?;
+        let agent = ureq::Agent::with_parts(
+            hardened_fetch_config(std::time::Duration::from_secs(self.seconds)),
+            ureq::unversioned::transport::DefaultConnector::default(),
+            PublicResolver::default(),
+        );
+        for _ in 0..=MAX_REDIRECTS {
+            let mut response = agent
+                .get(url.as_str())
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", self.accept)
+                .call()
+                .map_err(fetch_error_message)?;
+            let header = |name: &str| {
+                let value = response.headers().get(name)?.to_str().ok()?;
+                Some(value.to_string())
+            };
+            if response.status().is_redirection() {
+                let location = header("location").ok_or("it redirects to nowhere")?;
+                url = redirected(&url, &location)?;
+                continue;
+            }
+            let media_type = header("content-type");
+            let bytes = response
+                .body_mut()
+                .with_config()
+                .limit(self.limit)
+                .read_to_vec()
+                .map_err(|err| err.to_string())?;
+            return Ok(RemoteFile {
+                url,
+                media_type,
+                bytes,
+            });
+        }
+        Err("too many redirects".to_string())
+    }
+}
 
-    let config = hardened_fetch_config(Duration::from_secs(20));
-    let agent = ureq::Agent::with_parts(
-        config,
-        ureq::unversioned::transport::DefaultConnector::default(),
-        PublicResolver::default(),
-    );
-
-    let mut response = agent
-        .get(parsed.as_str())
-        .header(
-            "User-Agent",
-            concat!("silkprint/", env!("CARGO_PKG_VERSION")),
-        )
-        .call()
-        .map_err(fetch_error_message)?;
-
-    response
-        .body_mut()
-        .with_config()
-        .limit(MAX_REMOTE_BYTES)
-        .read_to_vec()
-        .map_err(|err| err.to_string())
+/// Where a redirect leads, if it may. Every step has to pass the checks the
+/// first address did, and encryption is not given up along the way.
+#[cfg(not(target_arch = "wasm32"))]
+fn redirected(from: &Url, location: &str) -> Result<Url, String> {
+    let mut to = from
+        .join(location)
+        .map_err(|err| format!("it redirects to an invalid URL: {err}"))?;
+    if from.scheme() == "https" && to.scheme() != "https" {
+        return Err("it redirects to an address without encryption".to_string());
+    }
+    validate_fetch_url(&to)?;
+    to.set_fragment(None);
+    Ok(to)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -199,10 +312,7 @@ pub fn validate_remote_link(url: &str) -> Result<(), String> {
     );
     agent
         .head(parsed.as_str())
-        .header(
-            "User-Agent",
-            concat!("silkprint/", env!("CARGO_PKG_VERSION")),
-        )
+        .header("User-Agent", USER_AGENT)
         .call()
         .map(|_| ())
         .map_err(fetch_error_message)
@@ -216,37 +326,6 @@ fn hardened_fetch_config(timeout: std::time::Duration) -> ureq::config::Config {
         // Proxy CONNECT would let the proxy resolve the original host again.
         .proxy(None)
         .build()
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "terminal"))]
-fn fetch_remote_bytes_cached(url: &Url) -> Result<Vec<u8>, String> {
-    let Some(path) = download_cache_path(url) else {
-        return fetch_remote_bytes(url.as_str());
-    };
-    if let Ok(bytes) = std::fs::read(&path) {
-        return Ok(bytes);
-    }
-
-    let bytes = fetch_remote_bytes(url.as_str())?;
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let _ = std::fs::write(path, &bytes);
-    Ok(bytes)
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "terminal"))]
-fn download_cache_path(url: &Url) -> Option<std::path::PathBuf> {
-    use std::hash::{Hash, Hasher};
-
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    url.as_str().hash(&mut hasher);
-    let key = hasher.finish();
-    directories::ProjectDirs::from("tech", "hyperbliss", "silkprint").map(|dirs| {
-        dirs.cache_dir()
-            .join("downloads")
-            .join(format!("{key:016x}.md"))
-    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -375,7 +454,16 @@ fn embedded_ipv4(segments: [u16; 8]) -> Option<std::net::Ipv4Addr> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+const USER_AGENT: &str = concat!("silkprint/", env!("CARGO_PKG_VERSION"));
+
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_REDIRECTS: usize = 5;
+
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_REMOTE_BYTES: u64 = 20 * 1024 * 1024;
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "terminal"))]
+const MAX_DOCUMENT_BYTES: u64 = 128 * 1024 * 1024;
 
 #[cfg(test)]
 mod tests {
@@ -451,6 +539,77 @@ mod tests {
             "gh:owner/repo@../main",
         ] {
             assert!(parse_remote_input(value).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn github_pages_lead_to_the_files_they_show() {
+        let first = |url: &str| {
+            let input = RemoteInput::Url(Url::parse(url).expect("url"));
+            let candidates = input.candidates().expect("candidates");
+            assert_eq!(candidates.last().map(Url::as_str), Some(url));
+            candidates[0].to_string()
+        };
+        let raw = "https://raw.githubusercontent.com/o/r";
+        assert_eq!(
+            first("https://github.com/o/r"),
+            format!("{raw}/HEAD/README.md")
+        );
+        assert_eq!(
+            first("https://github.com/o/r/blob/main/docs/a%20b.md"),
+            format!("{raw}/main/docs/a%20b.md")
+        );
+        for page in [
+            "https://github.com/o/r/issues/5",
+            "https://github.com/o",
+            "https://example.com/o/r",
+        ] {
+            assert_eq!(first(page), page);
+        }
+    }
+
+    #[test]
+    fn remote_files_are_named_after_their_address() {
+        let name = |url: &str, media_type: Option<&str>| {
+            let file = RemoteFile {
+                url: Url::parse(url).expect("url"),
+                media_type: media_type.map(str::to_string),
+                bytes: Vec::new(),
+            };
+            file.name()
+        };
+        assert_eq!(name("https://a.b/", None), None);
+        assert_eq!(
+            name("https://a.b/x/my%20notes+1&2=3.md?raw", None).as_deref(),
+            Some("my notes+1&2=3.md")
+        );
+        let markdown = Some("text/markdown; charset=utf-8");
+        assert_eq!(name("https://a.b/x", markdown).as_deref(), Some("x.md"));
+        assert_eq!(
+            name("https://a.b/x.txt", markdown).as_deref(),
+            Some("x.txt")
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn redirects_are_held_to_the_same_rules() {
+        let from = Url::parse("https://example.com/docs/a").expect("url");
+        let to = |location: &str| redirected(&from, location).map(|url| url.to_string());
+
+        assert_eq!(to("b#part"), Ok("https://example.com/docs/b".to_string()));
+        assert_eq!(
+            to("https://www.example.com/"),
+            Ok("https://www.example.com/".to_string())
+        );
+        for refused in [
+            "http://example.com/",
+            "https://127.0.0.1/",
+            "https://localhost/",
+            "https://me:pw@example.com/",
+            "file:///etc/passwd",
+        ] {
+            assert!(to(refused).is_err(), "{refused}");
         }
     }
 

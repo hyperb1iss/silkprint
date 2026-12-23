@@ -12,7 +12,7 @@ use crate::render::terminal::model::{OutlineItem, Rgb};
 use crate::render::terminal::palette::Palette;
 
 use super::actions::{ACTIONS, Action, key_label};
-use super::files::{Bookmark, Feed, Hit, find_files, grep, is_markdown_path};
+use super::files::{Bookmark, Feed, Hit, find_files, grep, is_markdown};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -247,7 +247,7 @@ impl Finder {
             Source::Files(feed) => {
                 let found = feed.results.try_iter();
                 self.items.extend(found.map(|path| Item {
-                    rank: u8::from(!is_markdown_path(&path)),
+                    rank: u8::from(!is_markdown(&path)),
                     ..Item::new(relative(&path), "", Choice::Open(path))
                 }));
             }

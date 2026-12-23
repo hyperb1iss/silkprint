@@ -1,12 +1,12 @@
 pub mod assets;
 pub mod csv;
+#[cfg(feature = "terminal")]
+pub mod document;
 pub mod emoji;
 pub mod escape;
 pub mod frontmatter;
 pub mod html;
 pub mod image;
-#[cfg(feature = "formats")]
-pub mod input;
 pub mod latex;
 pub mod linkcheck;
 pub mod markdown;

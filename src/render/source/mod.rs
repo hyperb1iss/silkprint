@@ -25,7 +25,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-pub use detect::{SourceKind, by_name, detect};
+pub use detect::{Pace, SourceKind, by_name, detect, pace};
 pub use language::syntax_set;
 
 pub use super::assets::Assets;
@@ -45,6 +45,18 @@ pub struct SourceDocument {
     pub title: Option<String>,
     /// Bytes behind the `asset:` URLs in `body`.
     pub assets: Assets,
+}
+
+impl SourceDocument {
+    /// Markdown as it is.
+    pub fn markdown(body: impl Into<String>) -> Self {
+        Self {
+            kind: SourceKind::Markdown,
+            body: body.into(),
+            title: None,
+            assets: Assets::default(),
+        }
+    }
 }
 
 /// Why a file could not be converted, before its name is attached.
@@ -112,6 +124,13 @@ impl From<String> for Converted {
 
 /// Open a file.
 pub fn load(path: &Path) -> Result<SourceDocument, SilkprintError> {
+    let (name, bytes) = read(path)?;
+    from_bytes(name.as_deref(), bytes)
+}
+
+/// Read a file, unless its start says there is nothing to read in it. The name
+/// is missing for a pipe such as `/dev/fd/63`.
+pub fn read(path: &Path) -> Result<(Option<String>, Vec<u8>), SilkprintError> {
     let unreadable = |source| SilkprintError::InputRead {
         path: path.display().to_string(),
         source,
@@ -124,14 +143,14 @@ pub fn load(path: &Path) -> Result<SourceDocument, SilkprintError> {
         .map_err(unreadable)?;
     // Turn away a disk image or a film before reading gigabytes of it.
     let name = document_name(path);
-    if let kind @ (SourceKind::Pdf | SourceKind::Unsupported(_)) =
+    if let kind @ SourceKind::Unsupported(_) =
         detect(Path::new(name.as_deref().unwrap_or_default()), &bytes)
         && !detect::is_zip(&bytes)
     {
         return Err(unsupported(&display_name(name.as_deref()), &kind));
     }
     file.read_to_end(&mut bytes).map_err(unreadable)?;
-    from_bytes(name.as_deref(), bytes)
+    Ok((name, bytes))
 }
 
 /// Open bytes that came from standard input or the network.

@@ -5,7 +5,7 @@ use std::time::Instant;
 use tracing::debug;
 
 use silkprint::cli::Cli;
-use silkprint::render::source::{self, Assets, SourceDocument, SourceKind};
+use silkprint::render::source::{self, Assets, SourceDocument};
 use silkprint::warnings::SilkprintWarning;
 use silkprint::{PaperSize, RenderOptions, ThemeSource};
 
@@ -323,7 +323,7 @@ fn input_name(path: &Path) -> String {
 /// Whether a document is waiting on standard input. A terminal doesn't count,
 /// and neither does `/dev/null` or a descriptor a parent process merely left
 /// open.
-fn stdin_has_document() -> bool {
+pub(crate) fn stdin_has_document() -> bool {
     let stdin = io::stdin();
     #[cfg(unix)]
     {
@@ -382,12 +382,7 @@ pub(crate) fn run_pdf(cli: &Cli, input: Option<PathBuf>) -> miette::Result<()> {
     let input_path = input_path.as_path();
     let input = document.body.as_str();
     options.assets = document.assets;
-    // Pages, documents, and notebooks open with their own title. A title page
-    // would show it twice.
-    if matches!(
-        document.kind,
-        SourceKind::Html | SourceKind::Docx | SourceKind::Notebook
-    ) {
+    if document.kind.has_own_title() {
         options.title_page = Some(false);
     }
 

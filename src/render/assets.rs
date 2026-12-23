@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 /// URL scheme of asset references inside a document body.
@@ -41,6 +42,14 @@ impl Assets {
     /// Bytes behind an `asset:<key>` URL. `None` for any other URL.
     pub fn get(&self, url: &str) -> Option<&Arc<[u8]>> {
         self.files.get(url.strip_prefix(ASSET_SCHEME)?)
+    }
+
+    /// Tells the content behind a URL from any other. `None` for the URL of
+    /// something else.
+    pub fn fingerprint(&self, url: &str) -> Option<u64> {
+        let mut hasher = DefaultHasher::new();
+        self.get(url)?.hash(&mut hasher);
+        Some(hasher.finish())
     }
 
     /// The file behind a URL as a `data:` URI, for output that can't carry

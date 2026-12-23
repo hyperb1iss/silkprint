@@ -10,6 +10,7 @@
 //! encoded in bands of a few rows: marking a word sends one band to the
 //! terminal again, not the page.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -25,6 +26,7 @@ use ratatui_image::Resize;
 use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::sliced::SlicedProtocol;
 
+use crate::render::assets::Assets;
 use crate::render::pages::{
     Figure as PageFigure, Highlight, PageStyle, PagedDocument, Paper, Rect as PageRect,
 };
@@ -118,6 +120,8 @@ impl Sheet {
 #[derive(Clone)]
 pub(super) struct FigureContext {
     pub(super) base_dir: Option<PathBuf>,
+    /// Pictures that came with the document.
+    pub(super) assets: Assets,
     pub(super) theme: Arc<ResolvedTheme>,
     /// Identity of `theme`, cheap to compare.
     pub(super) theme_key: u64,
@@ -165,6 +169,10 @@ impl FigureContext {
         if let (FigureSource::Image(_), Some(cuttings)) = (source, &self.cuttings) {
             (cuttings.id, self.cell).hash(&mut hasher);
             hash_paper(cuttings.paper, &mut hasher);
+        } else if let FigureSource::Image(src) = source
+            && let Some(content) = self.assets.fingerprint(src)
+        {
+            content.hash(&mut hasher);
         } else if let FigureSource::Image(src) = source {
             // A changed file gets a new key, so live reload refreshes it.
             let path = resolve(src, self.base_dir.as_deref());
@@ -859,10 +867,12 @@ fn fraction(value: u32) -> f32 {
 // ─── Image files ─────────────────────────────────────────────────
 
 fn load_image(src: &str, context: &FigureContext) -> Option<DynamicImage> {
-    let bytes = if crate::render::image::is_remote_image(src) {
-        crate::render::image::fetch_remote_image(src).ok()?.0
+    let bytes = if let Some(bytes) = context.assets.get(src) {
+        Cow::Borrowed(bytes.as_ref())
+    } else if crate::render::image::is_remote_image(src) {
+        Cow::Owned(crate::render::image::fetch_remote_image(src).ok()?.0)
     } else {
-        std::fs::read(resolve(src, context.base_dir.as_deref())?).ok()?
+        Cow::Owned(std::fs::read(resolve(src, context.base_dir.as_deref())?).ok()?)
     };
     if is_svg(src, &bytes) {
         return raster_svg(&bytes, Rgb(255, 255, 255), SVG_LIMITS);
@@ -912,6 +922,7 @@ mod tests {
     fn context(base_dir: Option<PathBuf>) -> Arc<FigureContext> {
         Arc::new(FigureContext {
             base_dir,
+            assets: Assets::default(),
             theme: Arc::new(super::super::load_theme_or_default("silk-light")),
             theme_key: 1,
             font_dirs: Arc::from([]),

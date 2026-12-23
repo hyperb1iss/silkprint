@@ -3,6 +3,7 @@
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel, sync_channel};
 use std::time::{Duration, Instant};
 
@@ -10,15 +11,15 @@ use notify::{RecommendedWatcher, RecursiveMode, Watcher as _};
 use url::Url;
 
 use crate::error::SilkprintError;
-use crate::render::input::read_document_input;
-use crate::render::origin::{DocumentOrigin, is_markdown_url, local_base_dir, same_remote_origin};
-use crate::render::pages::PagedDocument;
+use crate::render::document::Document;
+use crate::render::origin::{DocumentOrigin, local_base_dir, same_remote_origin};
 use crate::render::remote::{RemoteInput, fetch_remote_document};
+use crate::render::source::{self, Pace, SourceKind};
 use crate::render::terminal::config::{ReaderSession, SavedPosition};
 use crate::render::terminal::layout::sanitize;
 use crate::render::terminal::model::LinkTarget;
 
-use super::files::{is_markdown_path, is_readable, list_dir};
+use super::files::{can_open, is_markdown, list_dir};
 use super::finder::Finder;
 use super::links::{open_target, resolve_link};
 use super::tab::{Jump, Opened, Position, TabState};
@@ -34,13 +35,24 @@ pub(super) const STREAM_PATIENCE: Duration = Duration::from_millis(30);
 /// Piped text past this is left in the pipe. Some commands never stop writing.
 const MAX_STREAM: usize = 16 * 1024 * 1024;
 
+/// The same for a document that has to be there in full before it opens.
+const MAX_PIPED: usize = 512 * 1024 * 1024;
+
 /// The document to show for a directory: its README, else its index.
 pub(super) fn landing_document(dir: &Path) -> Option<PathBuf> {
-    let files: Vec<PathBuf> = list_dir(dir)
+    let mut files: Vec<PathBuf> = list_dir(dir)
         .into_iter()
-        .filter(|entry| !entry.is_dir && is_markdown_path(&entry.path))
+        .filter(|entry| !entry.is_dir)
         .map(|entry| entry.path)
+        .filter(|path| {
+            let kind = source::by_name(path);
+            matches!(
+                kind,
+                Some(SourceKind::Markdown | SourceKind::Html | SourceKind::Text)
+            )
+        })
         .collect();
+    files.sort_by_key(|path| !is_markdown(path));
     ["readme", "index"].iter().find_map(|wanted| {
         files
             .iter()
@@ -52,39 +64,99 @@ pub(super) fn landing_document(dir: &Path) -> Option<PathBuf> {
     })
 }
 
+/// Something to open.
+#[derive(Debug, Clone)]
+pub(super) enum Closed {
+    File(PathBuf),
+    /// From the network or a pipe, and here already.
+    Bytes {
+        name: Option<String>,
+        bytes: Arc<Vec<u8>>,
+        /// `None` for a pipe.
+        url: Option<Url>,
+    },
+}
+
 /// Why there is no document.
 #[derive(Debug)]
 pub(super) enum Unopened {
     /// It takes a password, or a different one.
-    Locked,
+    Locked(Closed),
     /// Something to show.
     Failed(String),
 }
 
-/// Read a local document.
-pub(super) fn read_local(path: &Path, password: Option<&str>) -> Result<Opened, Unopened> {
-    let path = absolute(path);
-    let name = file_name(&path);
-    let pages = PagedDocument::read(&path, password).map_err(|error| match error {
-        SilkprintError::PdfPasswordRequired | SilkprintError::PdfPasswordIncorrect => {
-            Unopened::Locked
+impl Closed {
+    /// A file, by its absolute path.
+    pub(super) fn file(path: &Path) -> Self {
+        Self::File(absolute(path))
+    }
+
+    pub(super) fn origin(&self) -> Option<DocumentOrigin> {
+        match self {
+            Self::File(path) => Some(DocumentOrigin::local(path.clone())),
+            Self::Bytes { url, .. } => url.clone().map(DocumentOrigin::remote),
         }
-        error => Unopened::Failed(format!("can't open {name}: {error}")),
-    })?;
-    let body = if pages.is_some() {
-        String::new()
-    } else {
-        let document = read_document_input(&path)
-            .map_err(|_| Unopened::Failed(format!("can't open {name}")))?;
-        document.body
-    };
-    Ok(Opened {
-        body,
-        pages,
-        origin: Some(DocumentOrigin::local(path.clone())),
-        base_dir: local_base_dir(&path),
-        path: Some(path),
-    })
+    }
+
+    pub(super) fn name(&self) -> String {
+        match self {
+            Self::File(path) => file_name(path),
+            Self::Bytes { name, .. } => match name {
+                Some(name) => sanitize(name).into_owned(),
+                None => "this".to_string(),
+            },
+        }
+    }
+
+    pub(super) fn open(self, password: Option<&str>) -> Result<Opened, Unopened> {
+        let document = match &self {
+            Self::File(path) => Document::open(path, password),
+            Self::Bytes { name, bytes, .. } => {
+                Document::from_bytes(name.as_deref(), Arc::clone(bytes), password)
+            }
+        };
+        match document {
+            Ok(document) => Ok(self.opened(document)),
+            Err(SilkprintError::PdfPasswordRequired | SilkprintError::PdfPasswordIncorrect) => {
+                Err(Unopened::Locked(self))
+            }
+            Err(error) => Err(Unopened::Failed(self.complaint(&error))),
+        }
+    }
+
+    fn opened(self, document: Document) -> Opened {
+        let origin = self.origin();
+        let (path, base_dir) = match self {
+            Self::File(path) => {
+                let base_dir = local_base_dir(&path);
+                (Some(path), base_dir)
+            }
+            Self::Bytes { url: Some(_), .. } => (None, None),
+            Self::Bytes { url: None, .. } => (None, std::env::current_dir().ok()),
+        };
+        Opened {
+            document,
+            origin,
+            path,
+            base_dir,
+        }
+    }
+
+    fn complaint(&self, error: &SilkprintError) -> String {
+        let name = self.name();
+        match error {
+            SilkprintError::InputRead { source, .. } => format!("can't open {name}: {source}"),
+            // These name the file themselves.
+            SilkprintError::UnsupportedInput { what, .. } => {
+                format!("can't read {name}, it's {what}")
+            }
+            SilkprintError::MalformedInput { format, .. } => {
+                format!("can't read {name} as {format}")
+            }
+            error => format!("can't open {name}: {error}"),
+        }
+    }
 }
 
 /// Paths are kept absolute so a saved session means the same thing no matter
@@ -98,6 +170,21 @@ pub(super) fn file_name(path: &Path) -> String {
     sanitize(&name.to_string_lossy()).into_owned()
 }
 
+/// Whether an address can lead to a web page, going by how it ends. Titles have
+/// dots in them too (`/wiki/St._Petersburg`), and those aren't file types.
+fn may_be_page(url: &Url) -> bool {
+    let path = Path::new(url.path());
+    let Some(ending) = path.extension().and_then(|ending| ending.to_str()) else {
+        return true;
+    };
+    let is_file_type = ending.len() <= 5
+        && ending.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        && ending.bytes().any(|byte| byte.is_ascii_alphabetic());
+    !is_file_type
+        || source::by_name(path) == Some(SourceKind::Html)
+        || matches!(ending, "php" | "asp" | "aspx" | "jsp" | "cgi")
+}
+
 fn same_file(a: &Path, b: &Path) -> bool {
     let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| absolute(path));
     real(a) == real(b)
@@ -105,7 +192,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 /// A remote document on its way.
 pub(super) struct Fetch {
-    result: Receiver<Result<Opened, String>>,
+    result: Receiver<Result<Opened, Unopened>>,
     then: Arrival,
 }
 
@@ -117,11 +204,13 @@ pub(super) enum Arrival {
     Follow(Option<Jump>),
     /// Going through the history, back or forward.
     Travel(bool),
+    /// Out of the pipe.
+    Piped,
 }
 
 impl Fetch {
     /// A fetch, and where to put its result.
-    pub(super) fn pending(then: Arrival) -> (Sender<Result<Opened, String>>, Self) {
+    pub(super) fn pending(then: Arrival) -> (Sender<Result<Opened, Unopened>>, Self) {
         let (tx, result) = channel();
         (tx, Self { result, then })
     }
@@ -134,14 +223,18 @@ fn fetch(url: Url, then: Arrival) -> Fetch {
         .spawn(move || {
             let label = truncate_plain(&sanitize(url.as_str()), 60);
             let opened = fetch_remote_document(&RemoteInput::Url(url))
-                .map(|remote| Opened {
-                    body: remote.body,
-                    pages: None,
-                    origin: Some(remote.origin),
-                    path: None,
-                    base_dir: None,
+                .map_err(|reason| {
+                    let reason = truncate_plain(&sanitize(&reason), 80);
+                    Unopened::Failed(format!("can't fetch {label}: {reason}"))
                 })
-                .map_err(|_| format!("can't fetch {label}"));
+                .and_then(|file| {
+                    let closed = Closed::Bytes {
+                        name: file.name(),
+                        bytes: Arc::new(file.bytes),
+                        url: Some(file.url),
+                    };
+                    closed.open(None)
+                });
             let _ = tx.send(opened);
         });
     fetch
@@ -150,6 +243,8 @@ fn fetch(url: Url, then: Arrival) -> Fetch {
 /// The document piped into standard input. It keeps growing while the reader
 /// is elsewhere, and it's the only copy there is.
 pub(super) struct Stream {
+    /// What it turned out to be, unless it's text to show as it comes.
+    whole: Option<Document>,
     /// `None` once all of it is here.
     chunks: Option<Receiver<Vec<u8>>>,
     /// Bytes so far. Decoded as a whole, since a chunk can end mid-character.
@@ -183,6 +278,7 @@ impl Stream {
 
     pub(super) fn of(chunks: Receiver<Vec<u8>>) -> Self {
         Self {
+            whole: None,
             chunks: Some(chunks),
             received: Vec::new(),
             shown: 0,
@@ -191,12 +287,13 @@ impl Stream {
         }
     }
 
-    /// Text that is all here already.
-    pub(super) fn ended(text: &str) -> Self {
+    /// A document that is all here already.
+    pub(super) fn ended(document: Document) -> Self {
         Self {
+            whole: Some(document),
             chunks: None,
-            received: text.as_bytes().to_vec(),
-            shown: text.len(),
+            received: Vec::new(),
+            shown: 0,
             updated: None,
             due: Instant::now(),
         }
@@ -206,12 +303,13 @@ impl Stream {
         self.chunks.is_some()
     }
 
-    /// Take what has arrived, though not so much that keys have to wait.
-    fn receive(&mut self) {
+    /// Take what has arrived, up to `limit` in all, though not so much at once
+    /// that keys have to wait.
+    fn receive(&mut self, limit: usize) {
         const AT_ONCE: usize = 4 * 1024 * 1024;
         let full = self.received.len() + AT_ONCE;
         while let Some(chunks) = &self.chunks
-            && self.received.len() < full.min(MAX_STREAM)
+            && self.received.len() < full.min(limit)
         {
             match chunks.try_recv() {
                 Ok(chunk) => self.received.extend(chunk),
@@ -219,13 +317,20 @@ impl Stream {
                 Err(TryRecvError::Disconnected) => self.chunks = None,
             }
         }
-        if self.received.len() >= MAX_STREAM {
+        if self.received.len() >= limit {
             self.chunks = None;
         }
     }
 
-    fn text(&self) -> String {
-        String::from_utf8_lossy(&self.received).into_owned()
+    /// The document, as far as it's there.
+    fn document(&self) -> Document {
+        self.whole.clone().unwrap_or_else(|| {
+            // What can be read bit by bit can always be read.
+            source::from_bytes(None, self.received.clone()).map_or_else(
+                |_| Document::markdown(String::from_utf8_lossy(&self.received)),
+                Document::Text,
+            )
+        })
     }
 }
 
@@ -303,10 +408,15 @@ impl App {
         self.entered_document();
     }
 
-    /// Read a local document, with the password for it if there is one.
+    /// Open a document, with the password for it if there is one.
+    pub(super) fn open(&self, closed: Closed) -> Result<Opened, Unopened> {
+        let origin = closed.origin();
+        let password = self.passwords.get(&origin).cloned();
+        closed.open(password.as_deref())
+    }
+
     pub(super) fn read(&self, path: &Path) -> Result<Opened, Unopened> {
-        let password = self.passwords.get(&absolute(path));
-        read_local(path, password.map(String::as_str))
+        self.open(Closed::file(path))
     }
 
     /// Show a document that is here now, in the tab that asked for it.
@@ -322,6 +432,7 @@ impl App {
             }
             Arrival::Follow(jump) => self.visit(idx, opened, jump),
             Arrival::Travel(back) => self.arrive(idx, opened, back),
+            Arrival::Piped => self.take_whole(opened),
         }
     }
 
@@ -408,14 +519,21 @@ impl App {
         };
         let path = resolve_link(file, self.tab().base_dir.as_deref()).ok()?;
         let jump = anchor.map(|anchor| Jump::Anchor(anchor.to_string()));
-        (path.is_file() && is_readable(&path)).then_some((path, jump))
+        can_open(&path).then_some((path, jump))
     }
 
-    /// A link from a remote document to markdown on the same host.
+    /// A link from a remote document to another one on the same host.
     pub(super) fn remote_target(&self, url: &str) -> Option<(Url, Option<Jump>)> {
         let base = self.tab().origin.as_ref()?.remote_url()?;
         let mut target = Url::parse(url).or_else(|_| base.join(url)).ok()?;
-        if !same_remote_origin(base, &target) || !is_markdown_url(&target) {
+        if !same_remote_origin(base, &target) {
+            return None;
+        }
+        // Most addresses say nothing about what's there. Coming from a web
+        // page, it's most likely another one.
+        let is_known = source::by_name(Path::new(target.path())).is_some();
+        let is_site = may_be_page(base) && may_be_page(&target);
+        if !is_known && !is_site {
             return None;
         }
         let jump = target.fragment().map(|a| Jump::Anchor(a.to_string()));
@@ -438,7 +556,7 @@ impl App {
     fn visit(&mut self, idx: usize, opened: Opened, jump: Option<Jump>) {
         self.remember_position(idx);
         let tab = &mut self.tabs[idx];
-        let here = tab.here();
+        let here = tab.departure();
         tab.leave(here);
         tab.show(opened);
         tab.jump = jump;
@@ -458,36 +576,35 @@ impl App {
         };
         let (place, origin) = (visit.place.clone(), visit.origin.clone());
         if tab.origin == origin {
-            self.tab_mut().turn(back);
+            let here = tab.here();
+            self.tab_mut().turn(back, here);
             self.move_with(|tab| tab.jump_to(&place));
             return;
         }
-        match origin {
-            // Only a pipe has nowhere to read it from again.
-            None => {
-                let opened = Opened {
-                    body: self.stream.as_ref().map(Stream::text).unwrap_or_default(),
-                    pages: None,
-                    origin: None,
-                    path: None,
-                    base_dir: visit.base_dir.clone(),
-                };
-                self.arrive(self.active, opened, back);
-            }
-            Some(DocumentOrigin::Local(path)) => {
-                self.bring(&path, Arrival::Travel(back));
-            }
-            Some(DocumentOrigin::Remote(url)) => {
-                self.tab_mut().fetch = Some(fetch(url, Arrival::Travel(back)));
-            }
+        if let Some(DocumentOrigin::Local(path)) = origin {
+            self.bring(&path, Arrival::Travel(back));
+            return;
         }
+        // The rest has been kept, a pipe because there's no other copy.
+        let piped = || self.stream.as_ref().map(Stream::document);
+        let document = visit.document.clone().or_else(piped);
+        let opened = Opened {
+            document: document.unwrap_or_else(|| Document::markdown("")),
+            origin,
+            path: None,
+            base_dir: visit.base_dir.clone(),
+        };
+        self.arrive(self.active, opened, back);
     }
 
     /// Show the next document in a tab's history.
     fn arrive(&mut self, idx: usize, opened: Opened, back: bool) {
         self.remember_position(idx);
         let tab = &mut self.tabs[idx];
-        let Some(visit) = tab.turn(back) else { return };
+        let here = tab.departure();
+        let Some(visit) = tab.turn(back, here) else {
+            return;
+        };
         tab.show(opened);
         tab.jump = Some(visit.place);
         self.changed_document(idx);
@@ -512,7 +629,8 @@ impl App {
                     self.toast = None;
                     self.land(idx, opened, fetch.then);
                 }
-                Ok(Err(message)) => self.complain(message),
+                Ok(Err(Unopened::Locked(closed))) => self.ask_password(closed, idx, fetch.then),
+                Ok(Err(Unopened::Failed(message))) => self.complain(message),
                 Err(TryRecvError::Empty) => {
                     self.tabs[idx].fetch = Some(fetch);
                     continue;
@@ -575,9 +693,29 @@ impl App {
         let Some(stream) = &mut self.stream else {
             return false;
         };
+        if !stream.is_open() && stream.shown == stream.received.len() {
+            return false;
+        }
         let was_open = stream.is_open();
-        stream.receive();
+        let mut pace = source::pace(&stream.received);
+        stream.receive(match pace {
+            Pace::Whole => MAX_PIPED,
+            Pace::Gradual | Pace::Never => MAX_STREAM,
+        });
+        // More of it may tell more about it.
+        if pace == Pace::Gradual {
+            pace = source::pace(&stream.received);
+        }
+        if pace == Pace::Never {
+            stream.chunks = None;
+        }
         let ended = was_open && !stream.is_open();
+        if pace != Pace::Gradual {
+            if ended {
+                self.take_piped();
+            }
+            return ended;
+        }
         let is_cut = ended && stream.received.len() >= MAX_STREAM;
         // Long text takes a while to lay out. Leave most of the time for
         // reading it.
@@ -590,7 +728,7 @@ impl App {
             // It's the one document without an origin.
             if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.origin.is_none()) {
                 let at_end = tab.scroll >= tab.max_scroll() && !tab.layout.lines.is_empty();
-                tab.update(stream.text());
+                tab.update(stream.document().into_text());
                 tab.changed.clear();
                 if at_end {
                     tab.jump = Some(Jump::Position(Position {
@@ -609,6 +747,45 @@ impl App {
             self.complain(format!("this goes on, showing the first {limit} MB"));
         }
         true
+    }
+
+    /// Open what came through the pipe, now that all of it is here.
+    fn take_piped(&mut self) {
+        let Some(stream) = &mut self.stream else {
+            return;
+        };
+        let bytes = std::mem::take(&mut stream.received);
+        stream.shown = 0;
+        if bytes.len() >= MAX_PIPED {
+            let limit = MAX_PIPED / (1024 * 1024);
+            self.complain(format!("this is over {limit} MB, too much for a pipe"));
+            return;
+        }
+        let closed = Closed::Bytes {
+            name: None,
+            bytes: Arc::new(bytes),
+            url: None,
+        };
+        let tab = self.tabs.iter().position(|tab| tab.origin.is_none());
+        match self.open(closed) {
+            Ok(opened) => self.land(tab.unwrap_or(self.active), opened, Arrival::Piped),
+            Err(Unopened::Locked(closed)) => {
+                self.ask_password(closed, tab.unwrap_or(self.active), Arrival::Piped);
+            }
+            Err(Unopened::Failed(message)) => self.complain(message),
+        }
+    }
+
+    /// Show the document from the pipe where it was expected. If the reader
+    /// has gone elsewhere, going back finds it.
+    fn take_whole(&mut self, opened: Opened) {
+        if let Some(stream) = &mut self.stream {
+            stream.whole = Some(opened.document.clone());
+        }
+        if let Some(idx) = self.tabs.iter().position(|tab| tab.origin.is_none()) {
+            self.tabs[idx].show(opened);
+            self.changed_document(idx);
+        }
     }
 
     // ─── File sidebar ────────────────────────────────────────────
@@ -773,7 +950,7 @@ impl App {
 
     /// Bookmarks may point at files, directories, or nothing.
     pub(super) fn open_bookmark(&mut self, path: &Path) {
-        if path.is_dir() || is_markdown_path(path) || is_readable(path) {
+        if path.is_dir() || can_open(path) {
             self.open_path(path);
         } else {
             self.complain(format!("can't read {}", path.display()));

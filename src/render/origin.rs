@@ -57,18 +57,6 @@ pub fn same_remote_origin(left: &Url, right: &Url) -> bool {
         && left.port_or_known_default() == right.port_or_known_default()
 }
 
-pub fn is_markdown_url(url: &Url) -> bool {
-    std::path::Path::new(url.path())
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "md" | "markdown" | "mdown" | "mkd" | "mdwn" | "mkdn"
-            )
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

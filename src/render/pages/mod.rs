@@ -29,9 +29,6 @@ mod worker;
 
 use std::collections::HashMap;
 use std::fmt;
-use std::fs::File;
-use std::io::Read as _;
-use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError};
 use std::thread;
@@ -56,17 +53,6 @@ use worker::{Failure, Pool};
 /// Characters of page text kept in memory, about 150 MB worth. Three thousand
 /// dense pages fit; beyond that the least recently used are scanned again.
 const TEXT_BUDGET: usize = 8_000_000;
-
-/// Whether `bytes` begin the way a PDF does.
-pub fn is_pdf(bytes: &[u8]) -> bool {
-    bytes.trim_ascii_start().starts_with(b"%PDF-")
-}
-
-/// Whether a file is named like a PDF.
-pub fn is_pdf_path(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
-}
 
 /// An open PDF. Clones share everything, caches included.
 #[derive(Clone)]
@@ -167,26 +153,6 @@ impl PagedDocument {
             contents: Mutex::default(),
             sizes,
         })))
-    }
-
-    /// Opens a file if it is a PDF: going by its name, or else by how it
-    /// starts.
-    pub fn read(path: &Path, password: Option<&str>) -> Result<Option<Self>, SilkprintError> {
-        let unreadable = |source| SilkprintError::InputRead {
-            path: path.display().to_string(),
-            source,
-        };
-        let mut file = File::open(path).map_err(unreadable)?;
-        let mut bytes = Vec::new();
-        file.by_ref()
-            .take(64)
-            .read_to_end(&mut bytes)
-            .map_err(unreadable)?;
-        if !is_pdf_path(path) && !is_pdf(&bytes) {
-            return Ok(None);
-        }
-        file.read_to_end(&mut bytes).map_err(unreadable)?;
-        Self::open(bytes, password).map(Some)
     }
 
     /// At least 1.
