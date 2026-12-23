@@ -229,11 +229,12 @@ fn lift_emoji(
     windows: impl Iterator<Item = Window>,
     night: &Night,
 ) -> Vec<(usize, [u8; 3])> {
-    // Room for emoji. A picture as large as the page isn't one, and any number
-    // of them may be stacked.
-    let mut left = index(pixels(image.width())) * index(pixels(image.height())) / 4;
+    // A picture as large as the page isn't an emoji, and any number of them may
+    // be stacked.
+    let page = index(pixels(image.width())) * index(pixels(image.height()));
+    let mut left = page;
     let mut lifted = Vec::new();
-    for window in windows {
+    for window in windows.filter(|window| window.area() < page / 4) {
         if let Some(rest) = left.checked_sub(window.area()) {
             left = rest;
             lift(image, &window, night, &mut lifted);

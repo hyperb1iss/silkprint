@@ -225,6 +225,8 @@ struct Scanner {
     /// Depth inside patterns, masks and glyph programs, whose contents are
     /// vetted but are not page content.
     nested: u32,
+    /// Whether the outermost of these is a glyph.
+    in_glyph: bool,
     vetted: HashSet<u128>,
     refusal: Option<Refusal>,
 }
@@ -244,6 +246,7 @@ impl Scanner {
             marks: Vec::new(),
             clips: Vec::new(),
             nested: 0,
+            in_glyph: false,
             vetted: HashSet::new(),
             refusal: None,
         }
@@ -709,9 +712,11 @@ impl<'a> Device<'a> for Scanner {
             // Not worth remembering: what a glyph draws depends on the resources
             // around it, which its key leaves out.
             if let Glyph::Type3(shape) = &**glyph {
+                let in_glyph = std::mem::replace(&mut self.in_glyph, self.nested == 0);
                 self.nested += 1;
                 shape.interpret(self, props.transform, glyph.transform(), &props.paint);
                 self.nested -= 1;
+                self.in_glyph = in_glyph;
             }
         }
         if self.nested == 0 {
@@ -736,11 +741,12 @@ impl<'a> Device<'a> for Scanner {
             }
             (Ok(()), Image::Raster(_)) => {}
         }
-        if is_raster {
+        // Patterns and masks draw pictures as well, but not where they show.
+        let in_text = self.in_glyph && self.nested == 1;
+        if is_raster && (in_text || self.nested == 0) {
             let size = kurbo::Size::new(f64::from(pixels(width)), f64::from(pixels(height)));
             let area = rect_from(props.transform.transform_rect_bbox(size.to_rect()));
             if let Some(rect) = self.clip().intersect(&area) {
-                let in_text = self.nested > 0;
                 self.images.push(ImageArea { rect, in_text });
                 if !in_text {
                     self.mark(rect, Kind::Image);
