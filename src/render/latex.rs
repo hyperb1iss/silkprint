@@ -424,8 +424,8 @@ impl Tex<'_> {
         match name {
             _ if IGNORED.contains(&name) => Some(String::new()),
             // Layout hints with an argument, and references.
-            "color" | "label" | "tag" | "hspace" | "vspace" | "phantom" | "hphantom"
-            | "vphantom" | "require" | "eqref" | "ref" => {
+            "color" | "label" | "hspace" | "vspace" | "phantom" | "hphantom" | "vphantom"
+            | "require" | "eqref" | "ref" => {
                 self.eat_char('*');
                 self.raw_tokens()?;
                 Some(String::new())
@@ -448,6 +448,13 @@ impl Tex<'_> {
     /// Commands whose argument is text rather than math.
     fn words(&mut self, name: &str) -> Option<String> {
         match name {
+            // The text around it refers to an equation by this.
+            "tag" => {
+                let bare = self.eat_char('*');
+                let tag = self.raw_argument()?;
+                let tag = if bare { tag } else { format!("({tag})") };
+                Some(format!("quad {}", quoted(&tag)))
+            }
             "text" | "textrm" | "textnormal" | "textsf" | "texttt" | "mbox" | "hbox" => {
                 self.raw_argument().map(|text| quoted(&text))
             }
@@ -1152,6 +1159,13 @@ mod tests {
 
     fn typst(latex: &str) -> String {
         convert(latex, &mut Macros::default()).unwrap_or_else(|| "left alone".to_string())
+    }
+
+    #[test]
+    fn equation_numbers_stay() {
+        assert_eq!(typst("x = y \\tag{1}"), "x = y quad \"(1)\"");
+        assert_eq!(typst("x \\tag*{A.2}"), "x quad \"A.2\"");
+        assert_eq!(typst("x \\label{eq:1} \\notag"), "x");
     }
 
     #[test]
