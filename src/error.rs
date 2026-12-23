@@ -15,6 +15,24 @@ pub enum SilkprintError {
         source: io::Error,
     },
 
+    #[error("{name} is {what}, which silkprint can't read as a document")]
+    #[diagnostic(code(silkprint::input::unsupported), help("{hint}"))]
+    UnsupportedInput {
+        name: String,
+        /// The kind of file, with its article: "a ZIP archive".
+        what: String,
+        hint: String,
+    },
+
+    #[error("{name} can't be read as {format}")]
+    #[diagnostic(code(silkprint::input::malformed), help("{message}"))]
+    MalformedInput {
+        name: String,
+        /// The format it claims to be, with its article: "an EPUB book".
+        format: &'static str,
+        message: String,
+    },
+
     #[error("Invalid front matter in document")]
     #[diagnostic(code(silkprint::frontmatter))]
     FrontMatter {

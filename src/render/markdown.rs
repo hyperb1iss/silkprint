@@ -1729,7 +1729,7 @@ fn check_code_block_language(info: &str, warnings: &mut WarningCollector) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use typst::syntax::{SyntaxKind, SyntaxNode};
 
     use super::*;
@@ -2328,6 +2328,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// What goes wrong in the Typst for a document, if anything does.
+    #[cfg(feature = "formats")]
+    pub(crate) fn mistake_in(markdown: &str) -> Option<String> {
+        static FONTS: std::sync::LazyLock<Fonts> = std::sync::LazyLock::new(|| Fonts::load(&[]));
+        let arena = comrak::Arena::new();
+        let root = parse(&arena, markdown);
+        let images = PreparedImages::as_written(&["pic.png"]);
+        let mut warnings = WarningCollector::new();
+        let (markup, _) = emit_typst(root, &test_theme(), &images, &FONTS, &mut warnings);
+        mistake(&markup).map(|problem| format!("{problem} in {markup}"))
     }
 
     /// A syntax error, a comment that hides text, or `evil` as code.

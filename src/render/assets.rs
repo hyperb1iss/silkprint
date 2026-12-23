@@ -43,6 +43,38 @@ impl Assets {
         self.files.get(url.strip_prefix(ASSET_SCHEME)?)
     }
 
+    /// The file behind a URL as a `data:` URI, for output that can't carry
+    /// files alongside. `None` when it isn't an image browsers show.
+    #[cfg(feature = "formats")]
+    pub fn data_uri(&self, url: &str) -> Option<String> {
+        use base64::Engine as _;
+
+        let bytes = self.get(url)?;
+        let kind = match bytes.as_ref() {
+            [0x89, b'P', b'N', b'G', ..] => "png",
+            [0xff, 0xd8, ..] => "jpeg",
+            [b'G', b'I', b'F', ..] => "gif",
+            [
+                b'R',
+                b'I',
+                b'F',
+                b'F',
+                _,
+                _,
+                _,
+                _,
+                b'W',
+                b'E',
+                b'B',
+                b'P',
+                ..,
+            ] => "webp",
+            _ => return None,
+        };
+        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+        Some(format!("data:image/{kind};base64,{data}"))
+    }
+
     pub fn len(&self) -> usize {
         self.files.len()
     }

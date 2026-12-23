@@ -9,6 +9,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use ignore::WalkBuilder;
 
+use crate::render::source::{self, SourceKind};
+
 /// Files past this size are not searched.
 const MAX_GREP_BYTES: u64 = 4 * 1024 * 1024;
 /// Plenty to pick from; past this the query needs narrowing, not more rows.
@@ -54,9 +56,10 @@ pub(super) fn list_dir(root: &Path) -> Vec<Entry> {
 
 /// Whether the reader has something useful to show for this file.
 pub(super) fn is_readable(path: &Path) -> bool {
-    is_markdown_path(path)
-        || crate::render::input::is_csv_path(path)
-        || crate::render::input::is_direct_asset_path(path)
+    matches!(
+        source::by_name(path),
+        Some(SourceKind::Markdown | SourceKind::Csv | SourceKind::Image)
+    )
 }
 
 pub(super) fn is_markdown_path(path: &Path) -> bool {

@@ -5,7 +5,7 @@ use std::time::Instant;
 use tracing::debug;
 
 use silkprint::cli::Cli;
-use silkprint::render::input::read_document_input;
+use silkprint::render::source::{self, Assets, SourceDocument, SourceKind};
 use silkprint::warnings::SilkprintWarning;
 use silkprint::{PaperSize, RenderOptions, ThemeSource};
 
@@ -83,9 +83,15 @@ fn handle_dump_typst(
     Ok(())
 }
 
-fn handle_dump_html(cli: &Cli, input: &str, input_path: &Path) -> miette::Result<()> {
+fn handle_dump_html(
+    cli: &Cli,
+    input: &str,
+    input_path: &Path,
+    assets: &Assets,
+) -> miette::Result<()> {
+    let input = inline_assets(input, assets);
     let (html, warnings) =
-        silkprint::render_to_html_with_path(input, Some(input_path), cli.validate_links)?;
+        silkprint::render_to_html_with_path(&input, Some(input_path), cli.validate_links)?;
 
     if !cli.quiet {
         display_warnings(&warnings);
@@ -114,6 +120,17 @@ fn handle_dump_html(cli: &Cli, input: &str, input_path: &Path) -> miette::Result
     }
 
     Ok(())
+}
+
+/// Replace references to a document's own images with the images themselves,
+/// which is the only way a single HTML file can carry them.
+fn inline_assets(input: &str, assets: &Assets) -> String {
+    assets
+        .urls()
+        .fold(input.to_string(), |body, url| match assets.data_uri(&url) {
+            Some(data) => body.replace(&format!("]({url})"), &format!("]({data})")),
+            None => body,
+        })
 }
 
 #[allow(clippy::too_many_lines)]
@@ -327,9 +344,9 @@ fn stdin_has_document() -> bool {
 
 /// Read the document from standard input. `asked` is whether the user named
 /// it, or we only noticed it.
-fn read_stdin(asked: bool) -> miette::Result<String> {
-    let mut body = String::new();
-    io::stdin().read_to_string(&mut body).map_err(|source| {
+fn read_stdin(asked: bool) -> miette::Result<SourceDocument> {
+    let mut body = Vec::new();
+    io::stdin().read_to_end(&mut body).map_err(|source| {
         silkprint::error::SilkprintError::InputRead {
             path: "standard input".to_string(),
             source,
@@ -338,13 +355,13 @@ fn read_stdin(asked: bool) -> miette::Result<String> {
     if body.is_empty() && !asked {
         crate::require_input(None)?;
     }
-    Ok(body)
+    Ok(source::from_bytes(None, body)?)
 }
 
 pub(crate) fn run_pdf(cli: &Cli, input: Option<PathBuf>) -> miette::Result<()> {
-    let options = build_render_options(cli)?;
+    let mut options = build_render_options(cli)?;
     let asked = input.as_deref() == Some(Path::new(STDIN));
-    let (input_path, input) = if asked || (input.is_none() && stdin_has_document()) {
+    let (input_path, document) = if asked || (input.is_none() && stdin_has_document()) {
         // There is no file name to borrow, so the PDF goes to standard output,
         // unless that would fill the screen with it.
         let writes_pdf = !(cli.check || cli.dump_typst || cli.dump_html);
@@ -357,12 +374,22 @@ pub(crate) fn run_pdf(cli: &Cli, input: Option<PathBuf>) -> miette::Result<()> {
     } else {
         let path = crate::require_input(input)?;
         debug!("reading input: {}", path.display());
-        let body = read_document_input(&path)?.body;
-        (path, body)
+        let document = source::load(&path)?;
+        (path, document)
     };
     // Images in a document from standard input are relative to the current
     // directory, which is what the parent of "-" amounts to.
-    let (input_path, input) = (input_path.as_path(), input.as_str());
+    let input_path = input_path.as_path();
+    let input = document.body.as_str();
+    options.assets = document.assets;
+    // Pages, documents, and notebooks open with their own title. A title page
+    // would show it twice.
+    if matches!(
+        document.kind,
+        SourceKind::Html | SourceKind::Docx | SourceKind::Notebook
+    ) {
+        options.title_page = Some(false);
+    }
 
     if cli.check {
         return handle_check(cli, input, input_path, &options);
@@ -372,7 +399,7 @@ pub(crate) fn run_pdf(cli: &Cli, input: Option<PathBuf>) -> miette::Result<()> {
         return handle_dump_typst(input, input_path, output, &options, cli.quiet);
     }
     if cli.dump_html {
-        return handle_dump_html(cli, input, input_path);
+        return handle_dump_html(cli, input, input_path, &options.assets);
     }
     handle_render(cli, input, input_path, &options)
 }
