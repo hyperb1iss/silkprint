@@ -1021,6 +1021,31 @@ mod reflowing {
     }
 
     #[test]
+    fn announcements_in_large_type_are_not_headings() {
+        let body = "Prose that goes all the way across the page to show how wide it is.";
+        let page = show(
+            72.0,
+            740.0,
+            14.0,
+            "Permission is granted to reproduce the tables of",
+        ) + &show(
+            100.0,
+            724.0,
+            14.0,
+            "this paper solely for use in journalistic or",
+        ) + &show(220.0, 708.0, 14.0, "scholarly works.")
+            + &show(200.0, 660.0, 14.0, "A Title")
+            + &show_lines(72.0, 600.0, &[body; 6]);
+        let markdown = open(pages(&[page]))
+            .reflow()
+            .expect("pages should be readable")
+            .markdown;
+        let expected = "Permission is granted to reproduce the tables of this paper solely for use \
+                        in journalistic or scholarly works.\n\n# A Title\n";
+        assert!(markdown.starts_with(expected), "{markdown}");
+    }
+
+    #[test]
     fn names_below_each_other_are_not_a_paragraph() {
         let names = [
             "Ada Lovelace",

@@ -567,7 +567,7 @@ impl<'a> Draft<'a> {
         if let Some(level) = self.style.heading_level(page, lines, &text, is_stacked) {
             self.indents.clear();
             self.cut = None;
-            self.blocks.push(Block::Heading { level, text });
+            self.title(level, text);
             return;
         }
         if self.resume(first, &text) || self.stack(page, lines, &text, is_stacked) {
@@ -603,6 +603,31 @@ impl<'a> Draft<'a> {
             };
         }
         self.blocks.push(block);
+    }
+
+    /// Adds a line in large type. The short last line of a centered one comes
+    /// separately, and a whole sentence is an announcement and not a title.
+    fn title(&mut self, level: u8, text: String) {
+        match self.blocks.last_mut() {
+            Some(Block::Heading {
+                level: above,
+                text: start,
+            }) if *above == level
+                && text.starts_with(char::is_lowercase)
+                && !ends_sentence(start) =>
+            {
+                self.style.append(start, &text, None);
+            }
+            _ => self.blocks.push(Block::Heading { level, text }),
+        }
+        if let Some(Block::Heading { text, .. }) = self.blocks.last_mut()
+            && text.split_whitespace().count() > 12
+            && text.ends_with('.')
+        {
+            let text = std::mem::take(text);
+            self.blocks.pop();
+            self.blocks.push(Block::Paragraph(text));
+        }
     }
 
     /// Adds `text` to a paragraph that the end of a column cut off, if that is
