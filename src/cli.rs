@@ -20,18 +20,19 @@ const HELP_TEMPLATE: &str = "\
 \x1b[38;2;128;255;234m\x1b[1mOptions:\x1b[0m
 {options}";
 
-/// Read Markdown in your terminal, or render it to a stunning PDF.
+/// Read any document in your terminal, or render it to a stunning PDF.
 #[derive(Debug, Parser)]
 #[command(
     name = "silkprint",
     version,
-    about = "Read Markdown in your terminal, or render it to a stunning PDF",
+    about = "Read any document in your terminal, or render it to a stunning PDF",
     help_template = HELP_TEMPLATE,
 )]
 #[allow(clippy::struct_excessive_bools)]
 pub struct Cli {
-    /// Markdown file. Opens in the terminal reader by default; renders a PDF
-    /// with `-o`/`--output` or the `pdf` subcommand.
+    /// Markdown, HTML, EPUB, Word, Jupyter, CSV, source code, text, or image
+    /// file. Opens in the terminal reader by default; renders a PDF with
+    /// `-o`/`--output` or the `pdf` subcommand.
     pub input: Option<PathBuf>,
 
     /// Theme name or path to .toml file.
@@ -141,19 +142,19 @@ pub struct Cli {
 /// `--dump-typst`/`--open` is present.
 #[derive(Debug, clap::Subcommand)]
 pub enum Command {
-    /// Render the Markdown file to a PDF.
+    /// Render a document to a PDF.
     Pdf {
-        /// Path to the Markdown file to render, or `-` for standard input.
+        /// Path to the document to render, or `-` for standard input.
         input: Option<PathBuf>,
     },
 
-    /// Read a Markdown file in the terminal with full styling.
+    /// Read a document in the terminal with full styling.
     ///
     /// Launches a scrollable TUI in an interactive terminal and emits styled
     /// ANSI when piped or when `--plain` is set.
     #[cfg(feature = "terminal")]
     Read {
-        /// Path to the Markdown file to read.
+        /// Path to the document to read.
         input: Option<PathBuf>,
     },
 }
