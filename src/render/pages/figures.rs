@@ -106,6 +106,8 @@ struct Cluster {
     rect: Rect,
     images: f32,
     shapes: usize,
+    /// How many of the shapes only outline the whole.
+    frames: usize,
     straight: usize,
 }
 
@@ -144,7 +146,10 @@ impl Cluster {
         if self.is_text(lines) {
             return false;
         }
-        if self.shapes >= 3 {
+        // A box around text is no drawing, but an empty one is.
+        let has_text = density > 0.0;
+        let drawn = self.shapes - if has_text { self.frames } else { 0 };
+        if drawn >= 3 {
             return density < CROWDED;
         }
         // Could be a bar chart, but tables are far more common.
@@ -222,6 +227,7 @@ fn clusters(page: (f32, f32), marks: &[Mark]) -> Vec<Cluster> {
             rect: *rect,
             images: 0.0,
             shapes: 0,
+            frames: 0,
             straight: 0,
         });
         cluster.rect = cluster.rect.union(rect);
@@ -231,7 +237,27 @@ fn clusters(page: (f32, f32), marks: &[Mark]) -> Vec<Cluster> {
             Kind::Straight => cluster.straight += 1,
         }
     }
+    for Mark { rect, kind } in marks {
+        let (left, top) = at(rect.x0, rect.y0);
+        let slot = clusters.get_mut(area[top * (cols + 1) + left]);
+        if let Some(cluster) = slot.and_then(Option::as_mut)
+            && *kind == Kind::Shape
+            && is_frame(rect, &cluster.rect)
+        {
+            cluster.frames += 1;
+        }
+    }
     clusters.into_iter().flatten().collect()
+}
+
+/// Whether a mark is the background, the outline, or one edge of the box it's
+/// in. Round corners make curves of all of them.
+fn is_frame(mark: &Rect, whole: &Rect) -> bool {
+    const NEAR: f32 = 4.0;
+    let spans_width = mark.width() > whole.width() - NEAR;
+    let spans_height = mark.height() > whole.height() - NEAR;
+    let is_edge = mark.width().min(mark.height()) < NEAR * 2.0;
+    spans_width && spans_height || is_edge && (spans_width || spans_height)
 }
 
 /// Grows a figure over what surrounds it: labels, such as the numbers on an

@@ -1673,6 +1673,35 @@ mod figures {
         assert!(blue > 300, "{blue} blue pixels");
     }
 
+    /// The outline of a box with rounded corners, `inset` from its edge.
+    fn rounded(inset: f32) -> String {
+        let (left, right) = (60.0 + inset, 510.0 - inset);
+        let (bottom, top) = (600.0 + inset, 730.0 - inset);
+        format!(
+            "{left} {b} m {left} {t} l {left} {top} {l} {top} {l} {top} c {r} {top} l \
+             {right} {top} {right} {t} {right} {t} c {right} {b} l \
+             {right} {bottom} {r} {bottom} {r} {bottom} c {l} {bottom} l \
+             {left} {bottom} {left} {b} {left} {b} c h ",
+            b = bottom + 10.0,
+            t = top - 10.0,
+            l = left + 10.0,
+            r = right - 10.0,
+        )
+    }
+
+    #[test]
+    fn a_rounded_box_is_a_figure_only_when_it_is_empty() {
+        // A fill, an outline, and a thick left edge, which is curved as well.
+        let edge = "61 612 m 60 660 60 670 61 718 c 64 718 l 63 670 63 660 64 612 c h f ";
+        let boxed = format!("0.9 g {}f 0 G {}S {edge}0 g ", rounded(0.0), rounded(0.5));
+        let (_, text) = reflow(boxed.clone() + &show(80.0, 670.0, 10.0, "cargo install"));
+        assert_eq!(text.figures, []);
+        assert!(text.markdown.contains("cargo install"), "{}", text.markdown);
+
+        let (_, text) = reflow(boxed);
+        assert_eq!(text.figures.len(), 1);
+    }
+
     #[test]
     fn tables_and_boxes_around_text_are_not_figures() {
         let mut table = String::from("1 w ");
