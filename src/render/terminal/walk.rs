@@ -10,6 +10,7 @@ use std::collections::HashMap;
 
 use comrak::nodes::{AstNode, ListType, NodeValue, TableAlignment};
 
+use crate::render::image;
 use crate::render::origin::DocumentOrigin;
 use crate::render::semantics::{code_fence_language, wikilink_target};
 use crate::warnings::{SilkprintWarning, WarningCollector};
@@ -502,7 +503,7 @@ impl<'a> Walker<'a, '_> {
             NodeValue::Image(l) => {
                 let mut alt = String::new();
                 collect_text(node, &mut alt);
-                let label = if alt.is_empty() { l.url.clone() } else { alt };
+                let label = image::label(&alt, &l.url);
                 out.push(Span {
                     text: format!("[{label}]"),
                     role: Role::Muted,

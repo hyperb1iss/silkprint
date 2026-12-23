@@ -32,7 +32,7 @@ pub fn file_name(url: &Url) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-fn percent_decode(text: &str) -> String {
+pub(super) fn percent_decode(text: &str) -> String {
     // A form is decoded the same way, once its separators stand for themselves.
     let text = text
         .replace('+', "%2B")

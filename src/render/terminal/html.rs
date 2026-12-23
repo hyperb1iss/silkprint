@@ -16,6 +16,7 @@ use scraper::Html;
 use scraper::node::{Element, Node};
 
 use crate::render::html::tags::{text, too_deep};
+use crate::render::image;
 use crate::render::origin::DocumentOrigin;
 
 use super::model::{
@@ -283,11 +284,7 @@ impl Builder<'_> {
                         },
                     });
                 } else {
-                    let label = if alt.is_empty() {
-                        if src.is_empty() { "image" } else { src }
-                    } else {
-                        alt
-                    };
+                    let label = image::label(alt, src);
                     self.inline.push(Span {
                         text: format!("[{label}]"),
                         role: Role::Muted,

@@ -4,7 +4,7 @@ use scraper::node::Element;
 use scraper::{Html, Selector};
 
 use crate::render::escape::{escape_typst_content, escape_typst_string};
-use crate::render::image::PreparedImages;
+use crate::render::image::{self, PreparedImages};
 
 use super::{Context, tags};
 
@@ -26,13 +26,7 @@ pub(super) fn emit(el: &Element, out: &mut String, images: &PreparedImages, ctx:
     let src = el.attr("src").unwrap_or("");
     let alt = el.attr("alt").unwrap_or("");
     let title = el.attr("title").unwrap_or("");
-    let label = if !title.is_empty() {
-        title
-    } else if !alt.is_empty() {
-        alt
-    } else {
-        src
-    };
+    let label = if title.is_empty() { alt } else { title };
 
     if let Some(typst_path) = images.typst_path(src) {
         let width_arg = parse_width(el)
@@ -52,7 +46,7 @@ pub(super) fn emit(el: &Element, out: &mut String, images: &PreparedImages, ctx:
             );
         }
     } else {
-        emit_placeholder(out, label, ctx);
+        emit_placeholder(out, &image::label(label, src), ctx);
     }
 }
 

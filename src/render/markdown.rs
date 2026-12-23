@@ -738,8 +738,8 @@ fn emit_extracted<'a>(node: &'a AstNode<'a>, extracted: ExtractedNode, ctx: &mut
                     let _ = write!(ctx.out, "#box(image(\"{escaped_path}\", height: 1.1em));");
                 }
             } else {
-                let label = if caption.is_empty() { &url } else { &caption };
-                emit_image_placeholder(ctx, label, standalone);
+                let label = super::image::label(&caption, &url);
+                emit_image_placeholder(ctx, &label, standalone);
             }
         }
 

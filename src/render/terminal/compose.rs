@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::render::image;
 use crate::theme::ResolvedTheme;
 
 use super::caps::{ColorTier, GlyphTier};
@@ -758,7 +759,7 @@ impl Composer<'_> {
             }
             return figure;
         }
-        let label = if alt.text.is_empty() { src } else { &alt.text };
+        let label = image::label(&alt.text, src);
         let muted = Style {
             italic: true,
             ..fg(self.palette.muted)
@@ -768,7 +769,7 @@ impl Composer<'_> {
                 format!("{} ", self.glyphs().image()),
                 fg(self.palette.accent),
             ),
-            Run::text(sanitize(label).into_owned(), muted, alt.link),
+            Run::text(sanitize(&label).into_owned(), muted, alt.link),
         ])]
     }
 

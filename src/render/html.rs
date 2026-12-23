@@ -476,6 +476,8 @@ mod tests {
         // No explicit width attr → image uses natural size (no width param)
         assert!(!result.contains("width:"), "got: {result}");
         assert!(result.contains("image(\"photo.jpg\")"), "got: {result}");
+        // Its address is no caption.
+        assert!(!result.contains("caption"), "got: {result}");
     }
 
     #[test]

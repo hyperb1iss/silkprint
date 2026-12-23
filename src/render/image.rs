@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
@@ -9,6 +10,7 @@ use crate::warnings::{SilkprintWarning, WarningCollector};
 
 use super::assets::Assets;
 use super::paths::{NO_SUCH_FILE, resolve_in_project};
+use super::remote::percent_decode;
 use super::semantics::is_http_url;
 use super::typst::{Fonts, check_snippet};
 
@@ -292,6 +294,23 @@ fn image_extension(src: &str, bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// What to call a picture that isn't shown: its description, or else the name
+/// of its file. Addresses are for programs.
+pub fn label<'a>(description: &'a str, src: &str) -> Cow<'a, str> {
+    if !description.trim().is_empty() {
+        return Cow::Borrowed(description);
+    }
+    if src.starts_with("data:") {
+        return Cow::Borrowed("image");
+    }
+    let path = src.split(['?', '#']).next().unwrap_or_default();
+    let name = path.rsplit(['/', ':']).next().unwrap_or_default();
+    match percent_decode(name) {
+        name if name.trim().is_empty() => Cow::Borrowed("image"),
+        name => Cow::Owned(name),
+    }
+}
+
 pub fn is_remote_image(src: &str) -> bool {
     is_http_url(src)
 }
@@ -383,6 +402,22 @@ mod tests {
 
     use super::*;
     use crate::render::markdown;
+
+    #[test]
+    fn pictures_without_a_description_go_by_their_file_name() {
+        for (description, src, expected) in [
+            ("a cat", "cat.png", "a cat"),
+            ("", "docs/images/two%20cats.png", "two cats.png"),
+            (" ", "https://example.com/a/logo.svg?v=1#x", "logo.svg"),
+            ("", "asset:OEBPS/cover.jpg", "cover.jpg"),
+            ("", "asset:output.png", "output.png"),
+            ("", "data:image/png;base64,iVBORw0KGgo/abc", "image"),
+            ("", "https://example.com/", "image"),
+            ("", "", "image"),
+        ] {
+            assert_eq!(label(description, src), expected, "{src}");
+        }
+    }
 
     #[cfg(feature = "terminal")]
     #[test]
