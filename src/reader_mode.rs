@@ -162,6 +162,7 @@ fn handle_read_source(cli: &Cli, source: ReadSource) -> miette::Result<()> {
                 watch_path: source.watch_path,
                 font_dirs: options.font_dirs.clone(),
                 settings: Some(reader_settings.clone()),
+                ..silkprint::TerminalTuiOptions::default()
             },
         )
         .map_err(|e| silkprint::error::SilkprintError::RenderFailed {

@@ -1,66 +1,22 @@
-//! Box-drawn table rendering for the one-shot terminal renderer.
+//! Table layout.
 //!
-//! Column widths are derived from cell content, capped, and shrunk to fit the
-//! available width. Cells preserve inline styling and wrap across visual table
-//! rows when a column is narrowed.
+//! With color, tables are open: a strong header, one rule, and striped rows
+//! instead of a cage of borders. Without usable fills they fall back to full
+//! box drawing so rows stay separable.
 
-use super::ansi::Renderer;
 use super::caps::GlyphTier;
-use super::layout::{display_width, wrap_spans};
-use super::model::{Align, Span, TableBlock};
-use super::style::{Style, parse_hex};
-use unicode_width::UnicodeWidthChar;
+use super::compose::{Composer, fg};
+use super::layout::{spans_width, wrap};
+use super::lines::{Line, Run};
+use super::model::{Align, Role, Span, TableBlock};
+use super::palette::mix;
+use super::style::Style;
 
-const MAX_COL: usize = 40;
 const MIN_COL: usize = 3;
 
-struct BorderChars {
-    h: &'static str,
-    v: &'static str,
-    tl: &'static str,
-    tm: &'static str,
-    tr: &'static str,
-    ml: &'static str,
-    mm: &'static str,
-    mr: &'static str,
-    bl: &'static str,
-    bm: &'static str,
-    br: &'static str,
-}
+type Cell = Vec<Span>;
 
-fn border_chars(tier: GlyphTier) -> BorderChars {
-    if tier == GlyphTier::Ascii {
-        BorderChars {
-            h: "-",
-            v: "|",
-            tl: "+",
-            tm: "+",
-            tr: "+",
-            ml: "+",
-            mm: "+",
-            mr: "+",
-            bl: "+",
-            bm: "+",
-            br: "+",
-        }
-    } else {
-        BorderChars {
-            h: "\u{2500}",
-            v: "\u{2502}",
-            tl: "\u{250c}",
-            tm: "\u{252c}",
-            tr: "\u{2510}",
-            ml: "\u{251c}",
-            mm: "\u{253c}",
-            mr: "\u{2524}",
-            bl: "\u{2514}",
-            bm: "\u{2534}",
-            br: "\u{2518}",
-        }
-    }
-}
-
-pub(super) fn render(r: &Renderer, table: &TableBlock, width: usize) -> Vec<String> {
+pub(super) fn render(c: &Composer, table: &TableBlock, width: usize) -> Vec<Line> {
     let ncols = table
         .aligns
         .len()
@@ -70,234 +26,163 @@ pub(super) fn render(r: &Renderer, table: &TableBlock, width: usize) -> Vec<Stri
         return Vec::new();
     }
 
-    let mut col_w = vec![0usize; ncols];
-    let mut note = |cells: &[Vec<Span>]| {
-        for (i, cell) in cells.iter().enumerate() {
-            if i < ncols {
-                col_w[i] = col_w[i].max(cell_width(cell).min(MAX_COL));
+    let mut cols = vec![MIN_COL; ncols];
+    for row in std::iter::once(&table.header).chain(&table.rows) {
+        for (col, cell) in cols.iter_mut().zip(row) {
+            *col = (*col).max(spans_width(cell));
+        }
+    }
+    shrink_to_fit(&mut cols, width);
+
+    if c.fills() {
+        open_table(c, table, &cols)
+    } else {
+        boxed_table(c, table, &cols)
+    }
+}
+
+fn open_table(c: &Composer, table: &TableBlock, cols: &[usize]) -> Vec<Line> {
+    let p = *c.palette();
+    let total = cols.iter().sum::<usize>() + cols.len() * 2 + (cols.len() - 1);
+    let rule = |glyph: &str, color| Line::of(vec![Run::decor(glyph.repeat(total), fg(color))]);
+    let gap = Run::decor(" ", Style::default());
+    let mut out = Vec::new();
+
+    if !table.header.is_empty() {
+        out.extend(row_lines(
+            c,
+            &header_cells(table),
+            cols,
+            &table.aligns,
+            &gap,
+        ));
+        out.push(rule(c.glyphs().heavy_rule(), mix(p.page, p.accent, 0.6)));
+    }
+    for (idx, row) in table.rows.iter().enumerate() {
+        let mut lines = row_lines(c, row, cols, &table.aligns, &gap);
+        if idx % 2 == 1 {
+            for line in &mut lines {
+                line.panel(p.stripe, total);
             }
         }
-    };
-    note(&table.header);
-    for row in &table.rows {
-        note(row);
+        out.extend(lines);
     }
-    for w in &mut col_w {
-        *w = (*w).max(MIN_COL);
-    }
-    shrink_to_fit(&mut col_w, width);
-
-    let chars = border_chars(r.glyphs().tier());
-    let border_style = Style {
-        fg: parse_hex(&r.theme().tokens.table.row_border_color)
-            .or_else(|| parse_hex(&r.theme().tokens.horizontal_rule.color)),
-        dim: true,
-        ..Style::default()
-    };
-
-    let mut out = Vec::new();
-    out.push(rule_row(r, &col_w, &chars, border_style, Pos::Top));
-
-    let has_header = !table.header.is_empty();
-    if has_header {
-        out.extend(data_row(
-            r,
-            &table.header,
-            &col_w,
-            &table.aligns,
-            &chars,
-            border_style,
-            true,
-        ));
-        out.push(rule_row(r, &col_w, &chars, border_style, Pos::Mid));
-    }
-    for row in &table.rows {
-        out.extend(data_row(
-            r,
-            row,
-            &col_w,
-            &table.aligns,
-            &chars,
-            border_style,
-            false,
-        ));
-    }
-    out.push(rule_row(r, &col_w, &chars, border_style, Pos::Bottom));
+    out.push(rule(c.glyphs().rule(), p.faint));
     out
 }
 
-#[derive(Clone, Copy)]
-enum Pos {
-    Top,
-    Mid,
-    Bottom,
-}
-
-fn rule_row(r: &Renderer, col_w: &[usize], chars: &BorderChars, style: Style, pos: Pos) -> String {
-    let (left, mid, right) = match pos {
-        Pos::Top => (chars.tl, chars.tm, chars.tr),
-        Pos::Mid => (chars.ml, chars.mm, chars.mr),
-        Pos::Bottom => (chars.bl, chars.bm, chars.br),
+fn boxed_table(c: &Composer, table: &TableBlock, cols: &[usize]) -> Vec<Line> {
+    let ascii = c.glyphs().tier() == GlyphTier::Ascii;
+    let [h, v] = if ascii {
+        ["-", "|"]
+    } else {
+        ["\u{2500}", "\u{2502}"]
     };
-    let mut line = String::from(left);
-    for (i, w) in col_w.iter().enumerate() {
-        line.push_str(&chars.h.repeat(w + 2));
-        line.push_str(if i + 1 == col_w.len() { right } else { mid });
-    }
-    r.paint(&line, style)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn data_row(
-    r: &Renderer,
-    cells: &[Vec<Span>],
-    col_w: &[usize],
-    aligns: &[Align],
-    chars: &BorderChars,
-    border_style: Style,
-    header: bool,
-) -> Vec<String> {
-    let v = r.paint(chars.v, border_style);
-    let rendered_cells: Vec<Vec<CellLine>> = col_w
-        .iter()
-        .enumerate()
-        .map(|(i, w)| {
-            let cell = cells.get(i).map_or([].as_slice(), Vec::as_slice);
-            render_cell_lines(r, cell, *w, header)
-        })
-        .collect();
-    let height = rendered_cells.iter().map(Vec::len).max().unwrap_or(1);
-    let mut rows = Vec::with_capacity(height);
-    for row_idx in 0..height {
-        let mut line = v.clone();
-        for (i, w) in col_w.iter().enumerate() {
-            let align = aligns.get(i).copied().unwrap_or(Align::None);
-            let blank = CellLine::default();
-            let rendered = rendered_cells[i].get(row_idx).unwrap_or(&blank);
-            let pad = w.saturating_sub(rendered.width);
-            let (lpad, rpad) = match align {
-                Align::Right => (pad, 0),
-                Align::Center => (pad / 2, pad - pad / 2),
-                _ => (0, pad),
-            };
-            line.push(' ');
-            line.push_str(&" ".repeat(lpad));
-            line.push_str(&rendered.text);
-            line.push_str(&" ".repeat(rpad));
-            line.push(' ');
-            line.push_str(&v);
+    let border = fg(c.palette().faint);
+    let rule = |left: &str, mid: &str, right: &str| {
+        let segments: Vec<String> = cols.iter().map(|w| h.repeat(w + 2)).collect();
+        let joints = if ascii { ["+"; 3] } else { [left, mid, right] };
+        Line::of(vec![Run::decor(
+            format!("{}{}{}", joints[0], segments.join(joints[1]), joints[2]),
+            border,
+        )])
+    };
+    let bar = Run::decor(v, border);
+    let framed = |cells: &[Cell]| {
+        let mut lines = row_lines(c, cells, cols, &table.aligns, &bar);
+        for line in &mut lines {
+            line.prepend(bar.clone());
+            line.runs.push(bar.clone());
         }
-        rows.push(line);
+        lines
+    };
+
+    let mut out = vec![rule("\u{250c}", "\u{252c}", "\u{2510}")];
+    if !table.header.is_empty() {
+        out.extend(framed(&header_cells(table)));
+        out.push(rule("\u{251c}", "\u{253c}", "\u{2524}"));
     }
-    rows
+    for row in &table.rows {
+        out.extend(framed(row));
+    }
+    out.push(rule("\u{2514}", "\u{2534}", "\u{2518}"));
+    out
 }
 
-#[derive(Default)]
-struct CellLine {
-    text: String,
-    width: usize,
-}
-
-/// Render a cell to styled visual lines.
-fn render_cell_lines(r: &Renderer, cell: &[Span], col_w: usize, header: bool) -> Vec<CellLine> {
-    wrap_cell_lines(cell, col_w, header)
+/// Header cells read as headings: accent colored and bold.
+fn header_cells(table: &TableBlock) -> Vec<Cell> {
+    table
+        .header
         .iter()
-        .map(|line| CellLine {
-            text: r.inline_line(line),
-            width: span_width(line).min(col_w),
+        .map(|cell| {
+            cell.iter()
+                .map(|span| Span {
+                    mods: span.mods.with_bold(),
+                    role: if span.role == Role::Body {
+                        Role::Heading(2)
+                    } else {
+                        span.role
+                    },
+                    ..span.clone()
+                })
+                .collect()
         })
         .collect()
 }
 
-fn wrap_cell_lines(cell: &[Span], col_w: usize, header: bool) -> Vec<Vec<Span>> {
-    let styled: Vec<Span> = if header {
-        cell.iter()
-            .map(|s| Span {
-                mods: s.mods.with_bold(),
-                role: s.role,
-                text: s.text.clone(),
-                link: s.link,
-            })
-            .collect()
-    } else {
-        cell.to_vec()
-    };
-    let mut lines = Vec::new();
-    for line in wrap_spans(&styled, col_w) {
-        lines.extend(split_wide_line(&line, col_w));
-    }
-    if lines.is_empty() {
-        lines.push(Vec::new());
-    }
-    lines
-}
-
-fn split_wide_line(line: &[Span], width: usize) -> Vec<Vec<Span>> {
-    let width = width.max(1);
-    let mut out = Vec::new();
-    let mut current = Vec::new();
-    let mut used = 0usize;
-    for span in line {
-        for ch in span.text.chars() {
-            let ch_width = ch.width().unwrap_or(0);
-            if used > 0 && used + ch_width > width {
-                out.push(std::mem::take(&mut current));
-                used = 0;
+/// One table row as terminal lines, each cell padded by a space on both sides
+/// and `separator` between cells.
+fn row_lines(
+    c: &Composer,
+    cells: &[Cell],
+    cols: &[usize],
+    aligns: &[Align],
+    separator: &Run,
+) -> Vec<Line> {
+    let wrapped: Vec<Vec<Vec<Span>>> = cols
+        .iter()
+        .enumerate()
+        .map(|(idx, width)| {
+            wrap(cells.get(idx).map_or(&[], Vec::as_slice), *width, true)
+                .into_iter()
+                .map(|line| line.spans)
+                .collect()
+        })
+        .collect();
+    let height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
+    (0..height)
+        .map(|row| {
+            let mut runs = Vec::new();
+            for (idx, width) in cols.iter().enumerate() {
+                if idx > 0 {
+                    runs.push(separator.clone());
+                }
+                let spans = wrapped[idx].get(row).map_or(&[][..], Vec::as_slice);
+                let slack = width.saturating_sub(spans_width(spans));
+                let left = match aligns.get(idx) {
+                    Some(Align::Right) => slack,
+                    Some(Align::Center) => slack / 2,
+                    _ => 0,
+                };
+                runs.push(Run::decor(" ".repeat(left + 1), Style::default()));
+                runs.extend(c.runs(spans));
+                runs.push(Run::decor(" ".repeat(slack - left + 1), Style::default()));
             }
-            push_char(&mut current, ch, span);
-            used += ch_width;
-        }
-    }
-    if !current.is_empty() || out.is_empty() {
-        out.push(current);
-    }
-    out
+            Line::of(runs)
+        })
+        .collect()
 }
 
-fn push_char(line: &mut Vec<Span>, ch: char, span: &Span) {
-    let same_style = line.last().is_some_and(|last| {
-        last.role == span.role && last.mods == span.mods && last.link == span.link
-    });
-    if same_style {
-        if let Some(last) = line.last_mut() {
-            last.text.push(ch);
-        }
-    } else {
-        let mut text = String::new();
-        text.push(ch);
-        line.push(Span {
-            text,
-            role: span.role,
-            mods: span.mods,
-            link: span.link,
-        });
-    }
-}
-
-fn span_width(spans: &[Span]) -> usize {
-    spans.iter().map(|s| display_width(&s.text)).sum()
-}
-
-fn cell_width(cell: &[Span]) -> usize {
-    cell.iter().map(|s| display_width(&s.text)).sum()
-}
-
-/// Shrink columns proportionally so the rendered table fits `width`.
-fn shrink_to_fit(col_w: &mut [usize], width: usize) {
-    let overhead = col_w.len() * 3 + 1; // "│ " per col + trailing "│"
-    let budget = width.saturating_sub(overhead).max(col_w.len() * MIN_COL);
-    let mut total: usize = col_w.iter().sum();
+/// Narrow the widest columns first until the table fits `width`.
+fn shrink_to_fit(cols: &mut [usize], width: usize) {
+    let overhead = cols.len() * 3 + 1;
+    let budget = width.saturating_sub(overhead).max(cols.len() * MIN_COL);
+    let mut total: usize = cols.iter().sum();
     while total > budget {
-        // Shrink the widest column by one until we fit.
-        let Some((idx, _)) = col_w
-            .iter()
-            .enumerate()
-            .filter(|(_, w)| **w > MIN_COL)
-            .max_by_key(|(_, w)| **w)
-        else {
+        let Some(widest) = cols.iter_mut().filter(|w| **w > MIN_COL).max() else {
             break;
         };
-        col_w[idx] -= 1;
+        *widest -= 1;
         total -= 1;
     }
 }
@@ -305,13 +190,6 @@ fn shrink_to_fit(col_w: &mut [usize], width: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn lines_text(lines: &[Vec<Span>]) -> Vec<String> {
-        lines
-            .iter()
-            .map(|line| line.iter().map(|span| span.text.as_str()).collect())
-            .collect()
-    }
 
     #[test]
     fn shrink_keeps_minimum() {
@@ -328,33 +206,9 @@ mod tests {
     }
 
     #[test]
-    fn cell_width_sums_spans() {
-        let cell = vec![Span::body("ab"), Span::body("cd")];
-        assert_eq!(cell_width(&cell), 4);
-    }
-
-    #[test]
-    fn wraps_cell_words_instead_of_ellipsizing() {
-        let cell = vec![Span::body("alpha beta gamma")];
-        let lines = wrap_cell_lines(&cell, 6, false);
-
-        assert_eq!(lines_text(&lines), ["alpha", "beta", "gamma"]);
-    }
-
-    #[test]
-    fn splits_unbreakable_cell_words_to_column_width() {
-        let cell = vec![Span::body("abcdefgh")];
-        let lines = wrap_cell_lines(&cell, 3, false);
-
-        assert_eq!(lines_text(&lines), ["abc", "def", "gh"]);
-        assert!(lines.iter().all(|line| span_width(line) <= 3));
-    }
-
-    #[test]
-    fn header_cell_wrapping_preserves_bold_modifier() {
-        let cell = vec![Span::body("alpha beta")];
-        let lines = wrap_cell_lines(&cell, 5, true);
-
-        assert!(lines.iter().flatten().all(|span| span.mods.bold));
+    fn shrink_takes_from_the_widest_column_first() {
+        let mut cols = vec![10, 60];
+        shrink_to_fit(&mut cols, 47);
+        assert_eq!(cols, vec![10, 30]);
     }
 }

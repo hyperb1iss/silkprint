@@ -41,10 +41,20 @@ pub fn walk_with_origin<'a>(
         _marker: std::marker::PhantomData,
     };
 
-    let mut blocks = walker.block_children(root);
+    let mut blocks = Vec::new();
+    let mut source_lines = Vec::new();
+    for child in root.children() {
+        let line = child.data.borrow().sourcepos.start.line;
+        walker.block_node(child, &mut blocks);
+        source_lines.resize(blocks.len(), line);
+    }
+    let end = source_lines.last().copied().unwrap_or(1);
     walker.append_footnotes(&mut blocks);
+    source_lines.resize(blocks.len(), end);
 
     let mut doc = walker.doc;
+    dedupe_anchors(&mut blocks);
+    doc.source_lines = source_lines;
     doc.title = first_heading_text(&blocks);
     doc.outline = build_outline(&blocks);
     doc.blocks = blocks;
@@ -361,36 +371,29 @@ impl<'a> Walker<'a, '_> {
         out: &mut Vec<Span>,
     ) {
         let value = node.data.borrow().value.clone();
+        let plain = |text: String| Span {
+            text,
+            role,
+            mods,
+            link,
+        };
         match value {
-            NodeValue::Text(t) => out.push(Span {
-                text: t.to_string(),
-                role,
-                mods,
-                link,
-            }),
-            NodeValue::SoftBreak => out.push(Span {
-                text: " ".to_string(),
-                role,
-                mods,
-                link,
-            }),
-            NodeValue::LineBreak => out.push(Span {
-                text: "\n".to_string(),
-                role,
-                mods,
-                link,
-            }),
+            NodeValue::Text(t) => out.push(plain(t.to_string())),
+            NodeValue::SoftBreak => out.push(plain(" ".to_string())),
+            NodeValue::LineBreak => out.push(plain("\n".to_string())),
             NodeValue::Strong(_) => self.inline_kids(node, role, mods.with_bold(), link, out),
             NodeValue::Emph(_) => self.inline_kids(node, role, mods.with_italic(), link, out),
             NodeValue::Strikethrough(_) | NodeValue::SpoileredText => {
                 self.inline_kids(node, role, mods.with_strikethrough(), link, out);
             }
             NodeValue::Underline => self.inline_kids(node, role, mods.with_underline(), link, out),
-            NodeValue::Superscript
-            | NodeValue::Subscript
-            | NodeValue::Subtext
-            | NodeValue::Escaped => {
+            NodeValue::Superscript | NodeValue::Subscript => {
+                let up = matches!(value, NodeValue::Superscript);
+                let start = out.len();
                 self.inline_kids(node, role, mods, link, out);
+                for span in &mut out[start..] {
+                    span.text = script(&span.text, up);
+                }
             }
             NodeValue::Highlight => self.inline_kids(node, Role::Highlight, mods, link, out),
             NodeValue::Code(c) => out.push(Span {
@@ -428,28 +431,19 @@ impl<'a> Walker<'a, '_> {
             }),
             NodeValue::FootnoteReference(f) => {
                 let n = self.footnote_number(&f.name);
+                let id = self.doc.add_link(LinkTarget::Anchor(footnote_anchor(n)));
                 out.push(Span {
-                    text: format!("[{n}]"),
-                    role: Role::Muted,
-                    mods,
-                    link,
+                    text: script(&n.to_string(), true),
+                    role: Role::Link,
+                    mods: Mods::default(),
+                    link: Some(id),
                 });
             }
-            NodeValue::ShortCode(s) => out.push(Span {
-                text: s.emoji,
-                role,
-                mods,
-                link,
-            }),
+            NodeValue::ShortCode(s) => out.push(plain(s.emoji)),
             NodeValue::HtmlInline(h) => {
                 if let Some(text) = inline_html_text(&h) {
                     if !text.is_empty() {
-                        out.push(Span {
-                            text,
-                            role,
-                            mods,
-                            link,
-                        });
+                        out.push(plain(text));
                     }
                 } else {
                     self.warnings
@@ -499,6 +493,7 @@ impl<'a> Walker<'a, '_> {
             let n = idx + 1;
             let mut def = self.footnotes.get(name).cloned().unwrap_or_default();
             prefix_footnote_number(&mut def, n);
+            self.doc.anchors.insert(footnote_anchor(n), blocks.len());
             blocks.extend(def);
         }
     }
@@ -542,9 +537,25 @@ fn prefix_footnote_number(blocks: &mut [Block], n: usize) {
     if let Some(Block::Paragraph(spans)) = blocks.first_mut() {
         spans.insert(
             0,
-            Span::new(format!("[{n}] "), Role::Muted, Mods::default()),
+            Span::new(
+                format!("{} ", script(&n.to_string(), true)),
+                Role::Link,
+                Mods::default(),
+            ),
         );
     }
+}
+
+/// Anchor of footnote `n`'s definition.
+fn footnote_anchor(n: usize) -> String {
+    format!("fn-{n}")
+}
+
+/// Unicode super/subscript, or caret/underscore notation when Unicode has no
+/// glyphs for it.
+fn script(text: &str, up: bool) -> String {
+    super::mathunicode::prose_script(text, up)
+        .unwrap_or_else(|| format!("{}{text}", if up { '^' } else { '_' }))
 }
 
 fn first_heading_text(blocks: &[Block]) -> Option<String> {
@@ -554,6 +565,21 @@ fn first_heading_text(blocks: &[Block]) -> Option<String> {
         } => Some(spans_to_text(spans)),
         _ => None,
     })
+}
+
+/// Repeated headings get `-1`, `-2` suffixes, matching GitHub, so every
+/// outline entry has its own anchor.
+fn dedupe_anchors(blocks: &mut [Block]) {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for block in blocks {
+        if let Block::Heading { anchor, .. } = block {
+            let count = seen.entry(anchor.clone()).or_default();
+            if *count > 0 {
+                *anchor = format!("{anchor}-{count}");
+            }
+            *count += 1;
+        }
+    }
 }
 
 fn build_outline(blocks: &[Block]) -> Vec<OutlineItem> {

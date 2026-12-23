@@ -1,0 +1,748 @@
+//! Rasters in the text flow: images, diagrams, and math.
+//!
+//! Worker threads do the slow parts in two steps. *Loading* turns a source
+//! into pixels, whose size layout needs. *Encoding* turns pixels at a cell
+//! size into a terminal protocol, once; scrolling afterwards only moves cells.
+//! Each frame states what it wants to draw and that replaces the encode queue,
+//! so figures that scrolled away are never worked on.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use image::{DynamicImage, GenericImageView, Rgba, RgbaImage, imageops};
+use ratatui::layout::Size;
+use ratatui_image::Resize;
+use ratatui_image::picker::Picker;
+use ratatui_image::sliced::SlicedProtocol;
+
+use crate::render::terminal::lines::{FigureSizes, FigureSource};
+use crate::render::terminal::model::Rgb;
+use crate::theme::ResolvedTheme;
+
+use super::diagrams::{SVG_LIMITS, mermaid_image, raster_svg};
+use super::math::math_image;
+
+/// Name prefix of the worker threads; the panic hook leaves these alone.
+pub(super) const WORKER_NAME: &str = "silkprint-figures";
+/// The kitty placeholder encoding can address this many rows per image.
+const MAX_ROWS: u32 = 297;
+/// Bounds on decoding images from untrusted documents.
+const MAX_IMAGE_DIM: u32 = 8000;
+const MAX_IMAGE_ALLOC: u64 = 256 * 1024 * 1024;
+/// Memory kept for decoded pixels and for encoded figures. The second stays
+/// under the 320 MB kitty and Ghostty give one screen's images, so the
+/// terminal never evicts something we still draw.
+const PIXEL_BUDGET: u64 = 512 * 1024 * 1024;
+const ENCODED_BUDGET: u64 = 192 * 1024 * 1024;
+
+/// Identifies loaded pixels: the source plus everything that shaped them.
+pub(super) type FigureKey = u64;
+
+/// One figure at one size: the unit of encoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct Slot {
+    pub(super) key: FigureKey,
+    pub(super) cols: u16,
+    pub(super) rows: u16,
+    pub(super) page: Rgb,
+}
+
+/// What a figure's pixels depend on besides its source.
+#[derive(Clone)]
+pub(super) struct FigureContext {
+    pub(super) base_dir: Option<PathBuf>,
+    pub(super) theme: Arc<ResolvedTheme>,
+    /// Identity of `theme`, cheap to compare.
+    pub(super) theme_key: u64,
+    pub(super) font_dirs: Arc<[PathBuf]>,
+    pub(super) page: Rgb,
+    pub(super) cell: (u32, u32),
+}
+
+impl FigureContext {
+    pub(super) fn key(&self, source: &FigureSource) -> FigureKey {
+        let mut hasher = DefaultHasher::new();
+        source.hash(&mut hasher);
+        if let FigureSource::Image(src) = source {
+            // A changed file gets a new key, so live reload refreshes it.
+            let path = resolve(src, self.base_dir.as_deref());
+            path.as_ref()
+                .and_then(|path| std::fs::metadata(path).ok())
+                .and_then(|meta| meta.modified().ok())
+                .hash(&mut hasher);
+            path.hash(&mut hasher);
+        } else {
+            (self.theme_key, self.page, self.cell, &self.font_dirs).hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
+    fn load(&self, source: &FigureSource) -> Option<DynamicImage> {
+        match source {
+            FigureSource::Image(src) => load_image(src, self),
+            FigureSource::Mermaid(source) => {
+                mermaid_image(source, &self.theme, self.page, self.cell)
+            }
+            FigureSource::Math(source) => {
+                math_image(source, &self.theme, &self.font_dirs, self.page, self.cell)
+            }
+            FigureSource::Heading { .. } => None,
+        }
+    }
+}
+
+enum Pixels {
+    Loading,
+    Failed,
+    Ready { image: Arc<DynamicImage>, used: u64 },
+}
+
+enum Job {
+    Load(FigureKey, FigureSource, Arc<FigureContext>),
+    Encode(Slot, Arc<DynamicImage>),
+}
+
+enum Done {
+    Loaded(FigureKey, Option<DynamicImage>),
+    Encoded(Slot, Option<SlicedProtocol>),
+}
+
+#[derive(Default)]
+struct Queue {
+    loads: VecDeque<Job>,
+    encodes: VecDeque<Job>,
+    /// Slots a worker is on right now, so frames don't queue them again.
+    encoding: HashSet<Slot>,
+    closed: bool,
+}
+
+#[derive(Default)]
+struct Shared {
+    queue: Mutex<Queue>,
+    wake: Condvar,
+}
+
+impl Shared {
+    fn with<T>(&self, f: impl FnOnce(&mut Queue) -> T) -> T {
+        f(&mut self.queue.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn next(&self) -> Option<Job> {
+        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if queue.closed {
+                return None;
+            }
+            if let Some(job) = queue.encodes.pop_front() {
+                if let Job::Encode(slot, _) = &job {
+                    queue.encoding.insert(*slot);
+                }
+                return Some(job);
+            }
+            if let Some(job) = queue.loads.pop_front() {
+                return Some(job);
+            }
+            queue = self
+                .wake
+                .wait(queue)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+/// What a [`FigureStore::poll`] turned up.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Progress {
+    /// New pixels arrived, so sizes changed and the layout is stale.
+    pub(super) layout: bool,
+    /// Something wanted on screen is now drawable.
+    pub(super) paint: bool,
+}
+
+/// Loads, encodes, and caches every figure the reader draws.
+pub(super) struct FigureStore {
+    picker: Option<Picker>,
+    shared: Arc<Shared>,
+    done: Receiver<Done>,
+    pixels: HashMap<FigureKey, Pixels>,
+    encoded: HashMap<Slot, Option<SlicedProtocol>>,
+    /// Encoded slots, least recently drawn first.
+    recency: VecDeque<Slot>,
+    wanted: Vec<Slot>,
+    tick: u64,
+}
+
+impl FigureStore {
+    pub(super) fn new(picker: Option<Picker>) -> Self {
+        let shared = Arc::new(Shared::default());
+        let (tx, done) = channel();
+        if let Some(picker) = &picker {
+            spawn_workers(picker, &shared, &tx);
+        }
+        Self {
+            picker,
+            shared,
+            done,
+            pixels: HashMap::new(),
+            encoded: HashMap::new(),
+            recency: VecDeque::new(),
+            wanted: Vec::new(),
+            tick: 0,
+        }
+    }
+
+    /// Terminal cell size in pixels.
+    pub(super) fn cell(&self) -> (u32, u32) {
+        self.picker.as_ref().map_or((10, 20), |picker| {
+            let size = picker.font_size();
+            (u32::from(size.width.max(1)), u32::from(size.height.max(1)))
+        })
+    }
+
+    pub(super) fn sizes<'a>(&'a self, context: &'a FigureContext, max_rows: u16) -> Sizes<'a> {
+        Sizes {
+            store: self,
+            context,
+            max_rows,
+            missing: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// Queue sources that layout asked about but nothing has loaded yet.
+    pub(super) fn load(
+        &mut self,
+        missing: Vec<(FigureKey, FigureSource)>,
+        context: &Arc<FigureContext>,
+    ) {
+        for (key, source) in missing {
+            if self.pixels.contains_key(&key) {
+                continue;
+            }
+            self.pixels.insert(key, Pixels::Loading);
+            let job = Job::Load(key, source, Arc::clone(context));
+            self.shared.with(|queue| queue.loads.push_back(job));
+        }
+        self.shared.wake.notify_all();
+    }
+
+    /// Mark these pixels as in use and drop the stalest ones over budget.
+    pub(super) fn retain_used(&mut self, keys: &[FigureKey]) {
+        self.tick += 1;
+        for key in keys {
+            if let Some(Pixels::Ready { used, .. }) = self.pixels.get_mut(key) {
+                *used = self.tick;
+            }
+        }
+        let mut ready: Vec<(u64, FigureKey, u64)> = self
+            .pixels
+            .iter()
+            .filter_map(|(key, pixels)| match pixels {
+                Pixels::Ready { image, used } => Some((*used, *key, pixel_bytes(image))),
+                _ => None,
+            })
+            .collect();
+        let mut total: u64 = ready.iter().map(|(_, _, bytes)| bytes).sum();
+        ready.sort_unstable();
+        for (used, key, bytes) in ready {
+            if total <= PIXEL_BUDGET || used == self.tick {
+                break;
+            }
+            self.pixels.remove(&key);
+            total -= bytes;
+        }
+    }
+
+    /// Give in-flight loads up to `patience` to finish, so documents with quick
+    /// local images open without them popping in.
+    pub(super) fn settle(&mut self, patience: Duration) -> Progress {
+        let deadline = Instant::now() + patience;
+        let mut progress = Progress::default();
+        while self.loading() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.done.recv_timeout(left) {
+                Ok(done) => self.accept(done, &mut progress),
+                Err(_) => break,
+            }
+        }
+        progress
+    }
+
+    /// Take in whatever the workers finished.
+    pub(super) fn poll(&mut self) -> Progress {
+        let mut progress = Progress::default();
+        while let Ok(done) = self.done.try_recv() {
+            self.accept(done, &mut progress);
+        }
+        progress
+    }
+
+    fn accept(&mut self, done: Done, progress: &mut Progress) {
+        match done {
+            Done::Loaded(key, image) => {
+                progress.layout |= image.is_some();
+                let pixels = image.map_or(Pixels::Failed, |image| Pixels::Ready {
+                    image: Arc::new(image),
+                    used: self.tick,
+                });
+                self.pixels.insert(key, pixels);
+            }
+            Done::Encoded(slot, protocol) => {
+                self.shared.with(|queue| queue.encoding.remove(&slot));
+                progress.paint |= self.wanted.contains(&slot);
+                self.encoded.insert(slot, protocol);
+                self.recency.push_back(slot);
+                self.evict();
+            }
+        }
+    }
+
+    fn evict(&mut self) {
+        let cell = self.cell();
+        let mut total: u64 = self
+            .encoded
+            .keys()
+            .map(|slot| slot_bytes(*slot, cell))
+            .sum();
+        while total > ENCODED_BUDGET {
+            let Some(at) = self
+                .recency
+                .iter()
+                .position(|slot| !self.wanted.contains(slot))
+            else {
+                break;
+            };
+            if let Some(slot) = self.recency.remove(at) {
+                self.encoded.remove(&slot);
+                total -= slot_bytes(slot, cell);
+            }
+        }
+    }
+
+    /// Encode everything again, for when the terminal dropped its images.
+    pub(super) fn forget_encoded(&mut self) {
+        self.encoded.clear();
+        self.recency.clear();
+    }
+
+    pub(super) fn loading(&self) -> bool {
+        self.pixels
+            .values()
+            .any(|pixels| matches!(pixels, Pixels::Loading))
+    }
+
+    /// Whether any worker still owes a result.
+    pub(super) fn busy(&self) -> bool {
+        self.loading()
+            || self
+                .shared
+                .with(|queue| !queue.encodes.is_empty() || !queue.encoding.is_empty())
+    }
+
+    // ─── Per frame ───────────────────────────────────────────────
+
+    pub(super) fn begin_frame(&mut self) {
+        self.wanted.clear();
+    }
+
+    /// Ask for a slot. Call in order of urgency.
+    pub(super) fn want(&mut self, slot: Slot) {
+        if self.wanted.contains(&slot) {
+            return;
+        }
+        self.wanted.push(slot);
+        if self.encoded.contains_key(&slot) {
+            self.recency.retain(|other| *other != slot);
+            self.recency.push_back(slot);
+        }
+    }
+
+    pub(super) fn protocol(&self, slot: Slot) -> Option<&SlicedProtocol> {
+        self.encoded.get(&slot).and_then(Option::as_ref)
+    }
+
+    pub(super) fn end_frame(&mut self) {
+        let jobs: Vec<(Slot, Arc<DynamicImage>)> = self
+            .wanted
+            .iter()
+            .filter(|slot| !self.encoded.contains_key(slot))
+            .filter_map(|slot| match self.pixels.get(&slot.key) {
+                Some(Pixels::Ready { image, .. }) => Some((*slot, Arc::clone(image))),
+                _ => None,
+            })
+            .collect();
+        self.shared.with(|queue| {
+            queue.encodes = jobs
+                .into_iter()
+                .filter(|(slot, _)| !queue.encoding.contains(slot))
+                .map(|(slot, image)| Job::Encode(slot, image))
+                .collect();
+        });
+        self.shared.wake.notify_all();
+    }
+}
+
+impl Drop for FigureStore {
+    fn drop(&mut self) {
+        self.shared.with(|queue| queue.closed = true);
+        self.shared.wake.notify_all();
+    }
+}
+
+/// Layout's view of the store: known sizes, plus a note of what's missing.
+pub(super) struct Sizes<'a> {
+    store: &'a FigureStore,
+    context: &'a FigureContext,
+    max_rows: u16,
+    missing: RefCell<Vec<(FigureKey, FigureSource)>>,
+}
+
+impl Sizes<'_> {
+    pub(super) fn into_missing(self) -> Vec<(FigureKey, FigureSource)> {
+        self.missing.into_inner()
+    }
+}
+
+impl FigureSizes for Sizes<'_> {
+    fn cells(&self, source: &FigureSource, max_cols: usize) -> Option<(u16, u16)> {
+        self.store.picker.as_ref()?;
+        if matches!(source, FigureSource::Heading { .. }) {
+            return None;
+        }
+        let key = self.context.key(source);
+        match self.store.pixels.get(&key) {
+            Some(Pixels::Ready { image, .. }) => {
+                // Photos should fit on screen whole; diagrams stay readable
+                // and scroll instead.
+                let max_rows = match source {
+                    FigureSource::Image(_) => u32::from(self.max_rows).clamp(1, MAX_ROWS),
+                    _ => MAX_ROWS,
+                };
+                let max_cols = u32::try_from(max_cols).unwrap_or(u32::MAX);
+                Some(fit(image.dimensions(), self.context.cell, max_cols, max_rows).0)
+            }
+            Some(_) => None,
+            None => {
+                self.missing.borrow_mut().push((key, source.clone()));
+                None
+            }
+        }
+    }
+}
+
+/// Cells and pixels a figure takes: natural size, shrunk to fit, never blown up.
+fn fit(
+    (width, height): (u32, u32),
+    cell: (u32, u32),
+    max_cols: u32,
+    max_rows: u32,
+) -> ((u16, u16), (u32, u32)) {
+    let (width, height) = (u64::from(width.max(1)), u64::from(height.max(1)));
+    let box_w = u64::from(cell.0) * u64::from(max_cols.max(1));
+    let box_h = u64::from(cell.1) * u64::from(max_rows.max(1));
+    let (mut w, mut h) = (width, height);
+    if w > box_w {
+        (w, h) = (box_w, (height * box_w / width).max(1));
+    }
+    if h > box_h {
+        (w, h) = ((width * box_h / height).max(1), box_h);
+    }
+    let cells =
+        |px: u64, unit: u32| u16::try_from(px.div_ceil(u64::from(unit.max(1)))).unwrap_or(u16::MAX);
+    (
+        (cells(w, cell.0), cells(h, cell.1)),
+        (
+            u32::try_from(w).unwrap_or(u32::MAX),
+            u32::try_from(h).unwrap_or(u32::MAX),
+        ),
+    )
+}
+
+fn pixel_bytes(image: &DynamicImage) -> u64 {
+    u64::from(image.width())
+        * u64::from(image.height())
+        * u64::from(image.color().bytes_per_pixel())
+}
+
+fn slot_bytes(slot: Slot, cell: (u32, u32)) -> u64 {
+    u64::from(slot.cols) * u64::from(cell.0) * u64::from(slot.rows) * u64::from(cell.1) * 4
+}
+
+// ─── Workers ─────────────────────────────────────────────────────
+
+fn spawn_workers(picker: &Picker, shared: &Arc<Shared>, tx: &Sender<Done>) {
+    let count = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, 6));
+    for idx in 0..count {
+        let (picker, shared, tx) = (picker.clone(), Arc::clone(shared), tx.clone());
+        let _ = std::thread::Builder::new()
+            .name(format!("{WORKER_NAME}-{idx}"))
+            .spawn(move || {
+                while let Some(job) = shared.next() {
+                    if tx.send(run(&picker, job)).is_err() {
+                        break;
+                    }
+                }
+            });
+    }
+}
+
+/// Run one job. A decoder or renderer that panics on a hostile file costs that
+/// figure, not the reader.
+fn run(picker: &Picker, job: Job) -> Done {
+    match job {
+        Job::Load(key, source, context) => {
+            let image = catch_unwind(AssertUnwindSafe(|| context.load(&source)));
+            Done::Loaded(key, image.ok().flatten())
+        }
+        Job::Encode(slot, image) => {
+            let protocol = catch_unwind(AssertUnwindSafe(|| encode(picker, slot, &image)));
+            Done::Encoded(slot, protocol.ok().flatten())
+        }
+    }
+}
+
+/// Scale the pixels to the slot and hand them to the terminal protocol. The
+/// canvas is exactly the slot's cells, so the protocol never rescales.
+fn encode(picker: &Picker, slot: Slot, image: &DynamicImage) -> Option<SlicedProtocol> {
+    let font = picker.font_size();
+    let cell = (u32::from(font.width.max(1)), u32::from(font.height.max(1)));
+    let (_, (width, height)) = fit(
+        image.dimensions(),
+        cell,
+        u32::from(slot.cols),
+        u32::from(slot.rows),
+    );
+    let Rgb(r, g, b) = slot.page;
+    let mut canvas = RgbaImage::from_pixel(
+        u32::from(slot.cols) * cell.0,
+        u32::from(slot.rows) * cell.1,
+        Rgba([r, g, b, 255]),
+    );
+    if image.dimensions() == (width, height) {
+        imageops::overlay(&mut canvas, &image.to_rgba8(), 0, 0);
+    } else {
+        let scaled = image.resize_exact(width, height, imageops::FilterType::Triangle);
+        imageops::overlay(&mut canvas, &scaled.to_rgba8(), 0, 0);
+    }
+    SlicedProtocol::new_with_resize(
+        picker,
+        canvas.into(),
+        Size::new(slot.cols, slot.rows),
+        Resize::Fit(None),
+    )
+    .ok()
+}
+
+// ─── Image files ─────────────────────────────────────────────────
+
+fn load_image(src: &str, context: &FigureContext) -> Option<DynamicImage> {
+    let bytes = if crate::render::image::is_remote_image(src) {
+        crate::render::image::fetch_remote_image(src).ok()?.0
+    } else {
+        std::fs::read(resolve(src, context.base_dir.as_deref())?).ok()?
+    };
+    if is_svg(src, &bytes) {
+        return raster_svg(&bytes, Rgb(255, 255, 255), SVG_LIMITS);
+    }
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_DIM);
+    limits.max_image_height = Some(MAX_IMAGE_DIM);
+    limits.max_alloc = Some(MAX_IMAGE_ALLOC);
+    reader.limits(limits);
+    reader.decode().ok()
+}
+
+/// Remote badges often serve SVG without saying so in the URL.
+fn is_svg(src: &str, bytes: &[u8]) -> bool {
+    let named = src
+        .split(['?', '#'])
+        .next()
+        .and_then(|path| path.rsplit('.').next())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));
+    let head = &bytes[..bytes.len().min(512)];
+    named || String::from_utf8_lossy(head).contains("<svg")
+}
+
+/// Resolve a local image path, jailed to the document's directory.
+///
+/// Untrusted documents must not read arbitrary files, so absolute paths are
+/// rejected and the canonicalized target (which resolves `..` and symlinks)
+/// must stay within the canonicalized base directory.
+fn resolve(src: &str, base: Option<&Path>) -> Option<PathBuf> {
+    if Path::new(src).is_absolute() || crate::render::image::is_remote_image(src) {
+        return None;
+    }
+    let base = base?.canonicalize().ok()?;
+    let target = base.join(src).canonicalize().ok()?;
+    target.starts_with(&base).then_some(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CELL: (u32, u32) = (10, 20);
+
+    fn context(base_dir: Option<PathBuf>) -> Arc<FigureContext> {
+        Arc::new(FigureContext {
+            base_dir,
+            theme: Arc::new(super::super::load_theme_or_default("silk-light")),
+            theme_key: 1,
+            font_dirs: Arc::from([]),
+            page: Rgb(255, 255, 255),
+            cell: CELL,
+        })
+    }
+
+    fn wait(store: &mut FigureStore) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while store.busy() && Instant::now() < deadline {
+            store.poll();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        store.poll();
+    }
+
+    fn png(dir: &Path, name: &str, width: u32, height: u32) {
+        RgbaImage::from_pixel(width, height, Rgba([255, 0, 128, 255]))
+            .save(dir.join(name))
+            .expect("write png");
+    }
+
+    #[test]
+    fn figures_keep_natural_size_and_only_ever_shrink() {
+        assert_eq!(fit((100, 100), CELL, 40, 50).0, (10, 5));
+        assert_eq!(fit((800, 200), CELL, 40, 50).0, (40, 5));
+        assert_eq!(fit((400, 4000), CELL, 80, 30).0, (6, 30));
+        assert_eq!(fit((1, 1), CELL, 80, 30).0, (1, 1));
+        assert_eq!(fit((0, 0), CELL, 0, 0).0, (1, 1));
+    }
+
+    #[test]
+    fn a_figure_loads_then_encodes_at_exactly_its_slot() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        png(dir.path(), "a.png", 205, 90);
+        let context = context(Some(dir.path().to_path_buf()));
+        let source = FigureSource::Image("a.png".to_string());
+        let mut store = FigureStore::new(Some(Picker::halfblocks()));
+
+        let sizes = store.sizes(&context, 40);
+        assert_eq!(sizes.cells(&source, 80), None, "not loaded yet");
+        let missing = sizes.into_missing();
+        store.load(missing, &context);
+        assert!(store.settle(Duration::from_secs(20)).layout);
+
+        let (cols, rows) = store.sizes(&context, 40).cells(&source, 80).expect("size");
+        assert_eq!((cols, rows), (21, 5));
+
+        let slot = Slot {
+            key: context.key(&source),
+            cols,
+            rows,
+            page: context.page,
+        };
+        store.begin_frame();
+        store.want(slot);
+        store.end_frame();
+        wait(&mut store);
+        let size = store.protocol(slot).expect("encoded").size();
+        assert_eq!((size.width, size.height), (cols, rows));
+    }
+
+    #[test]
+    fn each_frame_replaces_the_encode_queue() {
+        let mut store = FigureStore::new(Some(Picker::halfblocks()));
+        store.shared.with(|queue| queue.closed = true);
+        store.shared.wake.notify_all();
+        let slots: Vec<Slot> = (0..3)
+            .map(|key| Slot {
+                key,
+                cols: 1,
+                rows: 1,
+                page: Rgb(0, 0, 0),
+            })
+            .collect();
+        for slot in &slots {
+            store.pixels.insert(
+                slot.key,
+                Pixels::Ready {
+                    image: Arc::new(DynamicImage::new_rgba8(1, 1)),
+                    used: 0,
+                },
+            );
+        }
+        let queued = |store: &FigureStore| store.shared.with(|queue| queue.encodes.len());
+
+        store.begin_frame();
+        store.want(slots[0]);
+        store.want(slots[1]);
+        store.end_frame();
+        assert_eq!(queued(&store), 2);
+
+        store.begin_frame();
+        store.want(slots[2]);
+        store.end_frame();
+        assert_eq!(queued(&store), 1, "figures that scrolled away are dropped");
+    }
+
+    #[test]
+    fn unloadable_figures_fall_back_and_are_not_retried() {
+        let context = context(None);
+        let source = FigureSource::Image("missing.png".to_string());
+        let mut store = FigureStore::new(Some(Picker::halfblocks()));
+        let sizes = store.sizes(&context, 40);
+        sizes.cells(&source, 80);
+        let missing = sizes.into_missing();
+        store.load(missing, &context);
+        store.settle(Duration::from_secs(20));
+
+        let sizes = store.sizes(&context, 40);
+        assert_eq!(sizes.cells(&source, 80), None);
+        assert!(sizes.into_missing().is_empty());
+    }
+
+    #[test]
+    fn without_graphics_every_figure_is_text() {
+        let store = FigureStore::new(None);
+        let context = context(None);
+        let sizes = store.sizes(&context, 40);
+        assert_eq!(sizes.cells(&FigureSource::Math("x".into()), 80), None);
+        assert!(sizes.into_missing().is_empty(), "nothing to load either");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_images_stay_inside_the_document_directory() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let docs = root.path().join("docs");
+        std::fs::create_dir(&docs).expect("mkdir");
+        png(root.path(), "secret.png", 1, 1);
+        png(&docs, "ok.png", 1, 1);
+        std::os::unix::fs::symlink(root.path().join("secret.png"), docs.join("link.png"))
+            .expect("symlink");
+
+        assert!(resolve("ok.png", Some(&docs)).is_some());
+        assert!(resolve("../secret.png", Some(&docs)).is_none());
+        assert!(resolve("link.png", Some(&docs)).is_none());
+        assert!(resolve("/etc/passwd", Some(&docs)).is_none());
+        assert!(resolve("ok.png", None).is_none());
+    }
+
+    #[test]
+    fn svg_is_recognized_by_content_when_the_url_hides_it() {
+        assert!(is_svg(
+            "https://img.shields.io/badge/a-b",
+            b"<svg xmlns=\"x\">"
+        ));
+        assert!(is_svg("logo.SVG?raw=1", b""));
+        assert!(!is_svg("photo.png", b"\x89PNG"));
+    }
+}

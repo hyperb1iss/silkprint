@@ -9,18 +9,35 @@ use crate::RenderOptions;
 use crate::theme::ResolvedTheme;
 
 use super::super::model::Rgb;
-use super::diagrams::{MATH_RASTER_LIMITS, raster_svg_to_image};
+use super::diagrams::{RasterLimits, raster_svg, text_px};
 
 const MAX_MATH_BYTES: usize = 16 * 1024;
+/// Display math reads best a little larger than the text around it.
+const MATH_SCALE: f32 = 1.35;
 
-pub fn math_image(
+pub(super) fn math_image(
     source: &str,
     theme: &ResolvedTheme,
     font_dirs: &[PathBuf],
     bg: Rgb,
+    cell: (u32, u32),
 ) -> Option<DynamicImage> {
     let svg = math_svg(source, theme, font_dirs, bg)?;
-    raster_svg_to_image(svg.as_bytes(), bg, MATH_RASTER_LIMITS)
+    raster_svg(svg.as_bytes(), bg, limits(theme, cell))
+}
+
+fn limits(theme: &ResolvedTheme, cell: (u32, u32)) -> RasterLimits {
+    let body = theme
+        .tokens
+        .font_sizes
+        .body
+        .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+        .parse::<f32>()
+        .unwrap_or(11.0);
+    RasterLimits {
+        scale: text_px(cell) * MATH_SCALE / body.max(1.0),
+        max_dim: 5000.0,
+    }
 }
 
 fn math_svg(source: &str, theme: &ResolvedTheme, font_dirs: &[PathBuf], bg: Rgb) -> Option<String> {
@@ -78,6 +95,8 @@ mod tests {
     use image::GenericImageView;
     use std::fmt::Write as _;
 
+    const CELL: (u32, u32) = (10, 20);
+
     fn theme() -> ResolvedTheme {
         let mut warnings = WarningCollector::new();
         theme::load_theme(
@@ -89,14 +108,16 @@ mod tests {
 
     #[test]
     fn renders_display_math_to_image() {
-        let image = math_image("E = m c^2", &theme(), &[], Rgb(255, 255, 255)).expect("image");
+        let image =
+            math_image("E = m c^2", &theme(), &[], Rgb(255, 255, 255), CELL).expect("image");
         assert!(image.width() > 0);
         assert!(image.height() > 0);
     }
 
     #[test]
     fn math_raster_uses_natural_size_not_diagram_target_width() {
-        let image = math_image("E = m c^2", &theme(), &[], Rgb(255, 255, 255)).expect("image");
+        let image =
+            math_image("E = m c^2", &theme(), &[], Rgb(255, 255, 255), CELL).expect("image");
         assert!(
             image.width() < 1000,
             "simple math should keep natural width, got {}px",
@@ -109,7 +130,7 @@ mod tests {
         let theme = theme();
         let bg = Rgb(255, 255, 255);
         let source = "sum_(i=1)^n i = (n(n+1))/2";
-        let terminal = math_image(source, &theme, &[], bg).expect("terminal math");
+        let terminal = math_image(source, &theme, &[], bg, CELL).expect("terminal math");
         let pdf_contract = pdf_contract_image(source, &theme, &[], bg).expect("pdf contract math");
 
         assert_eq!(terminal.dimensions(), pdf_contract.dimensions());
@@ -121,13 +142,14 @@ mod tests {
 
     #[test]
     fn rejects_oversized_or_dollar_containing_math() {
-        assert!(math_image("$bad$", &theme(), &[], Rgb(255, 255, 255)).is_none());
+        assert!(math_image("$bad$", &theme(), &[], Rgb(255, 255, 255), CELL).is_none());
         assert!(
             math_image(
                 &"x".repeat(MAX_MATH_BYTES + 1),
                 &theme(),
                 &[],
                 Rgb(255, 255, 255),
+                CELL,
             )
             .is_none()
         );
@@ -141,7 +163,7 @@ mod tests {
     ) -> Option<DynamicImage> {
         let typst_source = pdf_contract_source(source, theme, font_dirs, bg);
         let svg = compile_svg(&typst_source, theme, font_dirs)?;
-        raster_svg_to_image(svg.as_bytes(), bg, MATH_RASTER_LIMITS)
+        raster_svg(svg.as_bytes(), bg, limits(theme, CELL))
     }
 
     fn pdf_contract_source(

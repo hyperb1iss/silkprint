@@ -7,13 +7,16 @@
 
 pub mod ansi;
 pub mod caps;
+pub mod compose;
 pub mod config;
 pub mod glyphs;
 pub mod highlight;
 pub mod html;
 pub mod layout;
+pub mod lines;
 pub mod mathunicode;
 pub mod model;
+pub mod palette;
 pub mod style;
 pub mod table;
 pub mod tui;

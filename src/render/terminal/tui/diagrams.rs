@@ -26,43 +26,46 @@ static FONTDB: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
     Arc::new(fontdb)
 });
 
-/// Render diagrams wide enough to be crisp and fill a modern terminal; tall
-/// ones are scrolled through rather than shrunk.
-const TARGET_WIDTH_PX: f32 = 1400.0;
 /// Reject oversized mermaid input and cap the rasterized output dimensions so
 /// untrusted documents can't drive unbounded render/allocation work.
 const MAX_MERMAID_BYTES: usize = 32 * 1024;
-const MAX_RASTER_DIM: f32 = 4000.0;
+/// Mermaid's own label size. Diagrams are scaled so labels match the
+/// terminal's text.
+const MERMAID_FONT_PX: f32 = 14.0;
 
 #[derive(Clone, Copy)]
 pub(super) struct RasterLimits {
-    target_width: Option<f32>,
-    scale: f32,
-    max_dim: f32,
-    max_scale: f32,
+    pub(super) scale: f32,
+    pub(super) max_dim: f32,
 }
 
-pub(super) const MERMAID_RASTER_LIMITS: RasterLimits = RasterLimits {
-    target_width: Some(TARGET_WIDTH_PX),
+pub(super) const SVG_LIMITS: RasterLimits = RasterLimits {
     scale: 1.0,
-    max_dim: MAX_RASTER_DIM,
-    max_scale: 8.0,
-};
-
-pub(super) const MATH_RASTER_LIMITS: RasterLimits = RasterLimits {
-    target_width: None,
-    scale: 1.0,
-    max_dim: 5000.0,
-    max_scale: 1.0,
+    max_dim: 4000.0,
 };
 
 /// Render a mermaid source to a rasterized image, or `None` on failure.
-pub fn mermaid_image(source: &str, theme: &ResolvedTheme, bg: Rgb) -> Option<DynamicImage> {
+pub(super) fn mermaid_image(
+    source: &str,
+    theme: &ResolvedTheme,
+    bg: Rgb,
+    cell: (u32, u32),
+) -> Option<DynamicImage> {
     if source.len() > MAX_MERMAID_BYTES {
         return None;
     }
     let svg = crate::render::mermaid::render_one(source, theme).ok()?;
-    raster_svg_to_image(&svg, bg, MERMAID_RASTER_LIMITS)
+    let limits = RasterLimits {
+        scale: text_px(cell) / MERMAID_FONT_PX,
+        ..SVG_LIMITS
+    };
+    raster_svg(&svg, bg, limits)
+}
+
+/// Font size, in pixels, that sits level with the terminal's own text: about
+/// two thirds of a cell's height.
+pub(super) fn text_px(cell: (u32, u32)) -> f32 {
+    f32::from(u16::try_from(cell.1).unwrap_or(20)) * 0.68
 }
 
 // SVG sizing is f32 metrics mapped onto integer pixel dimensions.
@@ -72,11 +75,7 @@ pub fn mermaid_image(source: &str, theme: &ResolvedTheme, bg: Rgb) -> Option<Dyn
     clippy::cast_precision_loss,
     clippy::as_conversions
 )]
-pub(super) fn raster_svg_to_image(
-    svg: &[u8],
-    bg: Rgb,
-    limits: RasterLimits,
-) -> Option<DynamicImage> {
+pub(super) fn raster_svg(svg: &[u8], bg: Rgb, limits: RasterLimits) -> Option<DynamicImage> {
     let options = usvg::Options {
         fontdb: FONTDB.clone(),
         ..usvg::Options::default()
@@ -85,11 +84,8 @@ pub(super) fn raster_svg_to_image(
     let tree = usvg::Tree::from_data(svg, &options).ok()?;
     let size = tree.size();
     let (sw, sh) = (size.width().max(1.0), size.height().max(1.0));
-    let target_scale = limits.target_width.map_or(limits.scale, |width| width / sw);
-    let max_dim_scale = (limits.max_dim / sw).min(limits.max_dim / sh).max(0.01);
-    let scale = target_scale
-        .min(max_dim_scale)
-        .clamp(0.01, limits.max_scale);
+    let largest = (limits.max_dim / sw).min(limits.max_dim / sh);
+    let scale = limits.scale.min(largest).max(0.01);
     let width = (sw * scale).ceil().max(1.0) as u32;
     let height = (sh * scale).ceil().max(1.0) as u32;
 

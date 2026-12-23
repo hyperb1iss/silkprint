@@ -1,0 +1,652 @@
+//! One open document: its content, its layout at the current size, and where
+//! the reader is in it.
+
+use std::collections::{BTreeMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::render::origin::DocumentOrigin;
+use crate::render::terminal::caps::ColorTier;
+use crate::render::terminal::compose::{Column, ComposeOptions, compose, compose_source};
+use crate::render::terminal::glyphs::Glyphs;
+use crate::render::terminal::highlight::highlight_block;
+use crate::render::terminal::layout::sanitize;
+use crate::render::terminal::lines::LaidOut;
+use crate::render::terminal::model::{Block, RenderedDoc, Role, Span, SyntaxRole};
+use crate::warnings::WarningCollector;
+
+use super::figures::{FigureContext, FigureKey, FigureStore};
+use super::find::{Match, find};
+
+/// A place in a document that survives relayout: a block and how far into it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Position {
+    pub block: usize,
+    pub offset: usize,
+}
+
+/// A document left behind in the back/forward history.
+#[derive(Debug, Clone)]
+pub(super) struct Visit {
+    /// `None` when the text came from nowhere we could read again, such as a
+    /// pipe.
+    pub(super) origin: Option<DocumentOrigin>,
+    /// The text itself, kept only when there is no origin.
+    pub(super) body: Option<String>,
+    pub(super) base_dir: Option<PathBuf>,
+    pub(super) position: Position,
+}
+
+/// Where to go once the document has a layout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Jump {
+    Position(Position),
+    Anchor(String),
+    Block(usize),
+    /// A 1-based line of the source file.
+    SourceLine(usize),
+}
+
+/// Rendered, or as written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum View {
+    Rendered,
+    Source,
+}
+
+/// Everything layout depends on besides the document itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct LayoutKey {
+    pub(super) width: usize,
+    pub(super) height: usize,
+    pub(super) measure: usize,
+    pub(super) theme: u64,
+}
+
+#[derive(Default)]
+pub(super) struct Search {
+    pub(super) query: String,
+    pub(super) matches: Vec<Match>,
+    pub(super) current: usize,
+}
+
+/// A document as opened, before layout.
+pub(super) struct Opened {
+    pub(super) body: String,
+    pub(super) origin: Option<DocumentOrigin>,
+    pub(super) path: Option<PathBuf>,
+    pub(super) base_dir: Option<PathBuf>,
+}
+
+pub(super) struct TabState {
+    pub(super) doc: RenderedDoc,
+    pub(super) source: String,
+    /// `source` with syntax roles, made the first time it is shown.
+    highlighted: Option<Vec<Vec<Span>>>,
+    pub(super) title: String,
+    /// Words in the source, for estimating reading time.
+    pub(super) words: usize,
+    pub(super) view: View,
+    pub(super) layout: LaidOut,
+    /// Pixels behind each of `layout.figures`.
+    pub(super) figure_keys: Vec<FigureKey>,
+    laid_out_for: Option<LayoutKey>,
+    pub(super) scroll: usize,
+    /// The block a jump went to, and the scroll position it gave. Near the end
+    /// of a document that block may be well below the top of the screen, and
+    /// it's still the one being read until the page moves.
+    landed: Option<(usize, usize)>,
+    pub(super) height: usize,
+    pub(super) folds: BTreeMap<usize, bool>,
+    pub(super) search: Search,
+    /// Outline entry selected with the keyboard while the sidebar has focus.
+    pub(super) outline_cursor: usize,
+    /// Blocks the last live reload added or changed.
+    pub(super) changed: HashSet<usize>,
+    pub(super) base_dir: Option<PathBuf>,
+    pub(super) path: Option<PathBuf>,
+    pub(super) origin: Option<DocumentOrigin>,
+    pub(super) back: Vec<Visit>,
+    pub(super) forward: Vec<Visit>,
+    pub(super) jump: Option<Jump>,
+}
+
+impl TabState {
+    pub(super) fn new(opened: Opened) -> Self {
+        let mut tab = Self {
+            doc: RenderedDoc::default(),
+            source: String::new(),
+            highlighted: None,
+            title: String::new(),
+            words: 0,
+            view: View::Rendered,
+            layout: LaidOut::default(),
+            figure_keys: Vec::new(),
+            laid_out_for: None,
+            scroll: 0,
+            landed: None,
+            height: 1,
+            folds: BTreeMap::new(),
+            search: Search::default(),
+            outline_cursor: 0,
+            changed: HashSet::new(),
+            base_dir: None,
+            path: None,
+            origin: None,
+            back: Vec::new(),
+            forward: Vec::new(),
+            jump: None,
+        };
+        tab.show(opened);
+        tab
+    }
+
+    /// Replace the document, starting at its top. History is kept.
+    pub(super) fn show(&mut self, opened: Opened) {
+        self.origin = opened
+            .origin
+            .or_else(|| opened.path.clone().map(DocumentOrigin::local));
+        self.path = opened.path;
+        self.base_dir = opened.base_dir;
+        self.view = View::Rendered;
+        self.folds.clear();
+        self.search = Search::default();
+        self.changed.clear();
+        self.scroll = 0;
+        self.landed = None;
+        self.outline_cursor = 0;
+        self.parse(opened.body);
+    }
+
+    /// Take new content for the same document, keeping the reader's place and
+    /// noting which blocks are new.
+    pub(super) fn update(&mut self, body: String) {
+        if body == self.source {
+            return;
+        }
+        let before: HashSet<u64> = self.doc.blocks.iter().map(block_fingerprint).collect();
+        self.parse(body);
+        self.changed = self
+            .doc
+            .blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, block)| !before.contains(&block_fingerprint(block)))
+            .map(|(idx, _)| idx)
+            .collect();
+    }
+
+    fn parse(&mut self, body: String) {
+        let arena = comrak::Arena::new();
+        let root = crate::render::markdown::parse(&arena, &body);
+        let mut warnings = WarningCollector::new();
+        crate::render::markdown::check_content(root, &mut warnings);
+        self.doc = crate::render::terminal::walk::walk_with_origin(
+            root,
+            &mut warnings,
+            self.origin.as_ref(),
+        );
+        let fallback = self
+            .path
+            .as_deref()
+            .and_then(|path| path.file_name())
+            .map_or_else(
+                || "untitled".to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+        self.title = sanitize(self.doc.title.as_deref().unwrap_or(&fallback)).into_owned();
+        self.words = body.split_whitespace().count();
+        self.source = body;
+        self.highlighted = None;
+        self.folds.retain(|idx, _| *idx < self.doc.blocks.len());
+        self.invalidate();
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        self.laid_out_for = None;
+    }
+
+    // ─── Layout ──────────────────────────────────────────────────
+
+    /// Lay out for `key` if anything changed, keeping the reader's place.
+    /// Returns whether it did.
+    pub(super) fn ensure_layout(
+        &mut self,
+        key: LayoutKey,
+        context: &Arc<FigureContext>,
+        figures: &mut FigureStore,
+        glyphs: Glyphs,
+    ) -> bool {
+        self.height = key.height.max(1);
+        if self.laid_out_for == Some(key) {
+            return false;
+        }
+        let position = self.position();
+        let landed = self.landed_block();
+        let max_rows = u16::try_from(key.height.saturating_sub(3).max(8)).unwrap_or(u16::MAX);
+        let sizes = figures.sizes(context, max_rows);
+        let options = ComposeOptions {
+            width: key.width,
+            measure: key.measure,
+            column: Column::Center,
+            color: ColorTier::TrueColor,
+            glyphs,
+            figures: &sizes,
+            folds: &self.folds,
+            split_words: true,
+        };
+        self.layout = match self.view {
+            View::Rendered => compose(&self.doc, &context.theme, &options),
+            View::Source => {
+                let code = self
+                    .highlighted
+                    .get_or_insert_with(|| highlight_source(&self.source));
+                compose_source(code, &context.theme, &options)
+            }
+        };
+        let missing = sizes.into_missing();
+        self.figure_keys = self
+            .layout
+            .figures
+            .iter()
+            .map(|figure| context.key(&figure.source))
+            .collect();
+        figures.load(missing, context);
+        figures.retain_used(&self.figure_keys);
+        self.laid_out_for = Some(key);
+
+        self.go_to(position);
+        self.landed = landed.map(|block| (block, self.scroll));
+        self.refresh_matches();
+        if let Some(jump) = self.jump.take() {
+            self.jump_to(&jump);
+        }
+        true
+    }
+
+    pub(super) fn max_scroll(&self) -> usize {
+        self.layout.lines.len().saturating_sub(self.height)
+    }
+
+    pub(super) fn scroll_to(&mut self, line: usize) {
+        self.scroll = line.min(self.max_scroll());
+    }
+
+    pub(super) fn position(&self) -> Position {
+        let Some(block) = self.layout.block_at(self.scroll) else {
+            return Position::default();
+        };
+        Position {
+            block,
+            offset: self.scroll - self.layout.blocks[block].start,
+        }
+    }
+
+    pub(super) fn go_to(&mut self, position: Position) {
+        let line = self
+            .layout
+            .blocks
+            .get(position.block)
+            .map_or(self.scroll, |range| {
+                // A block that shrank must not push us into the next one. The
+                // blank line after it still counts as its own.
+                range.start + position.offset.min(range.len() + 1)
+            });
+        let top = position == Position::default();
+        self.scroll_to(if top { 0 } else { line });
+    }
+
+    /// Resolve a jump against the current layout. `false` if it leads nowhere.
+    pub(super) fn jump_to(&mut self, jump: &Jump) -> bool {
+        match jump {
+            Jump::Position(position) => self.go_to(*position),
+            Jump::Block(block) => self.go_to_block(*block),
+            Jump::Anchor(anchor) => {
+                let Some(block) = self.doc.anchor_block(anchor.trim_start_matches('#')) else {
+                    return false;
+                };
+                self.go_to_block(block);
+            }
+            Jump::SourceLine(line) => {
+                let block = self.block_at_source_line(*line);
+                self.go_to_block(block);
+            }
+        }
+        true
+    }
+
+    /// Bring a block of the rendered document to the top, unfolding whatever
+    /// hides it.
+    pub(super) fn go_to_block(&mut self, block: usize) {
+        if self.view == View::Source {
+            let line = self.source_line_of(block);
+            self.scroll_to(self.layout.blocks.get(line).map_or(0, |range| range.start));
+        } else if self.reveal(block) {
+            self.invalidate();
+            self.jump = Some(Jump::Block(block));
+        } else if let Some(range) = self.layout.blocks.get(block) {
+            self.scroll_to(range.start.saturating_sub(1));
+        }
+        self.landed = Some((block, self.scroll));
+    }
+
+    fn landed_block(&self) -> Option<usize> {
+        self.landed
+            .filter(|(_, scroll)| *scroll == self.scroll)
+            .map(|(block, _)| block)
+    }
+
+    // ─── Source mapping ──────────────────────────────────────────
+
+    /// 0-based source line where a rendered block starts.
+    fn source_line_of(&self, block: usize) -> usize {
+        self.doc
+            .source_lines
+            .get(block)
+            .copied()
+            .unwrap_or(1)
+            .saturating_sub(1)
+    }
+
+    fn block_at_source_line(&self, line: usize) -> usize {
+        self.doc
+            .source_lines
+            .iter()
+            .rposition(|start| *start <= line)
+            .unwrap_or(0)
+    }
+
+    /// 1-based source line of what's being read.
+    pub(super) fn source_line(&self) -> usize {
+        match self.view {
+            View::Source => self.position().block + 1,
+            View::Rendered => self.source_line_of(self.current_block()) + 1,
+        }
+    }
+
+    /// Switch between rendered and source, staying at the same content.
+    pub(super) fn toggle_source(&mut self) {
+        let line = self.source_line();
+        self.landed = None;
+        self.jump = Some(match self.view {
+            View::Rendered => {
+                self.view = View::Source;
+                Jump::Position(Position {
+                    block: line - 1,
+                    offset: 0,
+                })
+            }
+            View::Source => {
+                self.view = View::Rendered;
+                Jump::SourceLine(line)
+            }
+        });
+        self.invalidate();
+    }
+
+    // ─── Outline and folds ───────────────────────────────────────
+
+    /// The rendered block being read.
+    pub(super) fn current_block(&self) -> usize {
+        if let Some(block) = self.landed_block() {
+            return block;
+        }
+        match self.view {
+            View::Rendered => {
+                // The block a line or two down is what the reader sees first.
+                let probe = (self.scroll + 2).min(self.layout.lines.len().saturating_sub(1));
+                self.layout.block_at(probe).unwrap_or(0)
+            }
+            View::Source => self.block_at_source_line(self.source_line()),
+        }
+    }
+
+    /// Index into the outline of the section being read.
+    pub(super) fn current_heading(&self) -> Option<usize> {
+        let block = self.current_block();
+        self.doc
+            .outline
+            .iter()
+            .rposition(|item| item.block_index <= block)
+    }
+
+    /// Go to the next or previous heading. Back goes to the start of the
+    /// section being read first, unless we're already there.
+    pub(super) fn step_heading(&mut self, forward: bool) {
+        let current = self.current_heading();
+        let next = match (current, forward) {
+            (None, true) => Some(0),
+            (Some(idx), true) => Some(idx + 1),
+            (None, false) => None,
+            (Some(idx), false) => {
+                let start = self.outline_line(idx).unwrap_or(0);
+                if self.landed_block().is_none() && self.scroll > start {
+                    Some(idx)
+                } else {
+                    idx.checked_sub(1)
+                }
+            }
+        };
+        if let Some(item) = next.and_then(|idx| self.doc.outline.get(idx)) {
+            self.go_to_block(item.block_index);
+        }
+    }
+
+    /// The line an outline entry is drawn on.
+    fn outline_line(&self, idx: usize) -> Option<usize> {
+        let block = self.doc.outline.get(idx)?.block_index;
+        let row = match self.view {
+            View::Rendered => block,
+            View::Source => self.source_line_of(block),
+        };
+        self.layout.blocks.get(row).map(|range| range.start)
+    }
+
+    /// Titles from the document root down to the section being read.
+    pub(super) fn breadcrumbs(&self) -> Vec<&str> {
+        let Some(current) = self.current_heading() else {
+            return Vec::new();
+        };
+        let mut level = u8::MAX;
+        let mut out: Vec<&str> = Vec::new();
+        for item in self.doc.outline[..=current].iter().rev() {
+            if item.level < level {
+                level = item.level;
+                out.push(&item.title);
+            }
+        }
+        out.reverse();
+        out
+    }
+
+    /// Fold or unfold what's at the top of the screen: a details block, or the
+    /// section being read. Returns the new state.
+    pub(super) fn toggle_fold(&mut self) -> Option<bool> {
+        let block = self.current_block();
+        let target = if matches!(self.doc.blocks.get(block), Some(Block::Details { .. })) {
+            block
+        } else {
+            self.doc.outline.get(self.current_heading()?)?.block_index
+        };
+        Some(self.set_fold(target))
+    }
+
+    /// Flip one fold, keeping it on screen.
+    pub(super) fn set_fold(&mut self, target: usize) -> bool {
+        let open = !self.is_open(target);
+        self.folds.insert(target, open);
+        self.invalidate();
+        // Folding something we're deep inside would strand us past its end.
+        let start = self
+            .layout
+            .blocks
+            .get(target)
+            .map_or(0, |range| range.start);
+        if start < self.scroll {
+            self.jump = Some(Jump::Position(Position {
+                block: target,
+                offset: 0,
+            }));
+        }
+        self.landed = Some((target, self.scroll));
+        open
+    }
+
+    /// Whether `block` is drawn with a disclosure marker to click.
+    pub(super) fn has_fold_marker(&self, block: usize) -> bool {
+        matches!(self.doc.blocks.get(block), Some(Block::Details { .. })) || !self.is_open(block)
+    }
+
+    /// Fold every section below the title, or unfold everything.
+    pub(super) fn toggle_all_folds(&mut self) -> bool {
+        let sections: Vec<usize> = self
+            .doc
+            .outline
+            .iter()
+            .filter(|item| item.level > 1)
+            .map(|item| item.block_index)
+            .collect();
+        let open = sections.iter().any(|block| !self.is_open(*block));
+        let block = self.current_block();
+        for section in sections {
+            self.folds.insert(section, open);
+        }
+        self.invalidate();
+        let visible = if open {
+            block
+        } else {
+            self.folded_ancestor(block).unwrap_or(block)
+        };
+        self.jump = Some(Jump::Position(Position {
+            block: visible,
+            offset: 0,
+        }));
+        open
+    }
+
+    pub(super) fn is_open(&self, block: usize) -> bool {
+        self.folds
+            .get(&block)
+            .copied()
+            .unwrap_or_else(|| match self.doc.blocks.get(block) {
+                Some(Block::Details { open, .. }) => *open,
+                _ => true,
+            })
+    }
+
+    /// The outermost folded heading hiding `block`, if any.
+    fn folded_ancestor(&self, block: usize) -> Option<usize> {
+        self.hiding(block).last()
+    }
+
+    /// Folded headings whose section contains `block`, innermost first.
+    fn hiding(&self, block: usize) -> impl Iterator<Item = usize> + '_ {
+        let mut level = match self.doc.blocks.get(block) {
+            Some(Block::Heading { level, .. }) => *level,
+            _ => u8::MAX,
+        };
+        self.doc.outline.iter().rev().filter_map(move |item| {
+            if item.block_index < block && item.level < level {
+                level = item.level;
+                return (!self.is_open(item.block_index)).then_some(item.block_index);
+            }
+            None
+        })
+    }
+
+    /// Unfold every section hiding `block`, and `block` itself: going somewhere
+    /// means wanting to read it. Returns whether anything was folded.
+    fn reveal(&mut self, block: usize) -> bool {
+        let mut hiding: Vec<usize> = self.hiding(block).collect();
+        if self.folds.get(&block) == Some(&false) {
+            hiding.push(block);
+        }
+        for heading in &hiding {
+            self.folds.insert(*heading, true);
+        }
+        !hiding.is_empty()
+    }
+
+    // ─── Search ──────────────────────────────────────────────────
+
+    /// Search as typed: jump to the first match at or after `from`.
+    pub(super) fn search_from(&mut self, from: usize) {
+        self.refresh_matches();
+        let search = &mut self.search;
+        search.current = search
+            .matches
+            .iter()
+            .position(|hit| hit.line() >= from)
+            .unwrap_or(0);
+        if self.search.matches.is_empty() {
+            self.scroll_to(from);
+        } else {
+            self.show_match();
+        }
+    }
+
+    pub(super) fn step_match(&mut self, forward: bool) {
+        let len = self.search.matches.len();
+        if len == 0 {
+            return;
+        }
+        let step = if forward { 1 } else { len - 1 };
+        self.search.current = (self.search.current + step) % len;
+        self.show_match();
+    }
+
+    /// Scroll so the current match is comfortably on screen.
+    fn show_match(&mut self) {
+        let Some(line) = self
+            .search
+            .matches
+            .get(self.search.current)
+            .map(Match::line)
+        else {
+            return;
+        };
+        let margin = (self.height / 5).min(4);
+        let visible = self.scroll + margin..(self.scroll + self.height).saturating_sub(margin);
+        if !visible.contains(&line) {
+            self.scroll_to(line.saturating_sub(self.height / 3));
+        }
+    }
+
+    fn refresh_matches(&mut self) {
+        self.search.matches = find(&self.layout.lines, &self.search.query);
+        self.search.current = self
+            .search
+            .current
+            .min(self.search.matches.len().saturating_sub(1));
+    }
+}
+
+/// Highlighting is a pleasure up to a point; a huge file should just open.
+const MAX_HIGHLIGHTED: usize = 512 * 1024;
+
+fn highlight_source(source: &str) -> Vec<Vec<Span>> {
+    if source.len() <= MAX_HIGHLIGHTED {
+        return highlight_block(source, Some("markdown"));
+    }
+    source
+        .lines()
+        .map(|line| {
+            vec![Span::new(
+                line,
+                Role::Syntax(SyntaxRole::Text),
+                crate::render::terminal::model::Mods::default(),
+            )]
+        })
+        .collect()
+}
+
+/// Identifies a block by what it says.
+fn block_fingerprint(block: &Block) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    block.hash(&mut hasher);
+    hasher.finish()
+}

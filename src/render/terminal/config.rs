@@ -9,12 +9,16 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+use super::tui::Position;
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReaderConfig {
     pub theme: Option<String>,
     pub outline: Option<bool>,
     pub glyphs: Option<String>,
+    /// Reading column width; `0` means the full window.
+    pub measure: Option<u16>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -25,6 +29,10 @@ pub struct UserConfig {
     pub color: Option<String>,
     pub pager: Option<String>,
     pub glyphs: Option<String>,
+    /// Reading column width in the reader; `0` means the full window.
+    pub measure: Option<u16>,
+    /// Whether scrolling eases between pages. On unless turned off.
+    pub motion: Option<bool>,
     pub bookmarks: BTreeMap<String, String>,
     pub keybindings: BTreeMap<String, String>,
 }
@@ -35,18 +43,32 @@ pub struct ReaderSettings {
     pub user: UserConfig,
 }
 
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+/// What was open, and how far each recent document was read.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReaderSession {
-    pub active_tab: usize,
-    pub tabs: Vec<SessionTab>,
+    #[serde(deserialize_with = "tab_paths")]
+    pub tabs: Vec<PathBuf>,
+    /// Most recently read first.
+    pub positions: Vec<SavedPosition>,
 }
 
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct SessionTab {
+pub struct SavedPosition {
     pub path: PathBuf,
-    pub scroll: u16,
+    pub position: Position,
+}
+
+/// Tabs used to be saved as tables, often with paths relative to wherever the
+/// reader happened to start. Those can't be resolved any more, so only plain
+/// paths count.
+fn tab_paths<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<PathBuf>, D::Error> {
+    let values = Vec::<toml::Value>::deserialize(deserializer)?;
+    Ok(values
+        .iter()
+        .filter_map(|value| value.as_str().map(PathBuf::from))
+        .collect())
 }
 
 impl ReaderSettings {
@@ -176,7 +198,7 @@ pub fn save_session(session: &ReaderSession) {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{ReaderConfig, ReaderSession, ReaderSettings, SessionTab, UserConfig};
+    use super::{Position, ReaderConfig, ReaderSession, ReaderSettings, SavedPosition, UserConfig};
 
     #[test]
     fn parses_user_config_shape() {
@@ -219,6 +241,7 @@ quit = "q"
                 theme: Some("silkcircuit-dawn".to_string()),
                 outline: Some(true),
                 glyphs: Some("nerdfont".to_string()),
+                ..ReaderConfig::default()
             },
             user: UserConfig {
                 default_theme: Some("silk-dark".to_string()),
@@ -232,41 +255,30 @@ quit = "q"
     }
 
     #[test]
-    fn parses_reader_session_shape() {
-        let session: ReaderSession = toml::from_str(
-            r#"
-active_tab = 1
-
-[[tabs]]
-path = "/tmp/a.md"
-scroll = 4
-
-[[tabs]]
-path = "/tmp/b.md"
-scroll = 9
-"#,
-        )
-        .expect("session parses");
-
-        assert_eq!(session.active_tab, 1);
-        assert_eq!(session.tabs.len(), 2);
-        assert_eq!(session.tabs[0].path, PathBuf::from("/tmp/a.md"));
-        assert_eq!(session.tabs[1].scroll, 9);
+    fn sessions_survive_a_round_trip() {
+        let position = Position {
+            block: 12,
+            offset: 3,
+        };
+        let session = ReaderSession {
+            tabs: vec![PathBuf::from("/tmp/doc.md")],
+            positions: vec![SavedPosition {
+                path: PathBuf::from("/tmp/other.md"),
+                position,
+            }],
+        };
+        let saved = toml::to_string_pretty(&session).expect("serialize");
+        assert_eq!(
+            toml::from_str::<ReaderSession>(&saved).expect("parse"),
+            session
+        );
     }
 
     #[test]
-    fn serializes_reader_session_shape() {
-        let session = ReaderSession {
-            active_tab: 0,
-            tabs: vec![SessionTab {
-                path: PathBuf::from("/tmp/doc.md"),
-                scroll: 12,
-            }],
-        };
-        let serialized = toml::to_string_pretty(&session).expect("serialize");
-
-        assert!(serialized.contains("active_tab = 0"));
-        assert!(serialized.contains("path = \"/tmp/doc.md\""));
-        assert!(serialized.contains("scroll = 12"));
+    fn sessions_saved_by_older_versions_are_ignored_quietly() {
+        let session: ReaderSession =
+            toml::from_str("active_tab = 1\n\n[[tabs]]\npath = \"a.md\"\nscroll = 4\n")
+                .expect("session parses");
+        assert_eq!(session, ReaderSession::default());
     }
 }

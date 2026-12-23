@@ -77,9 +77,18 @@ fn terminal_inline_math_uses_unicode_with_source_fallback() {
 }
 
 #[test]
-fn terminal_math_fence_falls_back_as_display_math_source() {
+fn terminal_math_fences_read_as_equations() {
     let output = render_markdown("```math\nE = m c^2\n```\n", 80);
 
-    assert!(output.contains("E = m c^2"));
+    assert!(output.contains("E = m c\u{b2}"));
     assert!(!output.contains("```"));
+}
+
+#[test]
+fn terminal_plain_output_has_no_trailing_whitespace() {
+    for name in ["alerts.md", "code-blocks.md", "tui-ultimate.md"] {
+        for (idx, line) in render_fixture(name).lines().enumerate() {
+            assert_eq!(line, line.trim_end(), "{name}:{}", idx + 1);
+        }
+    }
 }

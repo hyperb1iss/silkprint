@@ -1,14 +1,10 @@
-//! Width-aware text layout helpers.
-//!
-//! Wave 0 needs span-preserving word wrapping for the one-shot renderer. The
-//! richer per-(width, caps, theme) `LaidOutDoc` with screen-coordinate hit
-//! regions belongs to the TUI wave and is layered on top of these primitives.
+//! Width-aware text layout helpers: measuring, sanitizing, and wrapping.
 
 use std::borrow::Cow;
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use super::model::Span;
+use super::model::{Mods, Role, Span};
 
 /// Display width of a string in terminal cells.
 pub fn display_width(s: &str) -> usize {
@@ -65,58 +61,137 @@ enum Token {
     HardBreak,
 }
 
+/// One visual line produced by wrapping.
+#[derive(Debug, Clone, Default)]
+pub struct Wrapped {
+    pub spans: Vec<Span>,
+    /// Set when the line only broke because it ran out of room: the text that
+    /// stood at the break, a space or nothing.
+    pub glue: Option<&'static str>,
+}
+
 /// Wrap a run of styled spans into visual lines no wider than `width`.
 ///
 /// Whitespace runs collapse to single spaces; a literal `\n` is a hard break.
 /// Words with no separating whitespace stay glued together even across span
-/// boundaries, so punctuation never drifts away from the word it follows. Words
-/// wider than `width` overflow onto their own line rather than splitting.
-pub fn wrap_spans(spans: &[Span], width: usize) -> Vec<Vec<Span>> {
+/// boundaries, so punctuation never drifts away from the word it follows. A
+/// word wider than `width` is split only when `split_words` is set; otherwise
+/// it overflows, which keeps long URLs copyable in piped output.
+pub fn wrap(spans: &[Span], width: usize, split_words: bool) -> Vec<Wrapped> {
     let width = width.max(1);
-    let tokens = tokenize(spans);
-
-    let mut lines: Vec<Vec<Span>> = Vec::new();
-    let mut line: Vec<Span> = Vec::new();
+    let mut lines: Vec<Wrapped> = Vec::new();
+    let mut line = Wrapped::default();
     let mut line_w = 0usize;
     let mut pending_space = false;
 
-    for token in tokens {
+    for token in tokenize(spans) {
         match token {
             Token::HardBreak => {
                 lines.push(std::mem::take(&mut line));
                 line_w = 0;
                 pending_space = false;
             }
-            Token::Space => {
-                if !line.is_empty() {
-                    pending_space = true;
-                }
-            }
+            Token::Space => pending_space = !line.spans.is_empty(),
             Token::Word(pieces) => {
-                let word_w: usize = pieces.iter().map(|p| display_width(&p.text)).sum();
-                let advance = word_w + usize::from(pending_space && !line.is_empty());
-                if !line.is_empty() && line_w + advance > width {
+                let word_w = spans_width(&pieces);
+                if !line.spans.is_empty() && line_w + word_w + usize::from(pending_space) > width {
                     lines.push(std::mem::take(&mut line));
+                    line.glue = Some(if pending_space { " " } else { "" });
                     line_w = 0;
                     pending_space = false;
                 }
-                if pending_space && !line.is_empty() {
-                    if let Some(last) = line.last_mut() {
-                        last.text.push(' ');
-                    }
+                if pending_space {
+                    push_space(&mut line.spans, pieces.first());
                     line_w += 1;
+                    pending_space = false;
                 }
-                line.extend(pieces);
-                line_w += word_w;
-                pending_space = false;
+                if split_words && word_w > width {
+                    for (idx, chunk) in split_wide(&pieces, width).into_iter().enumerate() {
+                        if idx > 0 {
+                            lines.push(std::mem::take(&mut line));
+                            line.glue = Some("");
+                        }
+                        line_w = spans_width(&chunk);
+                        append(&mut line.spans, chunk);
+                    }
+                } else {
+                    append(&mut line.spans, pieces);
+                    line_w += word_w;
+                }
             }
         }
     }
 
-    if !line.is_empty() || lines.is_empty() {
+    if !line.spans.is_empty() || lines.is_empty() {
         lines.push(line);
     }
     lines
+}
+
+/// [`wrap`] for callers that only need the spans.
+pub fn wrap_spans(spans: &[Span], width: usize) -> Vec<Vec<Span>> {
+    wrap(spans, width, false)
+        .into_iter()
+        .map(|line| line.spans)
+        .collect()
+}
+
+pub fn spans_width(spans: &[Span]) -> usize {
+    spans.iter().map(|span| display_width(&span.text)).sum()
+}
+
+/// A space takes the styling around it only when both neighbours share it;
+/// otherwise a chip's background or a link's underline would bleed past the
+/// last word.
+fn push_space(line: &mut Vec<Span>, next: Option<&Span>) {
+    match (line.last_mut(), next) {
+        (Some(last), Some(next)) if same_style(last, next) => last.text.push(' '),
+        (Some(last), _) => {
+            let role = match last.role {
+                Role::Heading(_) | Role::Quote => last.role,
+                _ => Role::Body,
+            };
+            line.push(Span::new(" ", role, Mods::default()));
+        }
+        _ => {}
+    }
+}
+
+/// Append word pieces, merging into the last span when the styling matches.
+fn append(line: &mut Vec<Span>, pieces: Vec<Span>) {
+    for piece in pieces {
+        match line.last_mut() {
+            Some(last) if same_style(last, &piece) => last.text.push_str(&piece.text),
+            _ => line.push(piece),
+        }
+    }
+}
+
+fn same_style(a: &Span, b: &Span) -> bool {
+    a.role == b.role && a.mods == b.mods && a.link == b.link
+}
+
+/// Break a line of spans into chunks at most `width` cells wide.
+pub fn split_wide(spans: &[Span], width: usize) -> Vec<Vec<Span>> {
+    let width = width.max(1);
+    let mut out = Vec::new();
+    let mut current = Vec::new();
+    let mut used = 0usize;
+    for span in spans {
+        for ch in span.text.chars() {
+            let ch_width = ch.width().unwrap_or(0);
+            if used > 0 && used + ch_width > width {
+                out.push(std::mem::take(&mut current));
+                used = 0;
+            }
+            push_char(&mut current, ch, span);
+            used += ch_width;
+        }
+    }
+    if !current.is_empty() || out.is_empty() {
+        out.push(current);
+    }
+    out
 }
 
 fn tokenize(spans: &[Span]) -> Vec<Token> {
@@ -151,10 +226,7 @@ fn flush_word(word: &mut Vec<Span>, tokens: &mut Vec<Token>) {
 /// Append `ch` to the current word, merging into the last piece when it shares
 /// the incoming span's styling, otherwise starting a new styled piece.
 fn push_char(word: &mut Vec<Span>, ch: char, span: &Span) {
-    let same_style = word.last().is_some_and(|last| {
-        last.role == span.role && last.mods == span.mods && last.link == span.link
-    });
-    if same_style {
+    if word.last().is_some_and(|last| same_style(last, span)) {
         if let Some(last) = word.last_mut() {
             last.text.push(ch);
         }
@@ -205,6 +277,50 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(line_text(&lines[0]), "alpha");
         assert_eq!(line_text(&lines[1]), "beta");
+    }
+
+    #[test]
+    fn spaces_do_not_inherit_a_neighbours_chip_or_underline() {
+        let spans = vec![
+            body("use "),
+            Span::new("--theme", Role::InlineCode, Mods::default()),
+            body(" to switch"),
+        ];
+        let line = &wrap(&spans, 80, false)[0].spans;
+        let chip = line
+            .iter()
+            .find(|s| s.role == Role::InlineCode)
+            .expect("chip");
+        assert_eq!(chip.text, "--theme");
+        assert_eq!(line_text(line), "use --theme to switch");
+    }
+
+    #[test]
+    fn spaces_inside_one_style_stay_in_it() {
+        let spans = vec![Span::new("two words", Role::Highlight, Mods::default())];
+        let line = &wrap(&spans, 80, false)[0].spans;
+        assert_eq!(line.len(), 1);
+        assert_eq!(line[0].text, "two words");
+    }
+
+    #[test]
+    fn glue_marks_wrapped_lines_but_not_hard_breaks() {
+        let lines = wrap(&[body("aaa bbb\nccc")], 3, false);
+        let glue: Vec<_> = lines.iter().map(|l| l.glue).collect();
+        assert_eq!(glue, [None, Some(" "), None]);
+        let split = wrap(&[body("abcdef")], 3, true);
+        assert_eq!(split[1].glue, Some(""));
+    }
+
+    #[test]
+    fn splits_long_words_only_when_asked() {
+        let spans = vec![body("see abcdefghij")];
+        assert!(
+            wrap(&spans, 4, true)
+                .iter()
+                .all(|l| spans_width(&l.spans) <= 4)
+        );
+        assert_eq!(line_text(&wrap(&spans, 4, false)[1].spans), "abcdefghij");
     }
 
     #[test]

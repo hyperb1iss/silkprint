@@ -40,13 +40,14 @@ terminal = [
     "dep:syntect",
     "dep:unicode-width",
     "dep:ratatui",
-    "dep:ansi-to-tui",
     "dep:ratatui-image",
     "dep:image",
     "dep:open",
     "dep:opaline",
     "dep:directories",
     "dep:notify",
+    "dep:nucleo-matcher",
+    "dep:ignore",
     "dep:resvg",
     "dep:typst-svg",
     "dep:nix",
@@ -80,16 +81,17 @@ url = "2.5.8"
 # in the image wave (they pull a chafa C-library probe at build time).
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"], optional = true }
 unicode-width = { version = "0.2", optional = true }
-ratatui = { version = "0.30", optional = true }
-ansi-to-tui = { version = "8", optional = true }
+ratatui = { version = "0.30.2", optional = true }
 # default-features = false skips the chafa-dyn feature (a C-library pkg-config
 # probe); ratatui-image keeps Kitty/iTerm2/Sixel + its own halfblock fallback.
-ratatui-image = { version = "11", default-features = false, features = ["crossterm", "image-defaults"], optional = true }
+ratatui-image = { version = "12", default-features = false, features = ["crossterm", "image-defaults"], optional = true }
 image = { version = "0.25", default-features = false, optional = true }
 # Rasterizes mermaid SVGs for the reader. Tracks the release typst pins, so the
 # tree carries one copy.
 resvg = { version = "0.47", optional = true }
 notify = { version = "9", optional = true }
+nucleo-matcher = { version = "0.3.1", optional = true }
+ignore = { version = "0.4.33", optional = true }
 opaline = { version = "0.5", default-features = false, features = ["builtin-themes", "gradients", "widgets"], optional = true }
 nix = { version = "0.32", default-features = false, features = ["poll"], optional = true }
 

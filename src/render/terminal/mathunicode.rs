@@ -181,6 +181,12 @@ fn script_text(text: &str, script: Script) -> Option<String> {
         .collect()
 }
 
+/// Prose superscript (`up`) or subscript, or `None` when Unicode has no glyph
+/// for some character.
+pub fn prose_script(text: &str, up: bool) -> Option<String> {
+    script_text(text, if up { Script::Super } else { Script::Sub })
+}
+
 fn script_char(ch: char, script: Script) -> Option<char> {
     match script {
         Script::Super => super_char(ch),

@@ -11,6 +11,7 @@ use crate::theme::ResolvedTheme;
 use crate::theme::tokens::SyntaxStyleTokens;
 
 use super::model::{Mods, Rgb, Role, SyntaxRole};
+use super::palette::Palette;
 
 /// A fully resolved terminal style for one inline run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -52,11 +53,19 @@ pub fn parse_hex(value: &str) -> Option<Rgb> {
 /// Resolves semantic roles to concrete styles for a given theme.
 pub struct ContentStyleResolver<'a> {
     theme: &'a ResolvedTheme,
+    palette: Palette,
 }
 
 impl<'a> ContentStyleResolver<'a> {
     pub fn new(theme: &'a ResolvedTheme) -> Self {
-        Self { theme }
+        Self {
+            theme,
+            palette: Palette::new(theme),
+        }
+    }
+
+    pub fn palette(&self) -> &Palette {
+        &self.palette
     }
 
     fn tokens(&self) -> &crate::theme::tokens::ThemeTokens {
@@ -72,21 +81,6 @@ impl<'a> ContentStyleResolver<'a> {
     /// theme differs from the document theme).
     pub fn page_background(&self) -> Option<Rgb> {
         parse_hex(&self.tokens().page.background)
-    }
-
-    fn heading_color(&self, level: u8) -> Option<Rgb> {
-        let h = &self.tokens().headings;
-        let per_level = match level {
-            1 => &h.h1.color,
-            2 => &h.h2.color,
-            3 => &h.h3.color,
-            4 => &h.h4.color,
-            5 => &h.h5.color,
-            _ => &h.h6.color,
-        };
-        parse_hex(per_level)
-            .or_else(|| parse_hex(&h.color))
-            .or_else(|| self.body_color())
     }
 
     fn link_color(&self) -> Option<Rgb> {
@@ -168,7 +162,7 @@ impl<'a> ContentStyleResolver<'a> {
                 ..Style::default()
             },
             Role::Heading(level) => Style {
-                fg: self.heading_color(level),
+                fg: Some(self.palette.heading(level)),
                 bold: true,
                 ..Style::default()
             },
@@ -183,8 +177,8 @@ impl<'a> ContentStyleResolver<'a> {
                 ..Style::default()
             },
             Role::Highlight => Style {
-                fg: parse_hex(&self.tokens().highlight.text_color).or_else(|| self.body_color()),
-                bg: parse_hex(&self.tokens().highlight.fill),
+                fg: Some(self.palette.highlight_fg),
+                bg: Some(self.palette.highlight_bg),
                 ..Style::default()
             },
             Role::Quote => Style {
@@ -197,8 +191,7 @@ impl<'a> ContentStyleResolver<'a> {
                 ..Style::default()
             },
             Role::Muted => Style {
-                fg: parse_hex(&self.tokens().images.caption_color).or_else(|| self.body_color()),
-                dim: true,
+                fg: Some(self.palette.muted),
                 ..Style::default()
             },
             Role::Syntax(s) => self.syntax_style(s),
@@ -310,7 +303,7 @@ mod tests {
         );
         assert_eq!(
             resolver.resolve(Role::Muted, Mods::default()).fg,
-            Some(Rgb(0x44, 0x44, 0x44))
+            Some(resolver.palette().muted)
         );
     }
 }

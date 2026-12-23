@@ -8,6 +8,9 @@
 //! theme-independent, so a live theme switch only re-resolves styles instead of
 //! re-walking the source.
 
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+
 use crate::render::origin::DocumentOrigin;
 
 /// Index into [`RenderedDoc::links`].
@@ -18,7 +21,7 @@ pub type LinkId = usize;
 pub struct Rgb(pub u8, pub u8, pub u8);
 
 /// Inline text decorations, accumulated through nested inline nodes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct Mods {
     pub bold: bool,
@@ -58,7 +61,7 @@ impl Mods {
 
 /// Semantic role of an inline run. Selects the foreground color slot when the
 /// run is resolved against a theme.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Role {
     /// Default body text.
     Body,
@@ -82,7 +85,7 @@ pub enum Role {
 
 /// The 16 syntax token classes (plus default text) shared with the theme's
 /// `[syntax]` section. Mirrors `theme::syntax::TOKEN_SCOPE_MAP`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SyntaxRole {
     Text,
     Keyword,
@@ -112,6 +115,14 @@ pub struct Span {
     pub link: Option<LinkId>,
 }
 
+/// Two spans hash alike when they read alike: link ids are positions in a
+/// document-wide list, so they shift whenever text is added above.
+impl Hash for Span {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (&self.text, self.role, self.mods).hash(state);
+    }
+}
+
 impl Span {
     pub fn new(text: impl Into<String>, role: Role, mods: Mods) -> Self {
         Self {
@@ -128,7 +139,7 @@ impl Span {
 }
 
 /// Column alignment for a table cell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Align {
     Left,
     Center,
@@ -137,7 +148,7 @@ pub enum Align {
 }
 
 /// GitHub-style alert (admonition) kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AlertKind {
     Note,
     Tip,
@@ -147,7 +158,7 @@ pub enum AlertKind {
 }
 
 /// The marker that precedes a list item.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ItemMarker {
     Bullet,
     Ordered(usize),
@@ -155,14 +166,14 @@ pub enum ItemMarker {
 }
 
 /// A single list item: its marker plus nested block content.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Hash)]
 pub struct ListItem {
     pub marker: ItemMarker,
     pub blocks: Vec<Block>,
 }
 
 /// A list (ordered, unordered, or task list).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Hash)]
 pub struct ListBlock {
     pub ordered: bool,
     pub tight: bool,
@@ -170,7 +181,7 @@ pub struct ListBlock {
 }
 
 /// A table: alignments, a header row of cells, and data rows.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Hash)]
 pub struct TableBlock {
     pub aligns: Vec<Align>,
     pub header: Vec<Vec<Span>>,
@@ -178,7 +189,7 @@ pub struct TableBlock {
 }
 
 /// A block-level element.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Hash)]
 pub enum Block {
     Heading {
         level: u8,
@@ -225,7 +236,7 @@ pub enum Block {
 }
 
 /// One term/definition entry in a description list.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Hash)]
 pub struct DescriptionItem {
     pub term: Vec<Span>,
     pub details: Vec<Block>,
@@ -256,11 +267,24 @@ pub struct RenderedDoc {
     pub blocks: Vec<Block>,
     pub outline: Vec<OutlineItem>,
     pub links: Vec<LinkTarget>,
+    /// 1-based source line where each block starts, parallel to `blocks`.
+    pub source_lines: Vec<usize>,
+    /// Block index of each non-heading anchor (footnote definitions).
+    pub anchors: HashMap<String, usize>,
     pub title: Option<String>,
     pub origin: Option<DocumentOrigin>,
 }
 
 impl RenderedDoc {
+    /// The block an in-document anchor points at.
+    pub fn anchor_block(&self, anchor: &str) -> Option<usize> {
+        self.outline
+            .iter()
+            .find(|item| item.anchor == anchor)
+            .map(|item| item.block_index)
+            .or_else(|| self.anchors.get(anchor).copied())
+    }
+
     /// Register a link target, returning its id.
     pub fn add_link(&mut self, target: LinkTarget) -> LinkId {
         let id = self.links.len();

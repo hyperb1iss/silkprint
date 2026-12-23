@@ -59,19 +59,14 @@ impl Glyphs {
         }
     }
 
-    /// Unordered list bullet.
-    pub fn bullet(self) -> &'static str {
-        match self.tier {
-            GlyphTier::NerdFont | GlyphTier::Unicode => "\u{2022}", // •
-            GlyphTier::Ascii => "*",
-        }
-    }
-
-    /// Nested-list bullet (one level deeper).
-    pub fn bullet_nested(self) -> &'static str {
-        match self.tier {
-            GlyphTier::NerdFont | GlyphTier::Unicode => "\u{25e6}", // ◦
-            GlyphTier::Ascii => "-",
+    /// Unordered list bullet, by nesting depth.
+    pub fn bullet(self, depth: usize) -> &'static str {
+        match (self.tier, depth % 3) {
+            (GlyphTier::Ascii, 0) => "*",
+            (GlyphTier::Ascii, _) => "-",
+            (_, 0) => "\u{2022}", // •
+            (_, 1) => "\u{25e6}", // ◦
+            _ => "\u{25aa}",      // ▪
         }
     }
 
@@ -99,7 +94,7 @@ impl Glyphs {
     /// Block-quote left bar.
     pub fn quote_bar(self) -> &'static str {
         match self.tier {
-            GlyphTier::NerdFont | GlyphTier::Unicode => "\u{2503}", // ┃
+            GlyphTier::NerdFont | GlyphTier::Unicode => "\u{258e}", // ▎
             GlyphTier::Ascii => "|",
         }
     }
@@ -126,6 +121,41 @@ impl Glyphs {
         match self.tier {
             GlyphTier::NerdFont | GlyphTier::Unicode => "\u{2500}", // ─
             GlyphTier::Ascii => "-",
+        }
+    }
+
+    /// Emphasized rule, under titles and table headers.
+    pub fn heavy_rule(self) -> &'static str {
+        match self.tier {
+            GlyphTier::NerdFont | GlyphTier::Unicode => "\u{2501}", // ━
+            GlyphTier::Ascii => "=",
+        }
+    }
+
+    /// Disclosure marker for folds.
+    pub fn fold(self, open: bool) -> &'static str {
+        match (self.tier, open) {
+            (GlyphTier::Ascii, true) => "v",
+            (GlyphTier::Ascii, false) => ">",
+            (_, true) => "\u{25be}",  // ▾
+            (_, false) => "\u{25b8}", // ▸
+        }
+    }
+
+    /// Marks the continuation of a wrapped code line.
+    pub fn wrap(self) -> &'static str {
+        match self.tier {
+            GlyphTier::NerdFont | GlyphTier::Unicode => "\u{21aa}", // ↪
+            GlyphTier::Ascii => "\\",
+        }
+    }
+
+    /// Stands in for an image that can't be drawn.
+    pub fn image(self) -> &'static str {
+        match self.tier {
+            GlyphTier::NerdFont => "\u{f03e}", // picture
+            GlyphTier::Unicode => "\u{25a3}",  // ▣
+            GlyphTier::Ascii => "[image]",
         }
     }
 
@@ -189,7 +219,12 @@ mod tests {
     fn ascii_tier_has_no_high_codepoints() {
         let g = Glyphs::new(GlyphTier::Ascii);
         for s in [
-            g.bullet(),
+            g.bullet(0),
+            g.bullet(1),
+            g.heavy_rule(),
+            g.fold(true),
+            g.wrap(),
+            g.image(),
             g.quote_bar(),
             g.rule(),
             g.task(true),
