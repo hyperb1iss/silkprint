@@ -3,16 +3,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use silkprint::cli::Cli;
+use silkprint::error::SilkprintError;
 use silkprint::render::document::Document;
 use silkprint::render::origin::DocumentOrigin;
 
-use crate::cli_ui::display_warnings;
+use crate::cli_ui::{arguments, display_warnings, write_out};
 use crate::pdf_mode::{build_render_options, resolve_theme_source, stdin_has_document};
 use crate::unlock::unlock;
 
 fn long_flag_explicit(name: &str) -> bool {
     let assignment = format!("{name}=");
-    std::env::args().any(|arg| arg == name || arg.starts_with(&assignment))
+    arguments()
+        .iter()
+        .any(|arg| arg == name || arg.starts_with(&assignment))
 }
 
 fn env_string(name: &str) -> Option<String> {
@@ -302,7 +305,7 @@ fn handle_read_source(cli: &Cli, source: ReadSource) -> miette::Result<()> {
         &terminal_options,
     )?;
 
-    emit_one_shot_output(cli, &reader_settings, &output);
+    emit_one_shot_output(cli, &reader_settings, &output)?;
 
     if !cli.quiet {
         display_warnings(&warnings);
@@ -314,7 +317,7 @@ fn emit_one_shot_output(
     cli: &Cli,
     settings: &silkprint::render::terminal::config::ReaderSettings,
     output: &str,
-) {
+) -> Result<(), SilkprintError> {
     if should_page_output(
         output,
         io::stdout().is_terminal(),
@@ -322,11 +325,9 @@ fn emit_one_shot_output(
         terminal_height(),
     ) && page_output(output, &effective_reader_pager(settings)).is_ok()
     {
-        return;
+        return Ok(());
     }
-
-    print!("{output}");
-    io::stdout().flush().ok();
+    write_out(output.as_bytes())
 }
 
 fn should_page_output(

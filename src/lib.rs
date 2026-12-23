@@ -40,7 +40,7 @@ impl PaperSize {
             "a5" => Ok(Self::A5),
             "legal" => Ok(Self::Legal),
             _ => Err(SilkprintError::InvalidPaperSize {
-                size: s.to_string(),
+                size: error::printable(s),
             }),
         }
     }

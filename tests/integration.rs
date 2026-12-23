@@ -325,3 +325,86 @@ fn test_the_short_name_does_the_same() {
         assert_eq!(short, long, "{file}");
     }
 }
+
+// ── Output ───────────────────────────────────────────────────────
+
+/// Messages quote documents, which may hold anything.
+#[test]
+fn test_messages_never_control_the_terminal() {
+    const EVIL: &str = "\u{1b}]0;title\u{7}\u{1b}[31mred\u{9b}2J";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = |name: &str, content: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, content).expect("write");
+        path.display().to_string()
+    };
+    let good = file("good.md", "# Good\n");
+    let front_matter = file("front.md", &format!("---\ntitle: {EVIL}\n---\n# hi\n"));
+    let theme = file("theme.toml", &format!("[meta]\nname = \"{EVIL}\n"));
+    let named = file("named.md", &format!("---\ntheme: \"{EVIL}\"\n---\n"));
+    let name = file(&format!("{EVIL}.md"), "# Good\n");
+    let missing = format!("{EVIL}-missing.md");
+    for args in [
+        vec!["--check", &front_matter],
+        vec!["--check", "--theme", &theme, &good],
+        vec!["--check", "--theme", EVIL, &good],
+        vec!["--check", "--paper", EVIL, &good],
+        vec!["--check", &named],
+        vec!["pdf", &name],
+        vec!["pdf", "-v", &name],
+        vec![&missing],
+        vec!["--check", &missing],
+    ] {
+        let output = silkprint().args(&args).output().expect("runs");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stderr.is_empty(), "{args:?} should say something");
+        let harmful = |ch: char| ch.is_control() && !matches!(ch, '\n' | '\t');
+        assert!(!stderr.contains(harmful), "{args:?}: {stderr:?}");
+    }
+}
+
+/// `silkprint long.md | head` is no mistake.
+#[test]
+fn test_readers_may_stop_early() {
+    use std::process::Stdio;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("long.md");
+    std::fs::write(&path, "A line of text.\n\n".repeat(50_000)).expect("write");
+    let path = path.display().to_string();
+    for args in [vec![path.as_str()], vec!["--dump-typst", &path]] {
+        let mut child = std::process::Command::new(assert_cmd::cargo::cargo_bin!("silkprint"))
+            .args(&args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("starts");
+        drop(child.stdout.take());
+        let output = child.wait_with_output().expect("ends");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{args:?}: {stderr}");
+        assert_eq!(stderr, "", "{args:?}");
+    }
+}
+
+/// On Linux a file can have any name without a slash or a zero in it.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_names_can_be_any_bytes() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let name = std::ffi::OsStr::from_bytes(b"caf\xe9.md");
+    std::fs::write(dir.path().join(name), "# Menu\n").expect("write");
+    silkprint()
+        .arg(dir.path().join(name))
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Menu"));
+    silkprint()
+        .current_dir(dir.path())
+        .arg("pdf")
+        .arg(name)
+        .assert()
+        .success();
+    let made = std::ffi::OsStr::from_bytes(b"caf\xe9.pdf");
+    assert!(dir.path().join(made).is_file());
+}

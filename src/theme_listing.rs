@@ -1,6 +1,19 @@
-use crate::cli_ui::{color_enabled, coral, cyan, dim, green, purple};
+use std::io::{self, Write};
 
-pub(crate) fn handle_list_themes() {
+use silkprint::error::SilkprintError;
+
+use crate::cli_ui::{color_enabled, coral, cyan, dim, green, purple, write_out};
+
+pub(crate) fn handle_list_themes() -> Result<(), SilkprintError> {
+    let mut listing = Vec::new();
+    list_themes(&mut listing).map_err(|source| SilkprintError::OutputWrite {
+        path: "<stdout>".to_string(),
+        source,
+    })?;
+    write_out(&listing)
+}
+
+fn list_themes(out: &mut impl Write) -> io::Result<()> {
     let mut themes = silkprint::theme::builtin::list_themes();
     themes.sort_by(|a, b| b.print_safe.cmp(&a.print_safe).then(a.name.cmp(b.name)));
 
@@ -10,8 +23,9 @@ pub(crate) fn handle_list_themes() {
     let wide_sep = dim(&"\u{2500}".repeat(table_w));
     let thin_sep = dim(&"\u{2508}".repeat(table_w));
 
-    println!();
-    println!(
+    writeln!(out)?;
+    writeln!(
+        out,
         "  {} {}{}",
         purple("\u{1f48e}"),
         purple("SilkPrint Themes"),
@@ -20,21 +34,22 @@ pub(crate) fn handle_list_themes() {
             format!("{} themes", themes.len()),
             width = table_w - 17
         )),
-    );
-    println!("  {wide_sep}");
-    println!(
+    )?;
+    writeln!(out, "  {wide_sep}")?;
+    writeln!(
+        out,
         "  {}  {}  {}     {}",
         purple("    "),
         purple(&format!("{:<name_w$}", "Theme")),
         purple(&format!("{:<variant_w$}", "Variant")),
         purple("Description"),
-    );
-    println!("  {wide_sep}");
+    )?;
+    writeln!(out, "  {wide_sep}")?;
 
     let mut prev_print_safe = true;
     for t in &themes {
         if prev_print_safe && !t.print_safe {
-            println!("  {thin_sep}");
+            writeln!(out, "  {thin_sep}")?;
         }
         prev_print_safe = t.print_safe;
         let swatch = theme_swatch(t.name);
@@ -61,19 +76,22 @@ pub(crate) fn handle_list_themes() {
             " ".to_string()
         };
 
-        println!(
+        writeln!(
+            out,
             "  {swatch}  {name}  {variant}  {badge}  {}",
             dim(t.description)
-        );
+        )?;
     }
 
-    println!("  {wide_sep}");
-    println!(
+    writeln!(out, "  {wide_sep}")?;
+    writeln!(
+        out,
         "  {} = print-safe   {} = default",
         green("\u{25cf}"),
         coral("\u{2605}"),
-    );
-    println!();
+    )?;
+    writeln!(out)?;
+    Ok(())
 }
 
 fn theme_swatch(name: &str) -> String {

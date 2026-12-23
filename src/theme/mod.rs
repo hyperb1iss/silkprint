@@ -13,7 +13,7 @@ pub mod tokens;
 use std::collections::HashMap;
 
 use crate::ThemeSource;
-use crate::error::SilkprintError;
+use crate::error::{SilkprintError, printable, printable_source};
 use crate::warnings::WarningCollector;
 
 use self::tokens::{SyntaxTokens, ThemeTokens};
@@ -86,7 +86,7 @@ fn load_toml_source(source: &ThemeSource) -> Result<String, SilkprintError> {
                 let available = builtin::list_themes();
                 let suggestions = find_suggestions(name, &available);
                 SilkprintError::ThemeNotFound {
-                    name: name.clone(),
+                    name: printable(name),
                     suggestions,
                 }
             }),
@@ -105,8 +105,10 @@ fn parse_theme_toml(
     toml_source: &str,
     source: &ThemeSource,
 ) -> Result<toml::Value, SilkprintError> {
-    let theme: toml::Value = toml::from_str(toml_source)
-        .map_err(|e| invalid_theme(source, toml_source, 0, format!("TOML parse error: {e}")))?;
+    let theme: toml::Value = toml::from_str(toml_source).map_err(|error| {
+        let at = error.span().map_or(0, |span| span.start);
+        invalid_theme(source, toml_source, at, printable(error.message()))
+    })?;
     if let Some(value) = suspicious_value(&theme) {
         let at = toml_source.find(value).unwrap_or(0);
         let message = format!("{value:?} is not something a theme can use");
@@ -127,7 +129,7 @@ fn invalid_theme(
         ThemeSource::Inline(_) => "inline".to_string(),
     };
     SilkprintError::ThemeInvalid {
-        src: miette::NamedSource::new(src_name, toml_source.to_string()),
+        src: miette::NamedSource::new(printable(src_name), printable_source(toml_source)),
         span: (at, toml_source.len().min(at + 1) - at).into(),
         message,
     }
@@ -189,12 +191,12 @@ fn resolve_inheritance(theme: toml::Value) -> Result<toml::Value, SilkprintError
     {
         if names.contains(&parent) {
             return Err(SilkprintError::ThemeCycle {
-                chain: format!("{} -> {parent}", names.join(" -> ")),
+                chain: printable(format!("{} -> {parent}", names.join(" -> "))),
             });
         }
         if chain.len() >= MAX_INHERITANCE_DEPTH {
             return Err(SilkprintError::ThemeInheritanceDepth {
-                chain: names.join(" -> "),
+                chain: printable(names.join(" -> ")),
             });
         }
         let source = ThemeSource::BuiltIn(parent.clone());

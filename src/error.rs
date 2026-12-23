@@ -11,6 +11,19 @@ pub fn printable(text: impl std::fmt::Display) -> String {
     text.chars().filter(|ch| !ch.is_control()).collect()
 }
 
+/// The same for a source that errors point into, where everything has to stay
+/// in its place.
+pub(crate) fn printable_source(text: &str) -> String {
+    let is_harmful = |ch: &char| ch.is_control() && !matches!(ch, '\n' | '\t');
+    text.chars()
+        .flat_map(|ch| {
+            let blanks = if is_harmful(&ch) { ch.len_utf8() } else { 0 };
+            let kept = (blanks == 0).then_some(ch);
+            std::iter::repeat_n(' ', blanks).chain(kept)
+        })
+        .collect()
+}
+
 /// All errors that can occur during `SilkPrint` operation.
 #[derive(Debug, thiserror::Error, miette::Diagnostic)]
 pub enum SilkprintError {

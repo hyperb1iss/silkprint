@@ -1,7 +1,7 @@
 use serde_yaml_ng::{Mapping, Value};
 
 use crate::PaperSize;
-use crate::error::SilkprintError;
+use crate::error::{SilkprintError, printable_source};
 use crate::warnings::{SilkprintWarning, WarningCollector};
 
 /// Metadata from the top of a Markdown document.
@@ -194,7 +194,7 @@ pub fn extract(input: &str) -> Result<(Option<FrontMatter>, String), SilkprintEr
         return Ok((None, input.to_string()));
     };
     let fields = fields.map_err(|error| SilkprintError::FrontMatter {
-        src: miette::NamedSource::new("front matter", yaml.to_string()),
+        src: miette::NamedSource::new("front matter", printable_source(yaml)),
         span: yaml_error_span(&error, yaml.len()),
     })?;
     Ok((Some(fields.into()), body.to_string()))

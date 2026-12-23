@@ -1,4 +1,4 @@
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -9,7 +9,10 @@ use silkprint::render::source::{self, Assets, SourceDocument};
 use silkprint::warnings::SilkprintWarning;
 use silkprint::{PaperSize, RenderOptions, ThemeSource};
 
-use crate::cli_ui::{SEPARATOR, coral, cyan, dim, display_warnings, green, make_spinner, purple};
+use crate::cli_ui::{
+    SEPARATOR, arguments, coral, cyan, dim, display_warnings, green, make_spinner, purple,
+    write_out,
+};
 
 /// How standard input is named on the command line.
 const STDIN: &str = "-";
@@ -71,12 +74,7 @@ fn handle_dump_typst(
             }
         }
         _ => {
-            io::stdout()
-                .write_all(typst_source.as_bytes())
-                .map_err(|e| silkprint::error::SilkprintError::OutputWrite {
-                    path: "<stdout>".to_string(),
-                    source: e,
-                })?;
+            write_out(typst_source.as_bytes())?;
         }
     }
 
@@ -110,12 +108,7 @@ fn handle_dump_html(
             }
         }
         _ => {
-            io::stdout().write_all(html.as_bytes()).map_err(|e| {
-                silkprint::error::SilkprintError::OutputWrite {
-                    path: "<stdout>".to_string(),
-                    source: e,
-                }
-            })?;
+            write_out(html.as_bytes())?;
         }
     }
 
@@ -160,7 +153,7 @@ fn handle_render(
         Some(make_spinner(&format!(
             "Rendering {} with {}",
             input_name(input_path.file_name().map_or(input_path, Path::new)),
-            cli.theme,
+            silkprint::error::printable(&cli.theme),
         )))
     } else {
         None
@@ -216,12 +209,7 @@ fn handle_render(
         })?;
     } else {
         debug!("writing PDF to stdout");
-        io::stdout().write_all(&pdf.bytes).map_err(|e| {
-            silkprint::error::SilkprintError::OutputWrite {
-                path: "<stdout>".to_string(),
-                source: e,
-            }
-        })?;
+        write_out(&pdf.bytes)?;
     }
 
     let elapsed = start.elapsed();
@@ -285,7 +273,7 @@ pub(crate) fn resolve_theme_source(theme_arg: &str) -> ThemeSource {
 }
 
 fn theme_flag_explicit() -> bool {
-    let args: Vec<String> = std::env::args().collect();
+    let args = arguments();
     args.iter()
         .any(|a| a == "--theme" || a.starts_with("--theme="))
         || args.windows(2).any(|w| w[0] == "-t")

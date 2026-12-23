@@ -50,7 +50,7 @@ fn main() -> miette::Result<()> {
 
     // --list-themes: standalone mode, no input required
     if cli.list_themes {
-        theme_listing::handle_list_themes();
+        theme_listing::handle_list_themes()?;
         return Ok(());
     }
 
