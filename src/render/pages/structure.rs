@@ -11,8 +11,8 @@ use hayro::hayro_syntax::object::{
 use hayro::hayro_syntax::page::Page;
 use hayro::kurbo;
 
-use super::geometry::Rect;
 use super::geometry::cast::f32_from;
+use super::geometry::{Rect, page_size};
 use super::guard::{MAX_DEPTH, MAX_DESTINATIONS, MAX_LINKS, MAX_OUTLINE};
 
 /// An entry of the document's table of contents.
@@ -109,10 +109,10 @@ impl Destinations {
             let Some(names) = node.get::<Array<'_>>("Names") else {
                 continue;
             };
-            let mut entries = names.iter::<Object<'_>>();
+            let mut entries = names.raw_iter().map(|entry| resolve(pdf, entry));
             while let (Some(name), Some(value)) = (entries.next(), entries.next()) {
-                if let Some(name) = name.into_string()
-                    && let Some(spot) = self.explicit(pdf, value)
+                if let Some(name) = name.and_then(Object::into_string)
+                    && let Some(spot) = value.and_then(|value| self.explicit(pdf, value))
                 {
                     self.named.insert(name.as_bytes().to_vec(), spot);
                 }
@@ -147,26 +147,35 @@ impl Destinations {
         };
         let page = pdf.pages().get(index)?;
 
-        let mut items = array.iter::<Object<'_>>().skip(1);
-        let kind = items.next().and_then(Object::into_name);
+        let mut items = items.map(|item| resolve(pdf, item));
+        let kind = items.next().flatten().and_then(Object::into_name);
         let numbers: Vec<Option<f64>> = items
             .take(4)
-            .map(|item| item.into_number().map(|n: Number| n.as_f64()))
+            .map(|item| item?.into_number().map(|n: Number| n.as_f64()))
             .collect();
         let number = |at: usize| numbers.get(at).copied().flatten();
-        let corner = match kind.as_deref() {
-            Some(b"XYZ") => number(1).map(|top| (number(0), top)),
-            Some(b"FitH" | b"FitBH") => number(0).map(|top| (None, top)),
-            Some(b"FitR") => number(3).map(|top| (number(0), top)),
+        let height = |x: f64, y: f64| place(page, kurbo::Point::new(x, y)).1;
+        // On a page turned sideways the height depends on the horizontal
+        // position alone, so without one there is nothing to go by.
+        let anywhere = |y: f64| {
+            let sides = page.crop_box();
+            let (left, right) = (height(sides.x0, y), height(sides.x1, y));
+            ((left - right).abs() < 0.5).then_some(left)
+        };
+        let y = match kind.as_deref() {
+            Some(b"XYZ") => number(1).and_then(|top| {
+                number(0).map_or_else(|| anywhere(top), |left| Some(height(left, top)))
+            }),
+            Some(b"FitH" | b"FitBH") => number(0).and_then(anywhere),
+            Some(b"FitR") => match (number(0), number(1), number(2), number(3)) {
+                (Some(left), Some(bottom), Some(right), Some(top)) => {
+                    Some(height(left, bottom).min(height(right, top)))
+                }
+                _ => None,
+            },
             _ => None,
         };
-        let y = corner.map(|(left, top)| {
-            let left = left.unwrap_or_else(|| page.crop_box().x0);
-            let (_, height) = page.render_dimensions();
-            place(page, kurbo::Point::new(left, top))
-                .1
-                .clamp(0.0, height)
-        });
+        let y = y.map(|y| y.clamp(0.0, page_size(page).1));
         Some(Spot { page: index, y })
     }
 
@@ -229,16 +238,21 @@ pub(super) fn outline(pdf: &Pdf, destinations: &Destinations) -> Vec<OutlineEntr
         }
     }
 
-    // A heading that only groups others leads to the first of them.
+    // A heading that only groups others leads to the first of them that leads
+    // anywhere: the nearest one further on, unless the list has moved back up
+    // to the level of the heading by then.
     let mut entries: Vec<OutlineEntry> = Vec::with_capacity(found.len());
     let mut following: Option<(u8, Spot)> = None;
     for (title, level, spot) in found.into_iter().rev() {
         let spot = spot.or_else(|| {
             following
-                .filter(|(below, _)| *below > level)
+                .filter(|(highest, _)| *highest > level)
                 .map(|(_, spot)| spot)
         });
-        following = spot.map(|spot| (level, spot));
+        following = match spot {
+            Some(spot) => Some((level, spot)),
+            None => following.map(|(highest, spot)| (highest.min(level), spot)),
+        };
         if let Some(Spot { page, y }) = spot
             && !title.is_empty()
         {
@@ -324,6 +338,15 @@ fn areas(page: &Page<'_>, annotation: &Dict<'_>) -> Vec<Rect> {
 fn place(page: &Page<'_>, point: kurbo::Point) -> (f32, f32) {
     let placed = page.initial_transform(true).to_kurbo() * point;
     (f32_from(placed.x), f32_from(placed.y))
+}
+
+/// Looks up an array item. Going through the raw items keeps the rest of an
+/// array readable when a reference in it leads nowhere.
+fn resolve<'a>(pdf: &'a Pdf, item: MaybeRef<Object<'a>>) -> Option<Object<'a>> {
+    match item {
+        MaybeRef::Ref(target) => pdf.xref().get::<Object<'_>>(target.into()),
+        MaybeRef::NotRef(object) => Some(object),
+    }
 }
 
 fn catalog(pdf: &Pdf) -> Option<Dict<'_>> {

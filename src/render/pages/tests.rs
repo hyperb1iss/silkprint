@@ -526,6 +526,70 @@ mod navigating {
         );
     }
 
+    /// A one-page document with an outline made of `items`, the first of which
+    /// is object 7. The page is object 5.
+    fn outlined(items: &[&str], extra: &str) -> PagedDocument {
+        let mut builder = Builder::new();
+        let page = builder.page("", LETTER, extra);
+        let root = builder.add("<< /First 7 0 R >>");
+        assert_eq!((page, root), (5, 6));
+        for item in items {
+            builder.add(*item);
+        }
+        open(builder.finish(&[page], "/Outlines 6 0 R"))
+    }
+
+    #[test]
+    fn a_part_skips_children_that_lead_nowhere() {
+        let doc = outlined(
+            &[
+                "<< /Title (Part) /First 8 0 R /Next 10 0 R >>",
+                "<< /Title (Website) /A << /S /URI /URI (https://a.example) >> /Next 9 0 R >>",
+                "<< /Title (Chapter) /Dest [5 0 R /XYZ 0 700 0] >>",
+                "<< /Title (Empty part) /First 11 0 R /Next 12 0 R >>",
+                "<< /Title (Dead end) >>",
+                "<< /Title (Last) /Dest [5 0 R /Fit] >>",
+            ],
+            "",
+        );
+        let titles: Vec<&str> = doc.outline().iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(titles, ["Part", "Chapter", "Last"]);
+        assert_eq!(doc.outline()[0].y, Some(92.0));
+    }
+
+    #[test]
+    fn a_height_without_a_side_means_nothing_on_a_turned_page() {
+        let items = [
+            "<< /Title (a) /Dest [5 0 R /FitH 700] /Next 8 0 R >>",
+            "<< /Title (b) /Dest [5 0 R /XYZ null 700 null] /Next 9 0 R >>",
+            "<< /Title (c) /Dest [5 0 R /XYZ 100 700 null] /Next 10 0 R >>",
+            "<< /Title (d) /Dest [5 0 R /FitR 72 600 300 700] >>",
+        ];
+        for (turn, expected) in [
+            (0, [Some(92.0), Some(92.0), Some(92.0), Some(92.0)]),
+            (90, [None, None, Some(100.0), Some(72.0)]),
+            (180, [Some(700.0), Some(700.0), Some(700.0), Some(600.0)]),
+            (270, [None, None, Some(512.0), Some(312.0)]),
+        ] {
+            let doc = outlined(&items, &format!("/Rotate {turn}"));
+            let heights: Vec<Option<f32>> = doc.outline().iter().map(|e| e.y).collect();
+            assert_eq!(heights, expected, "turned by {turn}");
+        }
+    }
+
+    #[test]
+    fn a_dangling_name_does_not_hide_the_ones_after_it() {
+        let mut builder = Builder::new();
+        let page = builder.page(
+            "",
+            LETTER,
+            "/Annots [<< /Subtype /Link /Rect [0 0 9 9] /Dest (z) >>]",
+        );
+        let catalog =
+            format!("/Names << /Dests << /Names [(a) 999 0 R (z) [{page} 0 R /Fit]] >> >>");
+        assert_eq!(open(builder.finish(&[page], &catalog)).links(0).len(), 1);
+    }
+
     #[test]
     fn a_name_tree_that_contains_itself_ends() {
         let mut builder = Builder::new();
@@ -669,12 +733,25 @@ mod drawing {
             "0 0 0.001 5000",
             "5 5 1 1",
             "0 0 1e30 9",
+            &format!("0 0 4{0} 4{0}", "0".repeat(38)),
+            &format!("-3{0} 0 3{0} 10", "0".repeat(38)),
         ];
         for media_box in boxes {
             let mut builder = Builder::new();
-            let page = builder.page(&show(1.0, 1.0, 9.0, "x"), media_box, "");
+            let page = builder.page(
+                &show(1.0, 1.0, 9.0, "x"),
+                media_box,
+                "/Annots [<< /Subtype /Link /Rect [1 1 2 2] /Dest [5 0 R /XYZ 0 700 0] >>]",
+            );
             if let Ok(doc) = PagedDocument::open(builder.finish(&[page], ""), None) {
-                let _ = (doc.text(0), doc.links(0));
+                let (width, height) = doc.page_size(0);
+                assert!(width.is_finite() && height.is_finite(), "{media_box}");
+                let mut boxes: Vec<Rect> = doc.links(0).iter().map(|link| link.rect).collect();
+                boxes.extend(doc.text(0).lines().map(|line| line.rect()));
+                for rect in boxes {
+                    let area = rect.width() * rect.height();
+                    assert!(area.is_finite(), "{rect:?} on {media_box}");
+                }
                 if let Ok(image) = doc.render(0, 300, &PageStyle::default()) {
                     assert!(
                         image.width() <= 300 && image.height() <= 16_384,
@@ -1174,6 +1251,8 @@ mod right_to_left {
             |from: f32, to: f32| doc.text_in(0, Point::new(from, 90.0), Point::new(to, 90.0));
         assert_eq!(drag(left + 6.0, left + 24.0), "ond");
         assert_eq!(drag(left + 24.0, left + 6.0), "ond");
+        // The line is read from the right, so it begins beyond that end.
+        assert_eq!(drag(900.0, -900.0), doc.text(0).as_str());
         // The Hebrew word at the right end, from its first letter leftwards.
         let right = 72.0 + 19.0 * 6.0;
         assert_eq!(drag(right, right - 12.0), "\u{5E9}\u{5DC}");

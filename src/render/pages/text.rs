@@ -195,6 +195,18 @@ impl PageText {
             let c = &self.chars[index];
             f32::midpoint(c.start, c.end)
         };
+        // Beyond either end of the line, that is where the caret goes. A line
+        // runs leftwards if its first word is the one farther right.
+        let all = self.line_chars(line);
+        if !(line.start..=line.end).contains(&along) {
+            let is_leftward = match self.words[line.words.clone()] {
+                [ref only] => prose::is_rtl(self.chars[only.chars.start].ch),
+                [ref first, .., ref last] => middle(first.chars.start) > middle(last.chars.start),
+                [] => false,
+            };
+            let is_start = (along < line.start) != is_leftward;
+            return Some(if is_start { all.start } else { all.end });
+        }
         let words = &self.words[line.words.clone()];
         let (word, nearest) = words
             .iter()

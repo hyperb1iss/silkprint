@@ -20,7 +20,7 @@ use hayro::kurbo::{self, Affine, BezPath, Shape};
 use unicode_normalization::UnicodeNormalization;
 
 use super::geometry::cast::{count, f32_from, pixels};
-use super::geometry::{Point, Rect};
+use super::geometry::{Point, Rect, page_size};
 use super::guard::{self, Refusal};
 use super::prose;
 use super::worker::Engine;
@@ -122,7 +122,7 @@ pub(super) struct Scan {
 
 /// Interprets `page` without drawing anything.
 pub(super) fn scan_page<'a>(engine: &Engine<'a>, page: &Page<'a>) -> Scan {
-    let (width, height) = page.render_dimensions();
+    let (width, height) = page_size(page);
     let bounds = kurbo::Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
     let mut context = Context::new(
         page.initial_transform(true).to_kurbo(),

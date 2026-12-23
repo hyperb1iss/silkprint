@@ -7,8 +7,8 @@ use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
 use image::{Rgb, Rgba, RgbaImage};
 
-use super::geometry::Rect;
 use super::geometry::cast::{channel, count, index, pixels, round};
+use super::geometry::{Rect, page_size};
 use super::guard::{MAX_RASTER_AREA, MAX_RASTER_SIDE};
 use super::scan::ImageArea;
 use super::worker::Engine;
@@ -60,7 +60,7 @@ pub(super) fn draw<'a>(
     page: &'a Page<'a>,
     (width, height): (u32, u32),
 ) -> Option<RgbaImage> {
-    let (page_width, page_height) = page.render_dimensions();
+    let (page_width, page_height) = page_size(page);
     let mut context = RenderContext::new(u16::try_from(width).ok()?, u16::try_from(height).ok()?);
     let transform = Affine::scale_non_uniform(
         f64::from(width) / f64::from(page_width),

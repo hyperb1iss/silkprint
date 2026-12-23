@@ -1,5 +1,7 @@
 //! Page-space geometry: points (1/72 inch), origin top-left, after rotation.
 
+use hayro::hayro_syntax::page::Page;
+
 /// A position on a page, in points from its top-left corner.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Point {
@@ -68,6 +70,16 @@ impl Rect {
     }
 }
 
+/// Coordinates stay within this many points of the origin, far beyond the
+/// largest page there can be. Arithmetic on them stays finite.
+const FARTHEST: f32 = 1e9;
+
+/// The size of a page, turned the way it is shown.
+pub(super) fn page_size(page: &Page<'_>) -> (f32, f32) {
+    let (width, height) = page.render_dimensions();
+    (width.min(FARTHEST), height.min(FARTHEST))
+}
+
 /// The only numeric casts in the PDF reader. All of them saturate and turn NaN
 /// into zero, which is what a hostile coordinate should become.
 #[allow(
@@ -78,7 +90,11 @@ impl Rect {
 )]
 pub(super) mod cast {
     pub fn f32_from(value: f64) -> f32 {
-        value as f32
+        let value = value as f32;
+        if value.is_nan() {
+            return 0.0;
+        }
+        value.clamp(-super::FARTHEST, super::FARTHEST)
     }
 
     pub fn count(value: usize) -> f32 {
@@ -116,6 +132,9 @@ mod tests {
 
     #[test]
     fn casts_saturate_and_swallow_nan() {
+        assert!(cast::f32_from(f64::NAN).abs() < f32::EPSILON);
+        assert!(cast::f32_from(f64::INFINITY).is_finite());
+        assert!(cast::f32_from(f64::MIN).is_finite());
         assert_eq!(cast::round(-4.0), 0);
         assert_eq!(cast::round(f32::INFINITY), u32::MAX);
         assert_eq!(cast::index(f32::NAN), 0);

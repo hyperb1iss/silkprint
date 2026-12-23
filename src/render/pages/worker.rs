@@ -59,8 +59,8 @@ pub(super) enum Failure {
 impl Failure {
     /// Whether it says something about the document, so that trying again
     /// would end the same way.
-    pub fn is_final(&self) -> bool {
-        *self != Self::Unresponsive
+    pub fn is_final(self) -> bool {
+        self != Self::Unresponsive
     }
 }
 

@@ -95,11 +95,7 @@ impl PagedDocument {
 
         let opened = worker::run_once(guard::OPEN_LIMIT, move || {
             Pdf::new_with_password(bytes, &password).map(|pdf| {
-                let sizes: Vec<(f32, f32)> = pdf
-                    .pages()
-                    .iter()
-                    .map(hayro::hayro_syntax::page::Page::render_dimensions)
-                    .collect();
+                let sizes: Vec<(f32, f32)> = pdf.pages().iter().map(geometry::page_size).collect();
                 let text = |bytes: &Option<Box<[u8]>>| {
                     bytes
                         .as_deref()
@@ -264,7 +260,11 @@ impl PagedDocument {
             let raw = engine.pdf.pages().get(page)?;
             raster::draw(engine, raw, size)
         });
-        *undrawable = drawn.as_ref().err().copied().filter(Failure::is_final);
+        *undrawable = drawn
+            .as_ref()
+            .err()
+            .copied()
+            .filter(|failure| failure.is_final());
         drawn
     }
 
