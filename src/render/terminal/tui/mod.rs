@@ -2852,7 +2852,7 @@ mod tests {
         assert_eq!(app.tabs.len(), 2);
         assert_eq!(app.active().title, "Other");
         assert_eq!(app.active().search_query, "needle");
-        assert!(!app.active().matches.is_empty());
+        assert_ne!(app.active().matches.len(), 0);
     }
 
     #[test]

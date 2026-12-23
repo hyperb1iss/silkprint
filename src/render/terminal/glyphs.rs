@@ -216,6 +216,6 @@ mod tests {
     #[test]
     fn language_icon_only_in_nerd_tier() {
         assert_eq!(Glyphs::new(GlyphTier::Unicode).language("rust"), "");
-        assert!(!Glyphs::new(GlyphTier::NerdFont).language("rust").is_empty());
+        assert_ne!(Glyphs::new(GlyphTier::NerdFont).language("rust"), "");
     }
 }
