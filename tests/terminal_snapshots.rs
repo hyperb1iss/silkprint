@@ -70,10 +70,10 @@ fn terminal_tables_wrap_cells_instead_of_ellipsizing() {
 
 #[test]
 fn terminal_inline_math_uses_unicode_with_source_fallback() {
-    let output = render_markdown("Symbols: $alpha^2 + beta_1$.\n\nFallback: $x^abc$.\n", 80);
+    let output = render_markdown("Symbols: $alpha^2 + beta_1$.\n\nFallback: $x^Q$.\n", 80);
 
     assert!(output.contains("\u{03b1}\u{00b2} + \u{03b2}\u{2081}"));
-    assert!(output.contains("x^abc"));
+    assert!(output.contains("x^Q"));
 }
 
 #[test]

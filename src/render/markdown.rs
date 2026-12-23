@@ -171,8 +171,15 @@ fn promote_display_math_block(lines: &[&str]) -> Vec<String> {
     promoted
 }
 
-/// Parse markdown into a comrak AST.
+/// Parse markdown into a comrak AST, with every formula in Typst syntax.
 pub fn parse<'a>(arena: &'a comrak::Arena<'a>, input: &str) -> &'a AstNode<'a> {
+    let root = parse_as_written(arena, input);
+    super::latex::normalize_math(root);
+    root
+}
+
+/// Parse markdown into a comrak AST, leaving formulas in the author's syntax.
+pub fn parse_as_written<'a>(arena: &'a comrak::Arena<'a>, input: &str) -> &'a AstNode<'a> {
     let mut options = comrak_options();
     // Comrak takes everything between two lines of dashes for front matter.
     if !super::frontmatter::is_present(input) {
@@ -181,7 +188,27 @@ pub fn parse<'a>(arena: &'a comrak::Arena<'a>, input: &str) -> &'a AstNode<'a> {
     let normalized = normalize_markdown(input);
     let root = comrak::parse_document(arena, &normalized, &options);
     mark_subscripts(root);
+    keep_shell_variables(root);
     root
+}
+
+/// Put back the dollars of a formula that ends right before a letter, like the
+/// one comrak sees in `$HOME/bin:$PATH`. GitHub doesn't take those for math.
+fn keep_shell_variables<'a>(root: &'a AstNode<'a>) {
+    for node in root.descendants() {
+        let runs_on = node.next_sibling().is_some_and(|next| {
+            let value = &next.data.borrow().value;
+            matches!(value, NodeValue::Text(text) if text.starts_with(char::is_alphanumeric))
+        });
+        let value = &mut node.data.borrow_mut().value;
+        if let NodeValue::Math(math) = value
+            && math.dollar_math
+            && !math.display_math
+            && runs_on
+        {
+            *value = NodeValue::Text(format!("${}$", math.literal).into());
+        }
+    }
 }
 
 /// Turn single-tilde strikethroughs (`H~2~O`) into subscripts.
@@ -2046,6 +2073,19 @@ mod tests {
     }
 
     #[test]
+    fn a_dollar_before_a_letter_is_only_a_dollar() {
+        let formulas = |source: &str| {
+            let arena = comrak::Arena::new();
+            let root = parse(&arena, source);
+            root.descendants()
+                .filter(|node| matches!(node.data.borrow().value, NodeValue::Math(_)))
+                .count()
+        };
+        assert_eq!(formulas("PATH=$HOME/bin:$PATH and $A:$B"), 0);
+        assert_eq!(formulas("$x^2$, ($y$) and $z$-axis"), 3);
+    }
+
+    #[test]
     fn emit_inline_math() {
         let result = emit("Inline math: $x^2$.");
         assert!(result.contains("$x^2$"));
@@ -2053,8 +2093,8 @@ mod tests {
 
     #[test]
     fn emit_display_math() {
-        let result = emit("$$\nE = m c^2\n$$");
-        assert!(result.contains("$ E = m c^2 $"));
+        let result = emit("$$\nE = mc^2\n$$");
+        assert!(result.contains("$ E = m c^(2) $"));
     }
 
     #[test]

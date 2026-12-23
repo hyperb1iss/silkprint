@@ -33,15 +33,43 @@ pub(crate) fn equation(formula: &str, display: bool) -> Result<String, String> {
     if runs_code(equation) {
         return Err("formulas can't run Typst code".to_string());
     }
+    if has_latex(equation) {
+        return Err("it uses LaTeX that can't be translated".to_string());
+    }
     Ok(markup)
 }
 
 fn runs_code(node: &SyntaxNode) -> bool {
-    match node.kind() {
-        SyntaxKind::Hash => true,
-        SyntaxKind::MathIdent => node.leaf_text() == "std",
-        _ => node.children().any(runs_code),
+    if node.kind() == SyntaxKind::MathIdent && node.leaf_text() == "std" {
+        return true;
     }
+    let mut children = node.children().peekable();
+    while let Some(child) = children.next() {
+        // A constant does nothing, and some arguments can't be written any
+        // other way: `mat(delim: #none, ..)`.
+        let runs = if child.kind() == SyntaxKind::Hash {
+            !children
+                .peek()
+                .is_some_and(|value| matches!(value.kind(), SyntaxKind::None | SyntaxKind::Bool))
+        } else {
+            runs_code(child)
+        };
+        if runs {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a command such as `\foo` is left. Typst reads it as an escaped `f`
+/// and two more letters, which is never what was meant.
+fn has_latex(node: &SyntaxNode) -> bool {
+    if node.kind() == SyntaxKind::Escape {
+        let text = node.leaf_text();
+        return text[1..].starts_with(|ch: char| ch.is_ascii_alphabetic())
+            && !text.starts_with("\\u{");
+    }
+    node.children().any(has_latex)
 }
 
 #[cfg(test)]
@@ -63,6 +91,10 @@ mod tests {
             "a \\# b",
             "f(x) = cases(1 \"if\" x > 0, 0 \"else\")",
             "a &= b \\ c &= d",
+            "mat(delim: #none, a; b)",
+            "op(\"max\", limits: #true)_x",
+            "\"two\\nlines\"",
+            "\\u{221e}",
             "",
         ] {
             assert_eq!(equation(formula, true), Ok(format!("$ {formula} $")));
@@ -80,9 +112,69 @@ mod tests {
             "sqrt(std.read(\"secret.txt\"))",
             "x^std.read(\"secret.txt\")",
             "#while true {}",
+            "#none.at(read(\"secret.txt\"))",
+            "#(none)",
             "std_x",
         ] {
             assert!(equation(formula, true).is_err(), "{formula}");
+            assert!(equation(formula, false).is_err(), "{formula}");
+        }
+    }
+
+    /// Constants are let through, so no string of tokens may turn one into a
+    /// way to call something.
+    #[test]
+    fn whatever_is_accepted_holds_no_code() {
+        const TOKENS: &[&str] = &[
+            "#", "#none", "#true", "#false", "none", "std", "evil", ".", "evil()", "(\"f\")", "(",
+            ")", "[", "]", "{", "}", ";", ",", ":", " ", "\n", "=", "+", "..", "=>", "x", "1", "^",
+            "_", "&", "/", "\"", "\\", "$", "`", "let ", "mat(", "delim: ", "not ", "in ", "if ",
+        ];
+        fn code(node: &SyntaxNode) -> Option<String> {
+            let text = node.leaf_text();
+            match node.kind() {
+                SyntaxKind::Ident | SyntaxKind::MathIdent if text == "std" => {
+                    Some(text.to_string())
+                }
+                SyntaxKind::Ident if text == "evil" => Some(text.to_string()),
+                // The name of an argument is only a name.
+                SyntaxKind::Named => node.children().skip(1).find_map(code),
+                kind @ (SyntaxKind::FuncCall
+                | SyntaxKind::FieldAccess
+                | SyntaxKind::Closure
+                | SyntaxKind::CodeBlock
+                | SyntaxKind::ContentBlock
+                | SyntaxKind::Parenthesized
+                | SyntaxKind::LetBinding
+                | SyntaxKind::Raw) => Some(kind.name().to_string()),
+                _ => node.children().find_map(code),
+            }
+        }
+
+        let mut state = 0x5eed_u64;
+        let mut roll = |sides: usize| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from(state >> 40).expect("fits") % sides
+        };
+        let mut constants = 0;
+        for _ in 0..200_000 {
+            let formula: String = (0..=roll(6)).map(|_| TOKENS[roll(TOKENS.len())]).collect();
+            if let Ok(markup) = equation(&formula, roll(2) == 0) {
+                assert_eq!(code(&parse(&markup)), None, "{markup}");
+                constants += usize::from(formula.contains("#none"));
+            }
+        }
+        assert!(
+            constants > 1000,
+            "only {constants} formulas used a constant"
+        );
+    }
+
+    #[test]
+    fn leftover_latex_is_refused() {
+        for formula in ["\\foo x", "\\a", "sqrt(\\upsilon)"] {
             assert!(equation(formula, false).is_err(), "{formula}");
         }
     }

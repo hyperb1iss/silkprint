@@ -6,6 +6,7 @@ pub mod frontmatter;
 pub mod html;
 pub mod image;
 pub mod input;
+pub mod latex;
 pub mod linkcheck;
 pub mod markdown;
 mod math;
@@ -131,7 +132,8 @@ pub fn render_to_html_source(
     warnings: &mut WarningCollector,
 ) -> Result<String, SilkprintError> {
     let arena = comrak::Arena::new();
-    let root = markdown::parse(&arena, body);
+    // Web pages typeset LaTeX themselves.
+    let root = markdown::parse_as_written(&arena, body);
     markdown::check_content(root, warnings);
     if validate_links {
         linkcheck::validate_links(root, input_path, warnings);
