@@ -192,6 +192,23 @@ impl<'a> Walker<'a, '_> {
             return;
         }
 
+        // A linked picture alone in a paragraph is still a picture. Badges are
+        // rarely raster files, so they stay text.
+        if let Some(block) = self.linked_image(&children) {
+            out.push(block);
+            return;
+        }
+
+        // Nothing but tags, such as `<a href="..."><img src="..."></a>`.
+        if let Some(html) = only_html(&children) {
+            out.extend(super::html::to_blocks_with_origin(
+                &html,
+                &mut self.doc.links,
+                self.origin,
+            ));
+            return;
+        }
+
         // Display math alone in a paragraph becomes a math block.
         if children.len() == 1
             && let NodeValue::Math(m) = &children[0].data.borrow().value
@@ -316,6 +333,25 @@ impl<'a> Walker<'a, '_> {
     }
 
     // ─── Inline level ────────────────────────────────────────────
+
+    fn linked_image(&self, children: &[&'a AstNode<'a>]) -> Option<Block> {
+        let [node] = children else { return None };
+        if !matches!(node.data.borrow().value, NodeValue::Link(_)) {
+            return None;
+        }
+        let image = node.first_child()?;
+        if image.next_sibling().is_some() {
+            return None;
+        }
+        let data = image.data.borrow();
+        let NodeValue::Image(link) = &data.value else {
+            return None;
+        };
+        let src = self.resolve_reference(&link.url);
+        let mut alt = String::new();
+        collect_text(image, &mut alt);
+        super::html::is_raster_src(&src).then_some(Block::Image { src, alt })
+    }
 
     fn inline_children(&mut self, node: &'a AstNode<'a>) -> Vec<Span> {
         let children: Vec<&'a AstNode<'a>> = node.children().collect();
@@ -446,8 +482,12 @@ impl<'a> Walker<'a, '_> {
                         out.push(plain(text));
                     }
                 } else {
-                    self.warnings
-                        .push(SilkprintWarning::UnsupportedHtmlTag { tag: tag_name(&h) });
+                    out.extend(inline_html_spans(
+                        &h,
+                        &mut self.doc.links,
+                        self.origin,
+                        self.warnings,
+                    ));
                 }
             }
             // Transparent / block-ish containers: descend.
@@ -683,13 +723,13 @@ fn collect_text<'a>(node: &'a AstNode<'a>, buf: &mut String) {
 /// is unsupported (the caller warns).
 fn inline_html_text(html: &str) -> Option<String> {
     let trimmed = html.trim();
-    match trimmed.to_ascii_lowercase().as_str() {
-        "<br>" | "<br/>" | "<br />" => Some("\n".to_string()),
-        _ if !trimmed.starts_with('<') => Some(decode_entities(trimmed)),
-        // Opening/closing tags for inline emphasis we can safely drop.
-        "<b>" | "</b>" | "<strong>" | "</strong>" | "<i>" | "</i>" | "<em>" | "</em>" | "<u>"
-        | "</u>" | "<code>" | "</code>" | "<span>" | "</span>" | "<sub>" | "</sub>" | "<sup>"
-        | "</sup>" => Some(String::new()),
+    if !trimmed.starts_with('<') {
+        return Some(decode_entities(trimmed));
+    }
+    match tag_name(trimmed).as_str() {
+        "br" => Some("\n".to_string()),
+        // Closing tags, and emphasis we can safely drop.
+        "b" | "strong" | "i" | "em" | "u" | "code" | "span" | "sub" | "sup" => Some(String::new()),
         _ => None,
     }
 }
@@ -700,16 +740,42 @@ fn inline_html_spans(
     origin: Option<&DocumentOrigin>,
     warnings: &mut WarningCollector,
 ) -> Vec<Span> {
-    let before = warnings.warnings().len();
-    let blocks = super::html::to_blocks_with_origin(html, links, origin);
+    let blocks = super::html::to_inline_blocks(html, links, origin);
     let mut spans = Vec::new();
     flatten_inline_blocks(&blocks, &mut spans);
-    if spans.is_empty() && warnings.warnings().len() == before {
-        warnings.push(SilkprintWarning::UnsupportedHtmlTag {
-            tag: tag_name(html),
-        });
+    let tag = tag_name(html);
+    if spans.is_empty() && has_own_content(&tag) {
+        warnings.push(SilkprintWarning::UnsupportedHtmlTag { tag });
     }
     spans
+}
+
+/// The paragraph's HTML when it holds nothing except tags and the space
+/// between them.
+fn only_html<'a>(nodes: &[&'a AstNode<'a>]) -> Option<String> {
+    let mut html = String::new();
+    let mut any = false;
+    for node in nodes {
+        match &node.data.borrow().value {
+            NodeValue::HtmlInline(tag) => {
+                any = true;
+                html.push_str(tag);
+            }
+            NodeValue::Text(text) if text.trim().is_empty() => html.push_str(text),
+            NodeValue::SoftBreak => html.push('\n'),
+            _ => return None,
+        }
+    }
+    any.then_some(html)
+}
+
+/// Elements that show something even with no text in them, so skipping one
+/// loses content. An empty `<a id="x"></a>` or a stray `</div>` loses nothing.
+fn has_own_content(tag: &str) -> bool {
+    matches!(
+        tag,
+        "audio" | "canvas" | "embed" | "iframe" | "input" | "math" | "object" | "svg" | "video"
+    )
 }
 
 fn flatten_inline_blocks(blocks: &[Block], out: &mut Vec<Span>) {
@@ -728,6 +794,8 @@ fn flatten_inline_blocks(blocks: &[Block], out: &mut Vec<Span>) {
     }
 }
 
+/// Whether `s` opens an element that runs until a closing tag. `<br>` and
+/// `<img>` stand alone, with or without the slash.
 fn is_opening_html_tag(s: &str) -> bool {
     let trimmed = s.trim();
     trimmed.starts_with('<')
@@ -735,6 +803,10 @@ fn is_opening_html_tag(s: &str) -> bool {
         && !trimmed.ends_with("/>")
         && !trimmed.starts_with("<!--")
         && trimmed.contains('>')
+        && !matches!(
+            tag_name(trimmed).as_str(),
+            "br" | "embed" | "hr" | "img" | "input" | "source" | "track" | "wbr"
+        )
 }
 
 fn is_closing_html_tag(s: &str) -> bool {
@@ -743,10 +815,10 @@ fn is_closing_html_tag(s: &str) -> bool {
 
 fn tag_name(html: &str) -> String {
     html.trim_start_matches(['<', '/'])
-        .split(['>', ' '])
+        .split(|ch: char| ch == '>' || ch == '/' || ch.is_whitespace())
         .next()
         .unwrap_or(html)
-        .to_string()
+        .to_ascii_lowercase()
 }
 
 fn decode_entities(s: &str) -> String {
@@ -912,5 +984,59 @@ mod tests {
         };
         assert_eq!(table.header[0][0].text, "name");
         assert_eq!(table.rows[1][1][0].text, "2");
+    }
+
+    fn walked(source: &str) -> (RenderedDoc, usize) {
+        let arena = Arena::new();
+        let root = crate::render::markdown::parse(&arena, source);
+        let mut warnings = WarningCollector::new();
+        let doc = walk(root, &mut warnings);
+        (doc, warnings.warnings().len())
+    }
+
+    #[test]
+    fn a_break_tag_splits_the_line_whatever_follows_it() {
+        for source in ["p<br>q", "p<br/>**q**", "p<br>**q**", "p<BR >*q*"] {
+            let (doc, warnings) = walked(source);
+            let Block::Paragraph(spans) = &doc.blocks[0] else {
+                panic!("expected paragraph");
+            };
+            assert_eq!(spans_to_text(spans), "p\nq", "{source}");
+            assert_eq!(warnings, 0, "{source}");
+        }
+    }
+
+    #[test]
+    fn an_html_image_inside_text_shows_its_alt() {
+        let (doc, warnings) = walked(r#"see <img src="a.png" alt="the map"> **here**"#);
+        let Block::Paragraph(spans) = &doc.blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(spans_to_text(spans), "see [the map] here");
+        assert_eq!(warnings, 0);
+    }
+
+    #[test]
+    fn a_linked_picture_on_its_own_is_a_picture() {
+        for source in [
+            "[![shot](a.png)](https://x.dev)",
+            r#"<a href="https://x.dev"><img src="a.png" alt="shot"></a>"#,
+        ] {
+            let (doc, _) = walked(source);
+            assert!(
+                matches!(&doc.blocks[0], Block::Image { src, alt } if src == "a.png" && alt == "shot"),
+                "{source}: {:?}",
+                doc.blocks
+            );
+        }
+        let (badge, _) = walked("[![build](https://ci.dev/badge.svg)](https://ci.dev)");
+        assert!(matches!(badge.blocks[0], Block::Paragraph(_)));
+    }
+
+    #[test]
+    fn only_tags_with_content_of_their_own_warn() {
+        assert_eq!(walked(r#"x <a id="here"></a> y"#).1, 0);
+        assert_eq!(walked("a <kbd>**b**</kbd> c").1, 0);
+        assert_eq!(walked(r#"x <video src="a.mp4"></video> y"#).1, 1);
     }
 }

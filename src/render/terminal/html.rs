@@ -30,12 +30,31 @@ pub fn to_blocks_with_origin(
     links: &mut Vec<LinkTarget>,
     origin: Option<&DocumentOrigin>,
 ) -> Vec<Block> {
+    build(html, links, origin, false)
+}
+
+/// Like [`to_blocks_with_origin`], for HTML inside a line of text: images stay
+/// in the line as their alt text.
+pub fn to_inline_blocks(
+    html: &str,
+    links: &mut Vec<LinkTarget>,
+    origin: Option<&DocumentOrigin>,
+) -> Vec<Block> {
+    build(html, links, origin, true)
+}
+
+fn build(
+    html: &str,
+    links: &mut Vec<LinkTarget>,
+    origin: Option<&DocumentOrigin>,
+    inline_only: bool,
+) -> Vec<Block> {
     let fragment = Html::parse_fragment(html);
     let mut builder = Builder {
         blocks: Vec::new(),
         inline: Vec::new(),
         links,
-        inline_only: false,
+        inline_only,
         origin,
     };
     for child in fragment.tree.root().children() {
@@ -394,7 +413,7 @@ fn spans_text(spans: &[Span]) -> String {
 /// Whether an image `src` points at a decodable raster image, judged by file
 /// extension (ignoring any query string). SVG and extension-less endpoints
 /// (e.g. shields.io badges) return false and stay inline placeholders.
-fn is_raster_src(src: &str) -> bool {
+pub(super) fn is_raster_src(src: &str) -> bool {
     let path = src.split(['?', '#']).next().unwrap_or(src);
     let ext = path.rsplit('.').next().unwrap_or("");
     matches!(
