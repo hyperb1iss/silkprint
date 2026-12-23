@@ -60,6 +60,19 @@ pub fn walk_with_origin<'a>(
     doc
 }
 
+/// All the HTML inside a Markdown block.
+fn html_within<'a>(node: &'a AstNode<'a>) -> String {
+    let mut out = String::new();
+    for node in node.descendants() {
+        match &node.data.borrow().value {
+            NodeValue::HtmlInline(html) => out.push_str(html),
+            NodeValue::HtmlBlock(html) => out.push_str(&html.literal),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Blocks and inlines nested deeper than this flatten to their text.
 const MAX_DEPTH: usize = 64;
 
@@ -103,6 +116,9 @@ impl<'a> Walker<'a, '_> {
                 let mut blocks = Vec::new();
                 self.block_node(child, &mut blocks);
                 out.markdown(line, blocks);
+                if out.is_open() {
+                    out.close_from_within(&html_within(child));
+                }
             }
         }
         self.depth -= 1;

@@ -82,6 +82,18 @@ impl Containers {
         self.extend(line, blocks);
     }
 
+    pub(super) fn is_open(&self) -> bool {
+        !self.open.is_empty()
+    }
+
+    /// Close what `html` says has ended. It comes from inside the block added
+    /// last, such as `text</details>`.
+    pub(super) fn close_from_within(&mut self, html: &str) {
+        for tag in unmatched(html).iter().filter(|tag| tag.close) {
+            self.close(tag.name);
+        }
+    }
+
     /// Add an HTML block, opening and closing containers as its tags say.
     /// `parse` turns a fragment into blocks and closes what it leaves open.
     pub(super) fn html(
@@ -308,6 +320,46 @@ mod tests {
             shape("- item\n\n  <details><summary>S</summary>\n\n  in\n\n  </details>\n- next"),
             "[item, d(S: in) | next]"
         );
+    }
+
+    #[test]
+    fn a_closing_tag_counts_wherever_it_is() {
+        let fold = "<details><summary>S</summary>\n\n";
+        for (inside, shown) in [
+            ("in</details>", "in"),
+            ("in **bold**</details>", "in bold"),
+            ("- a\n- b\n  </details>", "[a | b]"),
+            ("- a\n  - b\n\n    </details>", "[a, [b]]"),
+            ("## in </details>", "#in "),
+        ] {
+            assert_eq!(
+                shape(&format!("{fold}{inside}\n\n# Rest")),
+                format!("d(S: {shown}), #Rest"),
+                "{inside}"
+            );
+        }
+        let quoted = shape(&format!("{fold}> in\n>\n> </details>\n\n# Rest"));
+        assert!(quoted.ends_with("), #Rest"), "{quoted}");
+        let centered = "<div align=\"center\">\n\n";
+        assert_eq!(
+            shape(&format!("{centered}**in**</div>\n\nout")),
+            "c(in), out"
+        );
+        assert_eq!(
+            shape(&format!("{centered}<a href=\"x.md\">in</a></div>\n\nout")),
+            "c(in), out"
+        );
+        // Not the ones that close something of their own, or are code.
+        for inside in [
+            "- a\n\n  <details><summary>T</summary>\n\n  b\n\n  </details>",
+            "`</details>`",
+        ] {
+            assert!(
+                shape(&format!("{fold}{inside}\n\nmore\n\n</details>\n\nout"))
+                    .ends_with(", more), out"),
+                "{inside}"
+            );
+        }
     }
 
     #[test]
