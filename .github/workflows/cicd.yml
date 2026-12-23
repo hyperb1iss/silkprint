@@ -22,8 +22,8 @@ jobs:
       web: ${{ steps.filter.outputs.web }}
       ci: ${{ steps.filter.outputs.ci }}
     steps:
-      - uses: actions/checkout@v6
-      - uses: dorny/paths-filter@v3
+      - uses: actions/checkout@v7
+      - uses: dorny/paths-filter@v4
         id: filter
         with:
           filters: |
@@ -69,7 +69,7 @@ jobs:
       needs.changes.outputs.ci == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -100,13 +100,13 @@ jobs:
             wasm-out/silkprint_wasm.js
       - name: Optimize WASM
         run: |
-          curl -sL https://github.com/WebAssembly/binaryen/releases/download/version_122/binaryen-version_122-x86_64-linux.tar.gz \
-            | tar xz --strip-components=2 -C /usr/local/bin binaryen-version_122/bin/wasm-opt
+          curl -sL https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz \
+            | tar xz --strip-components=2 -C /usr/local/bin binaryen-version_133/bin/wasm-opt
           wasm-opt -Oz \
             --enable-sign-ext --enable-mutable-globals --enable-bulk-memory \
             --enable-nontrapping-float-to-int --enable-multivalue --enable-reference-types \
             wasm-out/silkprint_wasm_bg.wasm -o wasm-out/silkprint_wasm_bg.wasm
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: wasm
           path: wasm-out/
@@ -125,8 +125,8 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: wasm
           path: wasm-out/
@@ -138,12 +138,12 @@ jobs:
           cp wasm-out/silkprint_wasm_bg.wasm web/public/wasm/
           cp -r fonts/core/* web/public/fonts/
           cp -r fonts/emoji/* web/public/fonts/
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: web/package.json
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: 26
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
@@ -174,8 +174,8 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: wasm
           path: wasm-out/
@@ -187,12 +187,12 @@ jobs:
           cp wasm-out/silkprint_wasm_bg.wasm web/public/wasm/
           cp -r fonts/core/* web/public/fonts/
           cp -r fonts/emoji/* web/public/fonts/
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: web/package.json
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: 26
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
@@ -201,11 +201,11 @@ jobs:
           GITHUB_PAGES: 'true'
           NEXT_PUBLIC_BASE_PATH: /silkprint
         run: pnpm build
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: web/out
-      - uses: actions/deploy-pages@v4
+      - uses: actions/deploy-pages@v5
         id: deployment
 
   # ── Publish to crates.io ──────────────────────────────────────
