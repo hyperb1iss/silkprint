@@ -34,7 +34,7 @@ use super::titles::{set_title, title_image};
 /// The kitty placeholder encoding can address this many rows per image.
 const MAX_ROWS: u32 = 297;
 /// Bounds on decoding images from untrusted documents.
-const MAX_IMAGE_DIM: u32 = 8000;
+pub(super) const MAX_IMAGE_DIM: u32 = 8000;
 const MAX_IMAGE_ALLOC: u64 = 256 * 1024 * 1024;
 /// Memory kept for decoded pixels and for encoded figures. The second stays
 /// under the 320 MB kitty and Ghostty give one screen's images, so the

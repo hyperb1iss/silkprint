@@ -4,6 +4,7 @@
 //! SVG with resvg (already in the tree via typst) onto an opaque page-colored
 //! background so the result is a flat RGBA image ready for ratatui-image.
 
+use std::borrow::Cow;
 use std::io::Read as _;
 use std::sync::{Arc, LazyLock};
 
@@ -14,6 +15,7 @@ use resvg::usvg;
 use crate::theme::ResolvedTheme;
 
 use super::super::model::Rgb;
+use super::figures::MAX_IMAGE_DIM;
 
 /// Bundled-font database for SVG text, built once and shared across diagrams.
 /// Parsing the bundled fonts (which include the multi-MB color emoji font)
@@ -75,6 +77,38 @@ pub(super) fn text_px(cell: (u32, u32)) -> f32 {
     f32::from(u16::try_from(cell.1).unwrap_or(20)) * 0.68
 }
 
+/// The text of an SVG that may be gzipped. A few kilobytes of that can unpack
+/// to gigabytes, so there's a limit.
+fn unpack_svg(svg: &[u8]) -> Option<Cow<'_, [u8]>> {
+    let svg = if svg.starts_with(&[0x1f, 0x8b]) {
+        let limit = u64::try_from(MAX_SVG).ok()? + 1;
+        let mut unpacked = Vec::new();
+        let mut packed = flate2::read::MultiGzDecoder::new(svg).take(limit);
+        packed.read_to_end(&mut unpacked).ok()?;
+        Cow::Owned(unpacked)
+    } else {
+        Cow::Borrowed(svg)
+    };
+    (svg.len() <= MAX_SVG).then_some(svg)
+}
+
+/// Whether a picture inside a drawing takes no more memory than one outside
+/// may.
+fn is_reasonable(picture: &usvg::ImageKind) -> bool {
+    let data = match picture {
+        usvg::ImageKind::SVG(_) => return true,
+        usvg::ImageKind::JPEG(data)
+        | usvg::ImageKind::PNG(data)
+        | usvg::ImageKind::GIF(data)
+        | usvg::ImageKind::WEBP(data) => data,
+    };
+    image::ImageReader::new(std::io::Cursor::new(data.as_slice()))
+        .with_guessed_format()
+        .ok()
+        .and_then(|reader| reader.into_dimensions().ok())
+        .is_some_and(|(width, height)| width.max(height) <= MAX_IMAGE_DIM)
+}
+
 // SVG sizing is f32 metrics mapped onto integer pixel dimensions.
 #[allow(
     clippy::cast_possible_truncation,
@@ -83,30 +117,26 @@ pub(super) fn text_px(cell: (u32, u32)) -> f32 {
     clippy::as_conversions
 )]
 pub(super) fn raster_svg(svg: &[u8], bg: Rgb, limits: RasterLimits) -> Option<DynamicImage> {
+    let embedded = usvg::ImageHrefResolver::default_data_resolver();
     let options = usvg::Options {
         fontdb: FONTDB.clone(),
-        // By default an image in a drawing may name any file on the computer.
         image_href_resolver: usvg::ImageHrefResolver {
+            resolve_data: Box::new(move |mime, data, options| {
+                let data = match unpack_svg(&data)? {
+                    Cow::Borrowed(_) => data,
+                    Cow::Owned(unpacked) => Arc::new(unpacked),
+                };
+                let picture = embedded(mime, data, options)?;
+                is_reasonable(&picture).then_some(picture)
+            }),
+            // By default an image in a drawing may name any file on the
+            // computer.
             resolve_string: Box::new(|_, _| None),
-            ..usvg::ImageHrefResolver::default()
         },
         ..usvg::Options::default()
     };
 
-    let mut unpacked = Vec::new();
-    let svg = if svg.starts_with(&[0x1f, 0x8b]) {
-        // A few kilobytes can unpack to gigabytes.
-        let limit = u64::try_from(MAX_SVG).ok()? + 1;
-        let mut packed = flate2::read::MultiGzDecoder::new(svg).take(limit);
-        packed.read_to_end(&mut unpacked).ok()?;
-        unpacked.as_slice()
-    } else {
-        svg
-    };
-    if svg.len() > MAX_SVG {
-        return None;
-    }
-    let tree = usvg::Tree::from_data(svg, &options).ok()?;
+    let tree = usvg::Tree::from_data(&unpack_svg(svg)?, &options).ok()?;
     let size = tree.size();
     let (sw, sh) = (size.width().max(1.0), size.height().max(1.0));
     let largest = (limits.max_dim / sw).min(limits.max_dim / sh);
@@ -194,6 +224,47 @@ mod tests {
         };
         assert!(draw(10).is_some());
         assert!(draw(MAX_SVG).is_none());
+    }
+
+    #[test]
+    fn pictures_in_a_drawing_have_limits_too() {
+        use std::io::Write as _;
+
+        let ink = Rgb(200, 40, 90);
+        let draw = |mime: &str, picture: &[u8]| {
+            let data = url::form_urlencoded::byte_serialize(picture).collect::<String>();
+            let svg = format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='50' height='50'>\
+                 <image width='50' height='50' href='data:{mime},{data}'/></svg>"
+            );
+            shows(
+                &raster_svg(svg.as_bytes(), Rgb(255, 255, 255), SVG_LIMITS).expect("svg"),
+                ink,
+            )
+        };
+        let packed = |padding: usize| {
+            let svg = format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'><!--{}-->\
+                 <rect width='9' height='9' fill='#c8285a'/></svg>",
+                "_".repeat(padding)
+            );
+            let level = flate2::Compression::fast();
+            let mut packed = flate2::write::GzEncoder::new(Vec::new(), level);
+            packed.write_all(svg.as_bytes()).expect("pack");
+            packed.finish().expect("pack")
+        };
+        assert!(draw("image/svg%2Bxml", &packed(10)) || draw("image/svg+xml", &packed(10)));
+        assert!(!draw("image/svg+xml", &packed(MAX_SVG)));
+
+        let png = |width: u32| {
+            let mut png = std::io::Cursor::new(Vec::new());
+            RgbaImage::from_pixel(width, 1, image::Rgba([ink.0, ink.1, ink.2, 255]))
+                .write_to(&mut png, image::ImageFormat::Png)
+                .expect("png");
+            png.into_inner()
+        };
+        assert!(draw("image/png", &png(1)));
+        assert!(!draw("image/png", &png(MAX_IMAGE_DIM + 1)));
     }
 
     #[test]
