@@ -190,3 +190,25 @@ fn test_front_matter_from_other_programs_still_makes_a_pdf() {
         assert!(result.is_ok(), "{fields}: {:?}", result.err());
     }
 }
+
+#[test]
+fn the_header_of_a_long_table_is_on_every_page() {
+    let rows = "| cell | cell |\n".repeat(120);
+    let html = "<tr><td>cell<td>cell".repeat(120);
+    for table in [
+        format!("| NAME | `USE` |\n|---|---|\n{rows}"),
+        format!("<table><tr><th>NAME<th><code>USE</code>{html}</table>\n"),
+    ] {
+        let (pdf, _) = render(&table, None, &RenderOptions::default()).expect("a PDF");
+        let doc = Document::load_mem(&pdf.bytes).expect("PDF should parse");
+        let pages: Vec<u32> = doc.get_pages().into_keys().collect();
+        assert!(pages.len() > 2, "{pages:?}");
+        for page in pages {
+            let text = doc.extract_text(&[page]).expect("text");
+            assert!(
+                text.contains("NAME") && text.contains("USE"),
+                "{page}: {text}"
+            );
+        }
+    }
+}

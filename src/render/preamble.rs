@@ -833,19 +833,11 @@ fn emit_table_rules(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
 
     let _ = writeln!(out, "  inset: (x: {x_pad}, y: {y_pad}),");
 
-    // Row fill: header background + alternating stripes
-    let header_bg = default_if_empty(&t.table.header_background, "#f4f4f8");
-    if stripe_bg.is_empty() {
-        let _ = writeln!(
-            out,
-            "  fill: (_, y) => if y == 0 {{ rgb(\"{header_bg}\") }},"
-        );
-    } else {
-        let _ = writeln!(
-            out,
-            "  fill: (_, y) => if y == 0 {{ rgb(\"{header_bg}\") }} else if calc.even(y) {{ rgb(\"{stripe_bg}\") }},"
-        );
-    }
+    let stripe_from = |test: &str| match stripe_bg.as_str() {
+        "" => String::new(),
+        color => format!("if calc.{test}(y) {{ rgb(\"{color}\") }}"),
+    };
+    let _ = writeln!(out, "  fill: (_, y) => {{ {} }},", stripe_from("odd"));
 
     out.push_str(")\n");
 
@@ -855,7 +847,9 @@ fn emit_table_rules(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
         let _ = writeln!(out, "#show table: set text(size: {table_size})");
     }
 
-    // Header cell styling
+    // A header is made for its own background: the text in it, and the row
+    // around it.
+    let header_bg = default_if_empty(&t.table.header_background, "#f4f4f8");
     let header_weight = if t.table.header_weight > 0 {
         t.table.header_weight
     } else {
@@ -875,50 +869,25 @@ fn emit_table_rules(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
     } else {
         &t.table.header_text_color
     };
-    let _ = writeln!(
-        out,
-        "#show table.cell.where(y: 0): set text(font: \"{header_font}\", weight: {header_weight}, fill: rgb(\"{header_color}\"))"
-    );
-
     // Colors and the box around code are made for the page. On a header in a
     // strong color, some of them would be unreadable.
     let colors = colors_on(t, header_bg, header_color);
     let mono_font = default_if_empty(&t.fonts.mono, "JetBrains Mono");
-    let _ = writeln!(
-        out,
-        "#show table.cell.where(y: 0): it => {{\n  show raw.where(block: false): r => text(font: \"{mono_font}\", size: 1.1em, r.text)\n  {colors}\n  it\n}}"
-    );
-
     let header_border_color = default_if_empty(&t.table.header_border_color, "#c8c8d4");
     let header_border_width = default_if_empty(&t.table.header_border_width, "1.5pt");
+    let fill = match stripe_from("even").as_str() {
+        "" => String::new(),
+        stripe => format!(" else {stripe}"),
+    };
     let _ = writeln!(
         out,
-        "#show table.cell.where(y: 0): set table.cell(stroke: (bottom: {header_border_width} + rgb(\"{header_border_color}\")))"
-    );
-
-    // Tables without a header row: body text throughout, stripes from the
-    // second row on.
-    let body_font = default_if_empty(&t.fonts.body, "Source Serif 4");
-    let body_weight = if t.fonts.body_weight > 0 {
-        t.fonts.body_weight
-    } else {
-        400
-    };
-    let stripe = if stripe_bg.is_empty() {
-        "none".to_string()
-    } else {
-        format!("(_, y) => if calc.odd(y) {{ rgb(\"{stripe_bg}\") }}")
-    };
-    let color = if t.text.color.is_empty() {
-        String::new()
-    } else {
-        format!(", fill: rgb(\"{}\")", t.text.color)
-    };
-    let page = default_if_empty(&t.page.background, "#ffffff");
-    let colors = colors_on(t, page, default_if_empty(&t.text.color, "#000000"));
-    let _ = writeln!(
-        out,
-        "#let silkprint-headless(body) = {{\n  set table(fill: {stripe})\n  show table.cell.where(y: 0): set text(font: \"{body_font}\", weight: {body_weight}{color})\n  show table.cell.where(y: 0): it => {{ show raw.where(block: false): silkprint-code; {colors}; it }}\n  show table.cell.where(y: 0): set table.cell(stroke: (bottom: {row_border_width} + rgb(\"{row_border_color}\")))\n  body\n}}"
+        "#let silkprint-headed(body) = {{\n  \
+         set table(fill: (_, y) => if y == 0 {{ rgb(\"{header_bg}\") }}{fill})\n  \
+         show table.cell.where(y: 0): set text(font: \"{header_font}\", weight: {header_weight}, fill: rgb(\"{header_color}\"))\n  \
+         show table.cell.where(y: 0): set table.cell(stroke: (bottom: {header_border_width} + rgb(\"{header_border_color}\")))\n  \
+         show table.cell.where(y: 0): it => {{\n    \
+         show raw.where(block: false): r => text(font: \"{mono_font}\", size: 1.1em, r.text)\n    \
+         {colors}\n    it\n  }}\n  body\n}}"
     );
 
     out.push('\n');

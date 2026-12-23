@@ -30,15 +30,17 @@ pub(super) fn emit(
         return;
     }
 
-    // The theme styles the first row as a heading, so a table without one has
-    // to opt out.
     let (open, close) = if grid.has_header {
-        ("\n#table(", ")\n")
+        ("\n#silkprint-headed(table(", "))\n")
     } else {
-        ("\n#silkprint-headless(table(", "))\n")
+        ("\n#table(", ")\n")
     };
     let _ = writeln!(out, "{open}\n  columns: {},", grid.width);
     for (y, row) in grid.rows.iter().enumerate() {
+        // Headers come back on every page the table is on, unless their cells
+        // reach further down.
+        let repeats = y == 0 && grid.has_header && row.iter().all(|cell| cell.rows == 1);
+        out.push_str(if repeats { "  table.header(\n" } else { "" });
         for cell in row {
             let _ = write!(out, "  table.cell(x: {}, y: {y}", cell.column);
             if cell.columns > 1 {
@@ -49,6 +51,7 @@ pub(super) fn emit(
             }
             let _ = writeln!(out, ")[{}],", content(cell, around, warnings));
         }
+        out.push_str(if repeats { "  ),\n" } else { "" });
     }
     out.push_str(close);
 }

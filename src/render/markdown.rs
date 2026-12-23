@@ -836,12 +836,10 @@ fn emit_extracted<'a>(node: &'a AstNode<'a>, extracted: ExtractedNode, ctx: &mut
                 .collect();
             let align_list = align_strs.join(", ");
 
-            // The theme styles the first row as a heading, so a table without
-            // one has to opt out.
             let table = if empty_header {
-                "#silkprint-headless(table"
-            } else {
                 "#table"
+            } else {
+                "#silkprint-headed(table"
             };
             let _ = writeln!(
                 ctx.out,
@@ -859,7 +857,7 @@ fn emit_extracted<'a>(node: &'a AstNode<'a>, extracted: ExtractedNode, ctx: &mut
                 emit_node(child, ctx);
             }
 
-            ctx.push(if empty_header { "))\n" } else { ")\n" });
+            ctx.push(if empty_header { ")\n" } else { "))\n" });
             ctx.table_alignments.clear();
         }
 
@@ -867,9 +865,12 @@ fn emit_extracted<'a>(node: &'a AstNode<'a>, extracted: ExtractedNode, ctx: &mut
         ExtractedNode::TableRow { is_header } => {
             ctx.in_table_header = is_header;
             ctx.table_cell_index = 0;
+            // Headers come back on every page the table is on.
+            ctx.push(if is_header { "  table.header(\n" } else { "" });
             for child in node.children() {
                 emit_node(child, ctx);
             }
+            ctx.push(if is_header { "  ),\n" } else { "" });
         }
 
         // ─── Table cell ──────────────────────────────────────────
@@ -1642,15 +1643,16 @@ fn emit_csv_table(ctx: &mut EmitContext<'_>, rows: &[Vec<String>]) {
     ctx.newline();
     let _ = writeln!(
         ctx.out,
-        "#table(\n  columns: {columns},\n  align: ({align},),"
+        "#silkprint-headed(table(\n  columns: {columns},\n  align: ({align},),\n  table.header("
     );
-    for row in rows {
+    for (index, row) in rows.iter().enumerate() {
         for idx in 0..columns {
             let cell = row.get(idx).map_or("", String::as_str);
             let _ = writeln!(ctx.out, "  [{}],", escape_typst_content(cell));
         }
+        ctx.push(if index == 0 { "  ),\n" } else { "" });
     }
-    ctx.push(")\n");
+    ctx.push("))\n");
 }
 
 fn is_standalone_image(node: &AstNode<'_>) -> bool {
@@ -2125,7 +2127,11 @@ pub(crate) mod tests {
     #[test]
     fn emit_table() {
         let result = emit("| A | B |\n|---|---|\n| 1 | 2 |");
-        assert!(result.contains("#table("));
+        assert!(result.contains("#silkprint-headed(table("));
+        assert!(
+            result.contains("table.header(\n  [A],\n  [B],\n  ),\n  [1]"),
+            "{result}"
+        );
         assert!(result.contains("columns: 2"));
     }
 
@@ -2176,20 +2182,22 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_table_without_headings_opts_out_of_heading_style() {
+    fn a_table_without_headings_has_no_header() {
         let result = typst("| | |\n|---|---|\n| a | b |\n");
 
-        assert!(
-            result.contains("#silkprint-headless(table(\n  columns: 2,"),
-            "{result}"
-        );
+        assert!(result.contains("\n#table(\n  columns: 2,"), "{result}");
+        assert!(!result.contains("header"), "{result}");
         assert!(!result.contains("  [],"), "{result}");
     }
 
     #[test]
     fn emit_csv_fence_as_table() {
         let result = emit("```csv\nname,count\nalpha,1\n```");
-        assert!(result.contains("#table("));
+        assert!(result.contains("#silkprint-headed(table("));
+        assert!(
+            result.contains("table.header(\n  [name],\n  [count],\n  ),"),
+            "{result}"
+        );
         assert!(result.contains("columns: 2"));
         assert!(result.contains("[alpha]"));
         assert!(!result.contains("```csv"));
