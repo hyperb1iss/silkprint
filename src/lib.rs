@@ -23,7 +23,7 @@ pub enum ThemeSource {
 }
 
 /// Paper size for the output document.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PaperSize {
     #[default]
     A4,
@@ -62,7 +62,8 @@ pub struct RenderOptions {
     /// Whether the theme was explicitly set by the user (vs. default).
     /// When `false`, front matter `theme:` can override.
     pub theme_explicit: bool,
-    pub paper: PaperSize,
+    /// The front matter decides without one, and then it's A4.
+    pub paper: Option<PaperSize>,
     pub font_dirs: Vec<PathBuf>,
     pub toc: Option<bool>,
     pub title_page: Option<bool>,
@@ -73,7 +74,7 @@ impl Default for RenderOptions {
         Self {
             theme: ThemeSource::BuiltIn("silkcircuit-dawn".to_string()),
             theme_explicit: false,
-            paper: PaperSize::A4,
+            paper: None,
             font_dirs: Vec::new(),
             toc: None,
             title_page: None,
@@ -99,7 +100,7 @@ pub fn render(
     // Extract front matter first — it may override the theme
     let (front_matter, body) = render::frontmatter::extract(input)?;
     if let Some(fm) = &front_matter {
-        render::frontmatter::warn_unknown_fields(fm, &mut warnings);
+        render::frontmatter::warn_unused_fields(fm, &mut warnings);
     }
     let effective_theme_source = resolve_effective_theme(options, front_matter.as_ref());
     let resolved_theme = theme::load_theme(&effective_theme_source, &mut warnings)?;
@@ -142,10 +143,7 @@ pub fn render_to_terminal_with_origin(
 ) -> Result<(String, Vec<warnings::SilkprintWarning>), SilkprintError> {
     let mut warnings = WarningCollector::new();
 
-    let (front_matter, body) = render::frontmatter::extract(input)?;
-    if let Some(fm) = &front_matter {
-        render::frontmatter::warn_unknown_fields(fm, &mut warnings);
-    }
+    let (front_matter, body) = render::frontmatter::extract_leniently(input, &mut warnings);
     let effective_theme_source = resolve_effective_theme(options, front_matter.as_ref());
     let resolved_theme = theme::load_theme(&effective_theme_source, &mut warnings)?;
 
@@ -175,10 +173,7 @@ pub fn resolve_terminal_theme(
     SilkprintError,
 > {
     let mut warnings = WarningCollector::new();
-    let (front_matter, _body) = render::frontmatter::extract(input)?;
-    if let Some(fm) = &front_matter {
-        render::frontmatter::warn_unknown_fields(fm, &mut warnings);
-    }
+    let (front_matter, _body) = render::frontmatter::extract_leniently(input, &mut warnings);
     let source = resolve_effective_theme(options, front_matter.as_ref());
     let resolved = theme::load_theme(&source, &mut warnings)?;
     let name = match &source {
@@ -213,7 +208,7 @@ pub fn render_to_typst_with_path(
 
     let (front_matter, body) = render::frontmatter::extract(input)?;
     if let Some(fm) = &front_matter {
-        render::frontmatter::warn_unknown_fields(fm, &mut warnings);
+        render::frontmatter::warn_unused_fields(fm, &mut warnings);
     }
     let effective_theme_source = resolve_effective_theme(options, front_matter.as_ref());
     let resolved_theme = theme::load_theme(&effective_theme_source, &mut warnings)?;
@@ -238,7 +233,7 @@ pub fn render_to_html_with_path(
 
     let (front_matter, body) = render::frontmatter::extract(input)?;
     if let Some(fm) = &front_matter {
-        render::frontmatter::warn_unknown_fields(fm, &mut warnings);
+        render::frontmatter::warn_unused_fields(fm, &mut warnings);
     }
     let html = render::render_to_html_source(&body, input_path, validate_links, &mut warnings)?;
     Ok((html, warnings.into_warnings()))

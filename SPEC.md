@@ -247,7 +247,7 @@ Arguments:
 Options:
   -o, --output <PATH>  Output path ("-" for stdout) [default: <input-stem>.pdf]
   -t, --theme <NAME>   Theme name or path to .toml [default: silk-light]
-  -p, --paper <SIZE>   Paper size: a4, letter, a5, legal (case-insensitive) [default: a4]
+  -p, --paper <SIZE>   Paper size: a4, letter, a5, legal (case-insensitive) [default: front matter, or a4]
       --list-themes    List all available themes and exit
       --check          Validate input + theme without rendering (exit code only)
       --dump-typst     Emit generated Typst markup to stdout instead of PDF
@@ -1475,7 +1475,7 @@ pub fn render_to_typst(input: &str, options: RenderOptions) -> Result<String, Si
 
 pub struct RenderOptions {
     pub theme: ThemeSource,
-    pub paper: PaperSize,
+    pub paper: Option<PaperSize>,
     pub font_dirs: Vec<PathBuf>,
     pub toc: Option<bool>,         // None = use front matter / theme default
     pub title_page: Option<bool>,

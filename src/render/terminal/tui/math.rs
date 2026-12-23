@@ -87,7 +87,6 @@ fn rgb_hex(rgb: Rgb) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::PaperSize;
     use crate::ThemeSource;
     use crate::render::preamble;
     use crate::theme;
@@ -173,7 +172,7 @@ mod tests {
         bg: Rgb,
     ) -> String {
         let options = RenderOptions {
-            paper: PaperSize::A4,
+            paper: None,
             font_dirs: font_dirs.to_vec(),
             ..RenderOptions::default()
         };

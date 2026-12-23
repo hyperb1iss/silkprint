@@ -276,7 +276,11 @@ fn theme_flag_explicit() -> bool {
 }
 
 pub(crate) fn build_render_options(cli: &Cli) -> miette::Result<RenderOptions> {
-    let paper = PaperSize::from_str_case_insensitive(&cli.paper)?;
+    let paper = cli
+        .paper
+        .as_deref()
+        .map(PaperSize::from_str_case_insensitive)
+        .transpose()?;
     let theme = resolve_theme_source(&cli.theme);
     let font_dirs = cli.font_dir.iter().cloned().collect();
 

@@ -173,7 +173,11 @@ fn promote_display_math_block(lines: &[&str]) -> Vec<String> {
 
 /// Parse markdown into a comrak AST.
 pub fn parse<'a>(arena: &'a comrak::Arena<'a>, input: &str) -> &'a AstNode<'a> {
-    let options = comrak_options();
+    let mut options = comrak_options();
+    // Comrak takes everything between two lines of dashes for front matter.
+    if !super::frontmatter::is_present(input) {
+        options.extension.front_matter_delimiter = None;
+    }
     let normalized = normalize_markdown(input);
     let root = comrak::parse_document(arena, &normalized, &options);
     mark_subscripts(root);

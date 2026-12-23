@@ -1,158 +1,216 @@
-use std::collections::HashMap;
-
-use serde::Deserialize;
+use serde_yaml_ng::{Mapping, Value};
 
 use crate::PaperSize;
 use crate::error::SilkprintError;
 use crate::warnings::{SilkprintWarning, WarningCollector};
 
-/// Parsed YAML front matter from a Markdown document.
+/// Metadata from the top of a Markdown document.
 ///
-/// All fields are optional. Unknown fields are captured in `extras`
-/// and surfaced as warnings rather than hard errors.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+/// Every program that keeps front matter in Markdown has fields of its own, and
+/// its own idea of what goes in the common ones. None of that is a reason not to
+/// show the document, so what can't be used is noted and left out.
+#[derive(Debug, Clone, Default)]
 pub struct FrontMatter {
     pub title: Option<String>,
     pub subtitle: Option<String>,
+    /// Several authors are separated by commas.
     pub author: Option<String>,
-    pub date: Option<FlexibleDate>,
-    pub lang: Option<String>,
+    pub date: Option<String>,
+    pub lang: Option<Language>,
     pub theme: Option<String>,
-    pub paper: Option<String>,
+    pub paper: Option<PaperSize>,
     pub toc: Option<bool>,
-    #[serde(rename = "toc-depth")]
+    /// At least 1.
     pub toc_depth: Option<u8>,
-    pub numbering: Option<String>,
-    #[serde(rename = "font-size")]
-    pub font_size: Option<String>,
 
-    /// Unknown fields from the front matter YAML.
-    ///
-    /// These are captured rather than rejected so the parse doesn't fail
-    /// on forward-compatible or user-custom metadata.
-    #[serde(flatten)]
-    pub extras: HashMap<String, serde_yaml_ng::Value>,
+    /// Fields that mean nothing here.
+    pub unknown: Vec<String>,
+    /// Fields with a value that makes no sense.
+    pub invalid: Vec<String>,
 }
 
-/// A date value that accepts either a YAML date or a plain string.
-///
-/// YAML natively parses `2026-02-07` as a date, but users may also write
-/// quoted strings like `"February 2026"`. This wrapper handles both.
-#[derive(Debug, Clone, Default)]
-pub struct FlexibleDate(pub String);
+/// A language the way Typst wants it: `pt` and `BR` for `pt-BR`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Language {
+    pub code: String,
+    pub region: Option<String>,
+}
 
-impl<'de> Deserialize<'de> for FlexibleDate {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let value = serde_yaml_ng::Value::deserialize(deserializer)?;
-        // Coerce any YAML scalar (string, date, number) to its string representation.
-        let s = match &value {
-            serde_yaml_ng::Value::String(s) => s.clone(),
-            other => {
-                // serde_yaml_ng formats dates, numbers, booleans, etc. into strings
-                let mut buf = Vec::new();
-                serde_yaml_ng::to_writer(&mut buf, other)
-                    .ok()
-                    .and_then(|()| String::from_utf8(buf).ok())
-                    .map_or_else(|| format!("{other:?}"), |s| s.trim().to_string())
-            }
-        };
-        Ok(FlexibleDate(s))
+impl Language {
+    fn parse(tag: &str) -> Option<Self> {
+        let is_word = |part: &str| part.bytes().all(|byte| byte.is_ascii_alphabetic());
+        let mut parts = tag.trim().split(['-', '_']);
+        let code = parts
+            .next()
+            .filter(|code| matches!(code.len(), 2 | 3) && is_word(code))?;
+        // There can be a script in between, as in `zh-Hant-TW`.
+        let region = parts.find(|part| part.len() == 2 && is_word(part));
+        Some(Self {
+            code: code.to_ascii_lowercase(),
+            region: region.map(str::to_ascii_uppercase),
+        })
     }
+}
+
+impl From<Mapping> for FrontMatter {
+    fn from(fields: Mapping) -> Self {
+        let mut out = Self::default();
+        for (name, value) in fields {
+            let Some(name) = text(&name) else { continue };
+            if value.is_null() {
+                continue;
+            }
+            let valid = match name.as_str() {
+                "title" => set(&mut out.title, text(&value)),
+                "subtitle" => set(&mut out.subtitle, text(&value)),
+                "author" => set(&mut out.author, names(&value)),
+                "date" => set(&mut out.date, text(&value)),
+                "lang" => set(
+                    &mut out.lang,
+                    text(&value).and_then(|tag| Language::parse(&tag)),
+                ),
+                "theme" => set(&mut out.theme, text(&value)),
+                "paper" => {
+                    let paper = text(&value);
+                    set(
+                        &mut out.paper,
+                        paper.and_then(|name| PaperSize::from_str_case_insensitive(&name).ok()),
+                    )
+                }
+                "toc" => set(&mut out.toc, switch(&value)),
+                "toc-depth" => set(&mut out.toc_depth, depth(&value)),
+                _ => {
+                    out.unknown.push(name);
+                    continue;
+                }
+            };
+            if !valid {
+                out.invalid.push(name);
+            }
+        }
+        out
+    }
+}
+
+/// Returns whether there was a value.
+fn set<T>(field: &mut Option<T>, value: Option<T>) -> bool {
+    *field = value;
+    field.is_some()
+}
+
+/// Anything that fits on a line, so that `title: 2024` is a title.
+fn text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Bool(yes) => Some(yes.to_string()),
+        _ => None,
+    }
+}
+
+/// One name, a list of them, or the name in a list of details.
+fn names(value: &Value) -> Option<String> {
+    match value {
+        Value::Sequence(all) => {
+            let all: Vec<String> = all.iter().filter_map(names).collect();
+            (!all.is_empty()).then(|| all.join(", "))
+        }
+        Value::Mapping(details) => names(details.get("name")?),
+        value => text(value),
+    }
+}
+
+fn switch(value: &Value) -> Option<bool> {
+    match text(value)?.to_ascii_lowercase().as_str() {
+        "true" | "yes" | "on" => Some(true),
+        "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn depth(value: &Value) -> Option<u8> {
+    text(value)?.parse().ok().filter(|depth| *depth > 0)
+}
+
+/// The parts of a document that starts with front matter.
+struct Sections<'a> {
+    yaml: &'a str,
+    body: &'a str,
+    fields: Result<Mapping, serde_yaml_ng::Error>,
+}
+
+/// Take front matter off a document. Lines of dashes are also how to draw a
+/// horizontal rule, so what's between them has to look like front matter.
+fn split(input: &str) -> Option<Sections<'_>> {
+    let rest = input.trim_start().strip_prefix("---")?;
+    let (dashes, rest) = rest.split_once('\n')?;
+    let first = rest.lines().next()?;
+    if !dashes.trim().is_empty() || first.trim().is_empty() {
+        return None;
+    }
+    let mut end = 0;
+    let line = rest.split_inclusive('\n').find(|line| {
+        let is_end = line.trim_end() == "---";
+        if !is_end {
+            end += line.len();
+        }
+        is_end
+    })?;
+    let yaml = &rest[..end];
+    let fields = match serde_yaml_ng::from_str::<Value>(yaml) {
+        Ok(Value::Mapping(fields)) => Ok(fields),
+        // Nothing but comments.
+        Ok(Value::Null) => Ok(Mapping::new()),
+        Ok(_) => return None,
+        Err(error) => {
+            let (name, _) = first.split_once(':')?;
+            let is_name = |ch: char| ch.is_alphanumeric() || matches!(ch, '-' | '_' | '"' | '\'');
+            if name.is_empty() || !name.trim_end().chars().all(is_name) {
+                return None;
+            }
+            Err(error)
+        }
+    };
+    Some(Sections {
+        yaml,
+        body: &rest[end + line.len()..],
+        fields,
+    })
+}
+
+/// Whether a document starts with front matter rather than a horizontal rule.
+pub fn is_present(input: &str) -> bool {
+    split(input).is_some()
 }
 
 /// Extract front matter from input, returning (`front_matter`, `body_without_front_matter`).
 ///
-/// Front matter is delimited by `---` lines at the start of the document.
-/// Handles both Unix (`\n`) and Windows (`\r\n`) line endings.
-/// On parse failure, returns a [`SilkprintError::FrontMatter`] with a miette span
-/// pointing at the YAML content.
+/// Broken YAML is a [`SilkprintError::FrontMatter`] that points at the mistake.
 pub fn extract(input: &str) -> Result<(Option<FrontMatter>, String), SilkprintError> {
-    let trimmed = input.trim_start();
-
-    if !trimmed.starts_with("---") {
-        return Ok((None, input.to_string()));
-    }
-
-    // The opening delimiter line: skip "---" and any trailing whitespace on that line.
-    let after_opener = &trimmed[3..];
-    let rest = after_opener.trim_start_matches(['\r', '\n']);
-
-    // Locate the closing `---` delimiter. We need to find `\n---` to ensure
-    // it's at the start of a line (works for both `\n---` and `\r\n---`).
-    let Some(end_pos) = rest.find("\n---") else {
-        // Also try `\r\n---` in case the entire file uses bare \r (unlikely but safe).
-        if let Some(cr_end) = rest.find("\r\n---") {
-            return parse_yaml_section(input, rest, cr_end);
-        }
-        // No closing delimiter found -- treat entire input as body, no front matter.
+    let Some(Sections { yaml, body, fields }) = split(input) else {
         return Ok((None, input.to_string()));
     };
-
-    parse_yaml_section(input, rest, end_pos)
-}
-
-/// Parse the YAML section between the two `---` delimiters and split the body.
-fn parse_yaml_section(
-    original_input: &str,
-    rest: &str,
-    yaml_end: usize,
-) -> Result<(Option<FrontMatter>, String), SilkprintError> {
-    let yaml_content = &rest[..yaml_end];
-
-    // Body starts after the closing `---` line. Skip "\n---" (4 chars) or "\r\n---" (5 chars),
-    // then consume the remainder of that line (trailing whitespace/newlines).
-    let after_closer = &rest[yaml_end..];
-    let after_delimiter = skip_closing_delimiter_line(after_closer);
-
-    // Calculate the byte offset of the YAML content within the original input
-    // so miette can highlight the right region on error.
-    let yaml_offset = byte_offset_within(original_input, yaml_content);
-
-    let front_matter: FrontMatter = serde_yaml_ng::from_str(yaml_content).map_err(|e| {
-        let span = yaml_error_span(&e, yaml_content.len());
-        SilkprintError::FrontMatter {
-            src: miette::NamedSource::new(
-                "front matter",
-                original_input[yaml_offset..yaml_offset + yaml_content.len()].to_string(),
-            ),
-            span,
-        }
+    let fields = fields.map_err(|error| SilkprintError::FrontMatter {
+        src: miette::NamedSource::new("front matter", yaml.to_string()),
+        span: yaml_error_span(&error, yaml.len()),
     })?;
-
-    Ok((Some(front_matter), after_delimiter.to_string()))
+    Ok((Some(fields.into()), body.to_string()))
 }
 
-/// Compute the byte offset of `sub` within `parent`.
-///
-/// Both slices must originate from the same underlying string allocation.
-/// Uses safe address arithmetic to avoid requiring `unsafe`.
-#[allow(clippy::as_conversions)]
-fn byte_offset_within(parent: &str, sub: &str) -> usize {
-    let parent_addr = parent.as_ptr() as usize;
-    let sub_addr = sub.as_ptr() as usize;
-    debug_assert!(
-        sub_addr >= parent_addr,
-        "sub must be within parent allocation"
-    );
-    sub_addr - parent_addr
-}
-
-/// Skip past the closing delimiter line (`\n---\n` or `\r\n---\r\n`).
-fn skip_closing_delimiter_line(s: &str) -> &str {
-    // Expected patterns: "\n---\n...", "\n---\r\n...", "\r\n---\n...", "\r\n---\r\n..."
-    let s = strip_newline_prefix(s);
-    let s = s.strip_prefix("---").unwrap_or(s);
-    strip_newline_prefix(s)
-}
-
-/// Strip a leading `\r\n` or `\n` from a string slice.
-fn strip_newline_prefix(s: &str) -> &str {
-    s.strip_prefix("\r\n")
-        .unwrap_or_else(|| s.strip_prefix('\n').unwrap_or(s))
+/// The same for reading: broken front matter is no reason not to show the rest.
+pub fn extract_leniently(
+    input: &str,
+    warnings: &mut WarningCollector,
+) -> (Option<FrontMatter>, String) {
+    match split(input) {
+        None => (None, input.to_string()),
+        Some(Sections { body, fields, .. }) => {
+            if fields.is_err() {
+                warnings.push(SilkprintWarning::BrokenFrontMatter);
+            }
+            (fields.ok().map(FrontMatter::from), body.to_string())
+        }
+    }
 }
 
 /// Attempt to extract a source span from a `serde_yaml_ng` error.
@@ -164,109 +222,17 @@ fn yaml_error_span(err: &serde_yaml_ng::Error, yaml_len: usize) -> miette::Sourc
         .map_or_else(|| (0, yaml_len).into(), |loc| (loc.index(), 1).into())
 }
 
-/// Emit warnings for any unrecognized fields captured in `extras`.
-pub fn warn_unknown_fields(front_matter: &FrontMatter, warnings: &mut WarningCollector) {
-    for field in front_matter.extras.keys() {
+/// Warn about the fields that have no effect.
+pub fn warn_unused_fields(front_matter: &FrontMatter, warnings: &mut WarningCollector) {
+    for field in &front_matter.unknown {
         warnings.push(SilkprintWarning::UnrecognizedFrontMatter {
             field: field.clone(),
         });
     }
-}
-
-// ═══════════════════════════════════════════════════════════════════
-// Merged options: CLI > front matter > theme defaults > built-in
-// ═══════════════════════════════════════════════════════════════════
-
-/// Final resolved document options after merging all sources.
-///
-/// Precedence (highest to lowest):
-/// 1. CLI arguments
-/// 2. Front matter YAML
-/// 3. Theme defaults
-/// 4. Built-in defaults
-#[derive(Debug, Clone)]
-pub struct MergedOptions {
-    pub title: Option<String>,
-    pub subtitle: Option<String>,
-    pub author: Option<String>,
-    pub date: Option<String>,
-    pub lang: String,
-    pub theme: String,
-    pub paper: PaperSize,
-    pub toc: bool,
-    pub toc_depth: u8,
-    pub numbering: Option<String>,
-    pub font_size: Option<String>,
-}
-
-/// Values from CLI flags relevant to document-level options.
-#[derive(Debug, Clone, Default)]
-pub struct CliOptionOverrides {
-    pub theme: Option<String>,
-    pub paper: Option<PaperSize>,
-    pub toc: Option<bool>,
-    pub font_size: Option<String>,
-    pub lang: Option<String>,
-}
-
-/// Theme-level defaults for document options.
-#[derive(Debug, Clone, Default)]
-pub struct ThemeDefaults {
-    pub paper: Option<PaperSize>,
-    pub toc: Option<bool>,
-    pub toc_depth: Option<u8>,
-    pub lang: Option<String>,
-    pub font_size: Option<String>,
-}
-
-/// Merge options from all four layers.
-///
-/// Precedence: `cli` > `front_matter` > `theme_defaults` > built-in defaults.
-pub fn merge_options(
-    cli: &CliOptionOverrides,
-    front_matter: Option<&FrontMatter>,
-    theme_defaults: &ThemeDefaults,
-) -> MergedOptions {
-    let fm_paper = front_matter
-        .and_then(|fm| fm.paper.as_deref())
-        .and_then(|s| PaperSize::from_str_case_insensitive(s).ok());
-
-    let fm_toc = front_matter.and_then(|fm| fm.toc);
-    let fm_toc_depth = front_matter.and_then(|fm| fm.toc_depth);
-    let fm_lang = front_matter.and_then(|fm| fm.lang.clone());
-    let fm_theme = front_matter.and_then(|fm| fm.theme.clone());
-    let fm_font_size = front_matter.and_then(|fm| fm.font_size.clone());
-    let fm_date = front_matter.and_then(|fm| fm.date.as_ref().map(|d| d.0.clone()));
-
-    MergedOptions {
-        title: front_matter.and_then(|fm| fm.title.clone()),
-        subtitle: front_matter.and_then(|fm| fm.subtitle.clone()),
-        author: front_matter.and_then(|fm| fm.author.clone()),
-        date: fm_date,
-        lang: cli
-            .lang
-            .clone()
-            .or(fm_lang)
-            .or_else(|| theme_defaults.lang.clone())
-            .unwrap_or_else(|| "en".to_string()),
-        theme: cli
-            .theme
-            .clone()
-            .or(fm_theme)
-            .unwrap_or_else(|| "silkcircuit-dawn".to_string()),
-        paper: cli
-            .paper
-            .or(fm_paper)
-            .or(theme_defaults.paper)
-            .unwrap_or_default(),
-        toc: cli.toc.or(fm_toc).or(theme_defaults.toc).unwrap_or(false),
-        toc_depth: fm_toc_depth.or(theme_defaults.toc_depth).unwrap_or(3),
-        numbering: front_matter.and_then(|fm| fm.numbering.clone()),
-        font_size: cli
-            .font_size
-            .clone()
-            .or(fm_font_size)
-            .or_else(|| theme_defaults.font_size.clone()),
+    for field in &front_matter.invalid {
+        warnings.push(SilkprintWarning::InvalidFrontMatter {
+            field: field.clone(),
+        });
     }
 }
 
@@ -306,7 +272,7 @@ mod tests {
         let input = "---\ntitle: Test\ncustom_field: hello\n---\nBody\n";
         let (fm, _body) = extract(input).expect("should not error");
         let fm = fm.expect("should have front matter");
-        assert!(fm.extras.contains_key("custom_field"));
+        assert_eq!(fm.unknown, ["custom_field"]);
     }
 
     #[test]
@@ -318,56 +284,70 @@ mod tests {
     }
 
     #[test]
-    fn flexible_date_string() {
-        let input = "---\ndate: \"February 2026\"\n---\nBody\n";
-        let (fm, _) = extract(input).expect("should not error");
-        let fm = fm.expect("should have front matter");
-        let date = fm.date.expect("should have date");
-        assert_eq!(date.0, "February 2026");
-    }
-
-    #[test]
-    fn merge_cli_wins() {
-        let fm = FrontMatter {
-            paper: Some("letter".to_string()),
-            toc: Some(true),
-            ..Default::default()
+    fn fields_take_what_people_write() {
+        let read = |yaml: &str| {
+            let (fm, body) = extract(&format!("---\n{yaml}\n---\nBody\n")).expect("valid");
+            assert_eq!(body, "Body\n");
+            fm.expect("front matter")
         };
-        let cli = CliOptionOverrides {
-            paper: Some(PaperSize::A5),
-            toc: Some(false),
-            ..Default::default()
+        assert_eq!(read("title: 2024").title.as_deref(), Some("2024"));
+        assert_eq!(read("date: 2026-02-07").date.as_deref(), Some("2026-02-07"));
+        assert_eq!(read("date: \"May 2026\"").date.as_deref(), Some("May 2026"));
+        for authors in [
+            "author: Ada, Bo",
+            "author: [Ada, Bo]",
+            "author:\n  - name: Ada\n    email: a@example.com\n  - name: Bo",
+        ] {
+            assert_eq!(read(authors).author.as_deref(), Some("Ada, Bo"));
+        }
+        for (toc, expected) in [("true", true), ("\"yes\"", true), ("off", false)] {
+            assert_eq!(read(&format!("toc: {toc}")).toc, Some(expected));
+        }
+        let language = |tag: &str| {
+            let language = read(&format!("lang: {tag}")).lang?;
+            Some((language.code, language.region))
         };
-        let merged = merge_options(&cli, Some(&fm), &ThemeDefaults::default());
-        assert!(matches!(merged.paper, PaperSize::A5));
-        assert!(!merged.toc);
-    }
-
-    #[test]
-    fn merge_frontmatter_over_theme() {
-        let fm = FrontMatter {
-            lang: Some("de".to_string()),
-            ..Default::default()
-        };
-        let theme = ThemeDefaults {
-            lang: Some("fr".to_string()),
-            ..Default::default()
-        };
-        let merged = merge_options(&CliOptionOverrides::default(), Some(&fm), &theme);
-        assert_eq!(merged.lang, "de");
-    }
-
-    #[test]
-    fn merge_falls_through_to_defaults() {
-        let merged = merge_options(
-            &CliOptionOverrides::default(),
-            None,
-            &ThemeDefaults::default(),
+        assert_eq!(language("de"), Some(("de".into(), None)));
+        assert_eq!(language("en-US"), Some(("en".into(), Some("US".into()))));
+        assert_eq!(
+            language("zh_Hant_tw"),
+            Some(("zh".into(), Some("TW".into())))
         );
-        assert_eq!(merged.lang, "en");
-        assert_eq!(merged.theme, "silkcircuit-dawn");
-        assert!(matches!(merged.paper, PaperSize::A4));
-        assert!(!merged.toc);
-        assert_eq!(merged.toc_depth, 3);
+    }
+
+    #[test]
+    fn values_that_make_no_sense_are_left_out() {
+        let input =
+            "---\ntoc: maybe\ntoc-depth: 0\nlang: klingon\ntitle:\n  a: 1\ndate:\nmine: 1\n---\n";
+        let (fm, _) = extract(input).expect("valid");
+        let fm = fm.expect("front matter");
+        assert_eq!(fm.invalid, ["toc", "toc-depth", "lang", "title"]);
+        assert_eq!(fm.unknown, ["mine"]);
+        assert_eq!((fm.toc, fm.toc_depth, fm.lang), (None, None, None));
+    }
+
+    #[test]
+    fn a_horizontal_rule_does_not_start_front_matter() {
+        for input in [
+            "---\n\nHello there.\n\n---\n\nMore.\n",
+            "---\nHello there.\n\n---\n\nMore.\n",
+            "---\n- a\n- b\n---\n",
+            "----\na: b\n---\n",
+        ] {
+            let (fm, body) = extract(input).expect("no front matter");
+            assert!(fm.is_none(), "{input}");
+            assert_eq!(body, input);
+        }
+    }
+
+    #[test]
+    fn broken_front_matter_stops_a_pdf_but_not_a_reader() {
+        let input = "---\ntitle: a: b\n---\n# Heading\n";
+        assert!(extract(input).is_err());
+        let mut warnings = WarningCollector::new();
+        let (fm, body) = extract_leniently(input, &mut warnings);
+        assert!(fm.is_none());
+        assert_eq!(body, "# Heading\n");
+        assert_eq!(warnings.into_warnings().len(), 1);
     }
 }

@@ -23,6 +23,10 @@ pub enum SilkprintWarning {
     UnrecognizedFrontMatter {
         field: String,
     },
+    InvalidFrontMatter {
+        field: String,
+    },
+    BrokenFrontMatter,
     ContrastRatio {
         element: String,
         ratio: f64,
@@ -80,6 +84,13 @@ impl fmt::Display for SilkprintWarning {
             Self::UnrecognizedFrontMatter { field } => {
                 write!(f, "unrecognized front matter field: '{field}'")
             }
+            Self::InvalidFrontMatter { field } => {
+                write!(
+                    f,
+                    "ignoring front matter field with an unusable value: '{field}'"
+                )
+            }
+            Self::BrokenFrontMatter => write!(f, "ignoring front matter that isn't valid YAML"),
             Self::ContrastRatio {
                 element,
                 ratio,

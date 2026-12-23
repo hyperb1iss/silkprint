@@ -228,7 +228,7 @@ Reader options:
 
 PDF options:
   -o, --output <PATH>   Output path ("-" for stdout). Implies PDF [default: <stem>.pdf]
-  -p, --paper <SIZE>    Paper size: a4, letter, a5, legal [default: a4]
+  -p, --paper <SIZE>    Paper size: a4, letter, a5, legal [default: front matter, or a4]
       --check           Validate input + theme without rendering. Implies PDF
       --dump-typst      Emit generated Typst markup instead of a PDF. Implies PDF
       --open            Open the PDF in the system viewer. Implies PDF

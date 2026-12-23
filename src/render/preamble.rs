@@ -1,5 +1,6 @@
 use std::fmt::Write;
 
+use crate::PaperSize;
 use crate::RenderOptions;
 use crate::render::escape::{escape_typst_content, escape_typst_string};
 use crate::render::frontmatter::FrontMatter;
@@ -23,7 +24,11 @@ pub fn generate(
     emit_document_metadata(&mut out, front_matter);
 
     // ─── Page Setup ──────────────────────────────────────────────
-    emit_page_setup(&mut out, t, options);
+    let paper = options
+        .paper
+        .or_else(|| front_matter.and_then(|fm| fm.paper))
+        .unwrap_or_default();
+    emit_page_setup(&mut out, t, paper);
 
     // ─── Syntax Highlighting Theme ───────────────────────────────
     out.push_str("#set raw(theme: \"/__silkprint_theme.tmTheme\")\n\n");
@@ -138,12 +143,8 @@ fn emit_document_metadata(out: &mut String, front_matter: Option<&FrontMatter>) 
     out.push_str(")\n\n");
 }
 
-fn emit_page_setup(
-    out: &mut String,
-    t: &crate::theme::tokens::ThemeTokens,
-    options: &RenderOptions,
-) {
-    let paper = options.paper.as_typst_str();
+fn emit_page_setup(out: &mut String, t: &crate::theme::tokens::ThemeTokens, paper: PaperSize) {
+    let paper = paper.as_typst_str();
     let margin_top = default_if_empty(&t.page.margin_top, "25mm");
     let margin_bottom = default_if_empty(&t.page.margin_bottom, "30mm");
     let margin_left = default_if_empty(&t.page.margin_left, "25mm");
@@ -208,10 +209,12 @@ fn emit_text_setup(
         let _ = writeln!(out, "  fill: rgb(\"{}\"),", t.text.color);
     }
 
-    let lang = front_matter
-        .and_then(|fm| fm.lang.as_deref())
-        .unwrap_or("en");
-    let _ = writeln!(out, "  lang: \"{}\",", escape_typst_string(lang));
+    let lang = front_matter.and_then(|fm| fm.lang.as_ref());
+    let code = lang.map_or("en", |lang| &lang.code);
+    let _ = writeln!(out, "  lang: \"{}\",", escape_typst_string(code));
+    if let Some(region) = lang.and_then(|lang| lang.region.as_deref()) {
+        let _ = writeln!(out, "  region: \"{}\",", escape_typst_string(region));
+    }
     out.push_str("  hyphenate: true,\n");
     out.push_str("  ligatures: true,\n");
     out.push_str(")\n\n");
@@ -860,7 +863,7 @@ fn emit_title_page(
         let _ = writeln!(
             out,
             "    #text(size: 12pt, fill: rgb(\"{date_color}\"))[{}]",
-            escape_typst_content(&date.0)
+            escape_typst_content(date)
         );
     }
 

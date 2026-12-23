@@ -44,9 +44,10 @@ pub struct Cli {
     )]
     pub theme: String,
 
-    /// Paper size: a4, letter, a5, legal (case-insensitive).
-    #[arg(short, long, global = true, default_value = "a4", value_name = "SIZE")]
-    pub paper: String,
+    /// Paper size: a4, letter, a5, legal (case-insensitive) [default: the front
+    /// matter's, or a4]
+    #[arg(short, long, global = true, value_name = "SIZE")]
+    pub paper: Option<String>,
 
     /// List all available themes and exit.
     #[arg(long)]

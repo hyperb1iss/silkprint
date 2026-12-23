@@ -188,7 +188,7 @@ pub fn render_pdf_with_options(
     let options = silkprint::RenderOptions {
         theme: silkprint::ThemeSource::BuiltIn(theme_name.to_string()),
         theme_explicit: true,
-        paper: paper_size,
+        paper: Some(paper_size),
         ..Default::default()
     };
 

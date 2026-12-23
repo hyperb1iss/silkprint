@@ -133,7 +133,7 @@ fn test_pdf_titles_never_hyphenate() {
         format!("---\ntitle: \"{title}\"\nsubtitle: \"{title}\"\ntoc: true\n---\n\n# {title}\n");
     let options = RenderOptions {
         theme: ThemeSource::BuiltIn("silk-light".to_string()),
-        paper: PaperSize::A5,
+        paper: Some(PaperSize::A5),
         ..RenderOptions::default()
     };
     let (pdf, _warnings) = render(&markdown, None, &options).expect("render should succeed");
@@ -147,4 +147,46 @@ fn test_pdf_titles_never_hyphenate() {
         !text.contains(['-', '\u{ad}', '\u{2010}']),
         "titles should break between words only: {text}"
     );
+}
+
+// ── Front matter ─────────────────────────────────────────────────
+
+/// Width and height of the first page in points.
+fn page_size(markdown: &str, options: &RenderOptions) -> (f32, f32) {
+    let (pdf, _warnings) = render(markdown, None, options).expect("render should succeed");
+    let doc = Document::load_mem(&pdf.bytes).expect("PDF should parse");
+    let page = *doc.get_pages().values().next().expect("a page");
+    let corners = doc
+        .get_dictionary(page)
+        .and_then(|page| page.get(b"MediaBox"))
+        .and_then(lopdf::Object::as_array)
+        .expect("the page has a size");
+    let side = |at: usize| corners[at].as_float().expect("a number").round();
+    (side(2), side(3))
+}
+
+#[test]
+fn test_front_matter_picks_the_paper_unless_told_otherwise() {
+    let letter = "---\npaper: Letter\n---\n\n# Hi\n";
+    let mut options = RenderOptions::default();
+    assert_eq!(page_size("# Hi\n", &options), (595.0, 842.0));
+    assert_eq!(page_size(letter, &options), (612.0, 792.0));
+    options.paper = Some(PaperSize::A5);
+    assert_eq!(page_size(letter, &options), (420.0, 595.0));
+}
+
+#[test]
+fn test_front_matter_from_other_programs_still_makes_a_pdf() {
+    for fields in [
+        "lang: en-US",
+        "lang: klingon",
+        "author: [Ada, Bo]",
+        "author:\n  - name: Ada\n  - name: Bo",
+        "toc: true\ntoc-depth: 0",
+        "toc: \"yes\"\nlayout: post\ntags: [a, b]",
+    ] {
+        let markdown = format!("---\n{fields}\n---\n\n# Hi\n");
+        let result = render(&markdown, None, &RenderOptions::default());
+        assert!(result.is_ok(), "{fields}: {:?}", result.err());
+    }
 }
