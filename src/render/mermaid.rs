@@ -9,13 +9,17 @@ use std::collections::HashMap;
 #[cfg(target_arch = "wasm32")]
 use mermaid_wasm as mermaid_rs_renderer;
 
-use mermaid_rs_renderer::{compute_layout, parse_mermaid, render_svg};
+use mermaid_rs_renderer::{Graph, compute_layout, parse_mermaid, render_svg};
 
 use crate::theme::ResolvedTheme;
 use crate::theme::contrast::{contrast_ratio, distinct, mix};
 use crate::warnings::{SilkprintWarning, WarningCollector};
 
 use super::typst::{Fonts, check_snippet};
+
+use flowchart::Flowchart;
+
+mod flowchart;
 
 /// Virtual path prefix for mermaid SVGs served through the Typst World.
 pub const MERMAID_VPATH_PREFIX: &str = "/__mermaid_";
@@ -89,8 +93,7 @@ pub fn render_one(source: &str, theme: &ResolvedTheme) -> Result<Vec<u8>, String
 /// rejects valid diagrams: `A->>+B` activations and `<<interface>>` lines.
 /// The parser itself still reports unusable input.
 fn render(source: &str, options: &mermaid_rs_renderer::RenderOptions) -> Result<Vec<u8>, String> {
-    let parsed = parse_mermaid(source).map_err(|err| err.to_string())?;
-    let layout = compute_layout(&parsed.graph, &options.theme, &options.layout);
+    let layout = compute_layout(&parse(source)?, &options.theme, &options.layout);
     let svg = render_svg(&layout, &options.theme, &options.layout);
     // Put back the quotes around the font name, which the renderer strips.
     let quoted = &options.theme.font_family;
@@ -100,6 +103,19 @@ fn render(source: &str, options: &mermaid_rs_renderer::RenderOptions) -> Result<
         &format!("font-family=\"{quoted}\""),
     );
     Ok(svg.into_bytes())
+}
+
+fn parse(source: &str) -> Result<Graph, String> {
+    let read = |source: &str| parse_mermaid(source).map_err(|err| err.to_string());
+    let Some(chart) = Flowchart::read(source) else {
+        return Ok(read(source)?.graph);
+    };
+    let mut graph = read(&chart.source)?.graph;
+    if graph.nodes.is_empty() && graph.subgraphs.is_empty() {
+        return Err("there is nothing in this flowchart that can be drawn".to_string());
+    }
+    chart.restore(&mut graph);
+    Ok(graph)
 }
 
 /// Dress a diagram in the document's theme.
