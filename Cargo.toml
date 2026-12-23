@@ -9,7 +9,6 @@ rust-version = "1.94"
 authors = ["Stefanie Jane <stef@hyperbliss.tech>"]
 description = "Transform Markdown into stunning PDFs with electric elegance"
 readme = "README.md"
-homepage = "https://github.com/hyperb1iss/silkprint"
 repository = "https://github.com/hyperb1iss/silkprint"
 license = "Apache-2.0"
 keywords = ["markdown", "pdf", "typesetting", "cli", "typography"]
@@ -48,7 +47,6 @@ terminal = [
     "dep:opaline",
     "dep:directories",
     "dep:notify",
-    "dep:ab_glyph",
     "dep:resvg",
     "dep:typst-svg",
     "dep:nix",
@@ -89,7 +87,6 @@ ansi-to-tui = { version = "8", optional = true }
 # probe); ratatui-image keeps Kitty/iTerm2/Sixel + its own halfblock fallback.
 ratatui-image = { version = "11", default-features = false, features = ["crossterm", "image-defaults"], optional = true }
 image = { version = "0.25", default-features = false, optional = true }
-ab_glyph = { version = "0.2", optional = true }
 # Rasterizes mermaid SVGs for the reader. Tracks the release typst pins, so the
 # tree carries one copy.
 resvg = { version = "0.47", optional = true }

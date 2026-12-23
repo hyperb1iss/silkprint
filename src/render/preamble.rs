@@ -849,7 +849,6 @@ mod tests {
         let theme = test_theme();
         let options = RenderOptions::default();
         let preamble = generate(&theme, None, &options);
-        assert!(!preamble.is_empty());
         assert!(preamble.contains("#set page("));
         assert!(preamble.contains("#set text("));
         assert!(preamble.contains("#set par("));

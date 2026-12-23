@@ -129,10 +129,7 @@ fn should_promote_display_math_block(lines: &[&str]) -> bool {
         .iter()
         .map(|line| line.matches('$').count())
         .sum::<usize>();
-    if dollar_count != 2 {
-        return false;
-    }
-    true
+    dollar_count == 2
 }
 
 fn promote_display_math_block(lines: &[&str]) -> Vec<String> {
