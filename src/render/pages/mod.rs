@@ -1,4 +1,4 @@
-//! Reads PDFs: positioned text, search and navigation.
+//! Reads PDFs: page images, positioned text, search and navigation.
 //!
 //! [`PagedDocument`] is the whole interface. It knows nothing about terminals
 //! and can be shared freely between threads. All coordinates are points (1/72
@@ -16,6 +16,7 @@ mod geometry;
 mod guard;
 mod layout;
 mod prose;
+mod raster;
 mod scan;
 mod structure;
 #[cfg(test)]
@@ -27,10 +28,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError};
 
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
+use image::RgbaImage;
 
 use crate::error::SilkprintError;
 
 pub use geometry::{Point, Rect};
+pub use raster::{Highlight, PageStyle, Paper};
 pub use structure::{Link, LinkTarget, OutlineEntry};
 pub use text::{Line, Match, PageText, Selection, Word};
 pub use worker::shield_panic_hook;
@@ -225,6 +228,34 @@ impl PagedDocument {
     /// The text between two points; see [`Self::select`].
     pub fn text_in(&self, page: usize, from: Point, to: Point) -> String {
         self.select(page, from, to).text
+    }
+
+    /// Draws a page `width_px` wide, with the height following from the page's
+    /// proportions. Requests past 16,384 pixels a side or 64 megapixels are
+    /// scaled down to fit.
+    pub fn render(
+        &self,
+        page: usize,
+        width_px: u32,
+        style: &PageStyle,
+    ) -> Result<RgbaImage, SilkprintError> {
+        let contents = self.contents(page)?;
+        if let Some(Refusal(reason)) = &contents.refusal {
+            return Err(page_error(page, format!("it contains {reason}")));
+        }
+        let page_size = self.page_size(page);
+        let size = raster::raster_size(page_size, width_px);
+        let mut image = self
+            .0
+            .pool
+            .run(guard::PAGE_LIMIT, move |engine| {
+                let raw = engine.pdf.pages().get(page)?;
+                raster::draw(engine, raw, size)
+            })
+            .map_err(|failure| page_failure(page, failure))?
+            .ok_or_else(|| page_error(page, "it has no drawable area".to_owned()))?;
+        raster::dress(&mut image, style, &contents.images, page_size.0);
+        Ok(image)
     }
 
     fn destinations(&self) -> Arc<Destinations> {

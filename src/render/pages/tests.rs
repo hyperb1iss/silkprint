@@ -1,5 +1,10 @@
 //! Behavior of [`PagedDocument`] end to end, on small hand-made files.
 
+use std::thread;
+use std::time::{Duration, Instant};
+
+use image::{Rgb, Rgba};
+
 use super::fixtures::{Builder, pages, show, text_page};
 use super::*;
 
@@ -71,6 +76,7 @@ mod opening {
             if let Ok(doc) = PagedDocument::open(full[..end].to_vec(), None) {
                 for page in 0..doc.page_count() {
                     let _ = doc.text(page);
+                    let _ = doc.render(page, 60, &PageStyle::default());
                 }
             }
         }
@@ -146,6 +152,7 @@ mod opening {
         assert!(doc.text(7).is_empty());
         assert!(doc.links(7).is_empty());
         assert!(doc.search("hi", usize::MAX).is_empty());
+        assert!(doc.render(7, 100, &PageStyle::default()).is_err());
     }
 }
 
@@ -531,5 +538,225 @@ mod navigating {
         builder.add(format!("<< /Kids [{node} 0 R {} 0 R] >>", node + 1));
         let catalog = format!("/Names << /Dests {} 0 R >>", node + 1);
         assert!(open(builder.finish(&[page], &catalog)).links(0).is_empty());
+    }
+}
+
+mod drawing {
+    use super::*;
+
+    const NIGHT: Paper = Paper::Night {
+        background: Rgb([20, 20, 40]),
+        foreground: Rgb([230, 230, 210]),
+    };
+
+    fn at(image: &RgbaImage, x: u32, y: u32) -> [u8; 3] {
+        let [color @ .., _] = image.get_pixel(x, y).0;
+        color
+    }
+
+    fn close(actual: [u8; 3], expected: [u8; 3]) -> bool {
+        actual.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 3)
+    }
+
+    /// A black square and a red one on white, plus a dark photo.
+    fn shapes() -> PagedDocument {
+        let mut builder = Builder::new();
+        let photo = builder.add_stream(
+            "/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceRGB \
+             /BitsPerComponent 8",
+            &[90, 60, 30, 90, 60, 30],
+        );
+        let page = builder.page(
+            "0 0 0 rg 0 80 20 20 re f 1 0 0 rg 40 80 20 20 re f q 20 0 0 20 80 80 cm /I Do Q",
+            "0 0 100 100",
+            &format!("/Resources << /XObject << /I {photo} 0 R >> >>"),
+        );
+        open(builder.finish(&[page], ""))
+    }
+
+    #[test]
+    fn paper_is_drawn_as_specified() {
+        let image = shapes()
+            .render(0, 200, &PageStyle::default())
+            .expect("page should draw");
+        assert_eq!(image.dimensions(), (200, 200));
+        assert_eq!(at(&image, 20, 20), [0; 3]);
+        assert_eq!(at(&image, 100, 20), [255, 0, 0]);
+        assert_eq!(at(&image, 60, 20), [255; 3]);
+        assert!(close(at(&image, 180, 20), [90, 60, 30]));
+    }
+
+    #[test]
+    fn night_recolors_the_page_but_not_the_photo() {
+        let style = PageStyle {
+            paper: NIGHT,
+            highlights: Vec::new(),
+        };
+        let image = shapes().render(0, 200, &style).expect("page should draw");
+        assert!(close(at(&image, 60, 20), [20, 20, 40]), "paper");
+        assert!(close(at(&image, 20, 20), [230, 230, 210]), "ink");
+        let [r, g, b] = at(&image, 100, 20);
+        assert!(
+            r > 150 && r > g + 60 && r > b + 60,
+            "red became {r} {g} {b}"
+        );
+        assert!(close(at(&image, 180, 20), [90, 60, 30]), "photo");
+    }
+
+    #[test]
+    fn highlights_mark_their_area_and_keep_text_legible() {
+        for paper in [Paper::Original, NIGHT] {
+            let plain = PageStyle {
+                paper,
+                highlights: Vec::new(),
+            };
+            let marked = PageStyle {
+                paper,
+                highlights: vec![Highlight {
+                    // Covers the right half of the black square and some paper.
+                    rect: Rect::new(10.0, 0.0, 35.0, 20.0),
+                    color: Rgba([255, 200, 0, 255]),
+                }],
+            };
+            let doc = shapes();
+            let before = doc.render(0, 200, &plain).expect("page should draw");
+            let after = doc.render(0, 200, &marked).expect("page should draw");
+            assert_eq!(at(&before, 10, 20), at(&after, 10, 20), "outside the mark");
+            assert!(
+                close(at(&after, 60, 20), [255, 200, 0]),
+                "{:?}",
+                at(&after, 60, 20)
+            );
+            assert!(
+                close(at(&after, 30, 20), [0; 3]),
+                "{:?}",
+                at(&after, 30, 20)
+            );
+        }
+    }
+
+    #[test]
+    fn highlights_keep_dark_text_on_a_darkish_ground() {
+        let mut builder = Builder::new();
+        // A black square on a gray bar.
+        let content = "0.4 g 0 0 100 100 re f 0 g 20 80 20 20 re f";
+        let page = builder.page(content, "0 0 100 100", "");
+        let doc = open(builder.finish(&[page], ""));
+        let style = PageStyle {
+            paper: Paper::Original,
+            highlights: vec![Highlight {
+                rect: Rect::new(10.0, 0.0, 90.0, 20.0),
+                color: Rgba([255, 200, 0, 160]),
+            }],
+        };
+        let image = doc.render(0, 100, &style).expect("page should draw");
+        let (ink, ground) = (at(&image, 30, 10), at(&image, 60, 10));
+        assert!(ink[1].abs_diff(ground[1]) > 90, "{ink:?} on {ground:?}");
+    }
+
+    #[test]
+    fn oversized_and_degenerate_requests_are_tamed() {
+        let doc = open(text_page("hi"));
+        assert_eq!(
+            doc.render(0, 0, &PageStyle::default())
+                .map(|i| i.width())
+                .ok(),
+            Some(1)
+        );
+        let boxes = [
+            "0 0 1000000 1000000",
+            "0 0 0 0",
+            "0 0 0.001 5000",
+            "5 5 1 1",
+            "0 0 1e30 9",
+        ];
+        for media_box in boxes {
+            let mut builder = Builder::new();
+            let page = builder.page(&show(1.0, 1.0, 9.0, "x"), media_box, "");
+            if let Ok(doc) = PagedDocument::open(builder.finish(&[page], ""), None) {
+                let _ = (doc.text(0), doc.links(0));
+                if let Ok(image) = doc.render(0, 300, &PageStyle::default()) {
+                    assert!(
+                        image.width() <= 300 && image.height() <= 16_384,
+                        "{media_box}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_page_with_an_image_bomb_is_refused_and_the_rest_survives() {
+        // Ninety-odd bytes of JPEG 2000 header declaring 8.1 gigapixels.
+        let mut bomb = vec![0xFF, 0x4F, 0xFF, 0x51, 0, 41, 0, 0];
+        for value in [90_000_u32, 90_000, 0, 0, 90_000, 90_000, 0, 0] {
+            bomb.extend(value.to_be_bytes());
+        }
+        bomb.extend([
+            0, 1, 7, 1, 1, 0xFF, 0x52, 0, 12, 0, 0, 0, 1, 0, 5, 4, 4, 0, 0, 0xFF, 0xD9,
+        ]);
+        let mut builder = Builder::new();
+        let image = builder.add_stream(
+            "/Type /XObject /Subtype /Image /Width 8 /Height 8 /Filter /JPXDecode",
+            &bomb,
+        );
+        let trapped = builder.page(
+            &format!(
+                "{} q 9 0 0 9 0 0 cm /I Do Q",
+                show(72.0, 700.0, 10.0, "still text")
+            ),
+            LETTER,
+            &format!("/Resources << /Font << /F1 3 0 R >> /XObject << /I {image} 0 R >> >>"),
+        );
+        let fine = builder.page(&show(72.0, 700.0, 10.0, "fine"), LETTER, "");
+        let doc = open(builder.finish(&[trapped, fine], ""));
+
+        let error = doc.render(0, 300, &PageStyle::default()).err();
+        assert!(
+            matches!(error, Some(SilkprintError::PdfPage { page: 1, .. })),
+            "{error:?}"
+        );
+        assert_eq!(doc.text(0).as_str(), "still text");
+        assert!(doc.render(1, 300, &PageStyle::default()).is_ok());
+    }
+
+    #[test]
+    fn threads_draw_at_the_same_time() {
+        let doc = open(pages(&[two_columns(), two_columns(), two_columns()]));
+        let reference = doc
+            .render(0, 300, &PageStyle::default())
+            .expect("page should draw");
+        thread::scope(|scope| {
+            for page in (0..3).cycle().take(24) {
+                let (doc, reference) = (doc.clone(), &reference);
+                scope.spawn(move || {
+                    let image = doc.render(page, 300, &PageStyle::default());
+                    assert_eq!(image.ok().as_ref(), Some(reference));
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn a_page_that_draws_itself_ends() {
+        let mut builder = Builder::new();
+        // The form is the next object, so it can name itself.
+        let form = builder.add(Vec::new()) + 1;
+        builder.add_stream(
+            &format!(
+                "/Type /XObject /Subtype /Form /BBox [0 0 100 100] \
+                 /Resources << /XObject << /X {form} 0 R >> >>"
+            ),
+            b"/X Do /X Do /X Do",
+        );
+        let page = builder.page(
+            "/X Do",
+            LETTER,
+            &format!("/Resources << /XObject << /X {form} 0 R >> >>"),
+        );
+        let doc = open(builder.finish(&[page], ""));
+        let started = Instant::now();
+        let _ = doc.render(0, 100, &PageStyle::default());
+        assert!(started.elapsed() < guard::PAGE_LIMIT + guard::SCAN_LIMIT + Duration::from_secs(5));
     }
 }
