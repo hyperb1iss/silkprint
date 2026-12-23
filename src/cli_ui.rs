@@ -141,19 +141,3 @@ fn strip_control(s: &str) -> String {
         .filter(|c| !c.is_control() || *c == '\t')
         .collect()
 }
-
-pub(crate) fn estimate_page_count(pdf_bytes: &[u8]) -> usize {
-    let needle = b"/Type /Page";
-    let anti = b"/Type /Pages";
-    let mut count = 0;
-    let mut pos = 0;
-    while pos + anti.len() <= pdf_bytes.len() {
-        if pdf_bytes[pos..].starts_with(needle) && !pdf_bytes[pos..].starts_with(anti) {
-            count += 1;
-            pos += needle.len();
-        } else {
-            pos += 1;
-        }
-    }
-    count.max(1)
-}

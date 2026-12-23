@@ -167,10 +167,10 @@ pub fn render_pdf(markdown: &str, theme_name: &str) -> Result<Vec<u8>, JsError> 
         ..Default::default()
     };
 
-    let (pdf_bytes, _warnings) =
+    let (pdf, _warnings) =
         silkprint::render(markdown, None, &options).map_err(|e| JsError::new(&format_error(&e)))?;
 
-    Ok(pdf_bytes)
+    Ok(pdf.bytes)
 }
 
 /// Render markdown to PDF bytes with explicit paper size.
@@ -192,10 +192,10 @@ pub fn render_pdf_with_options(
         ..Default::default()
     };
 
-    let (pdf_bytes, _warnings) =
+    let (pdf, _warnings) =
         silkprint::render(markdown, None, &options).map_err(|e| JsError::new(&format_error(&e)))?;
 
-    Ok(pdf_bytes)
+    Ok(pdf.bytes)
 }
 
 /// Render markdown to Typst source markup (for debugging/inspection).

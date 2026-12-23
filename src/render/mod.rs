@@ -18,10 +18,10 @@ pub mod typst;
 
 use std::path::Path;
 
-use crate::RenderOptions;
 use crate::error::SilkprintError;
 use crate::theme::ResolvedTheme;
 use crate::warnings::WarningCollector;
+use crate::{PdfOutput, RenderOptions};
 
 use self::frontmatter::FrontMatter;
 
@@ -36,7 +36,7 @@ pub fn render_pipeline(
     options: &RenderOptions,
     theme: &ResolvedTheme,
     warnings: &mut WarningCollector,
-) -> Result<Vec<u8>, SilkprintError> {
+) -> Result<PdfOutput, SilkprintError> {
     // 1. Parse markdown to AST
     let arena = comrak::Arena::new();
     let root = markdown::parse(&arena, body);

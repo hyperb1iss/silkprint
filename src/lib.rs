@@ -81,12 +81,19 @@ impl Default for RenderOptions {
     }
 }
 
-/// Render markdown to PDF bytes.
+/// A rendered PDF.
+#[derive(Debug, Clone)]
+pub struct PdfOutput {
+    pub bytes: Vec<u8>,
+    pub page_count: usize,
+}
+
+/// Render markdown to a PDF.
 pub fn render(
     input: &str,
     input_path: Option<&Path>,
     options: &RenderOptions,
-) -> Result<(Vec<u8>, Vec<warnings::SilkprintWarning>), SilkprintError> {
+) -> Result<(PdfOutput, Vec<warnings::SilkprintWarning>), SilkprintError> {
     let mut warnings = WarningCollector::new();
 
     // Extract front matter first — it may override the theme
@@ -97,7 +104,7 @@ pub fn render(
     let effective_theme_source = resolve_effective_theme(options, front_matter.as_ref());
     let resolved_theme = theme::load_theme(&effective_theme_source, &mut warnings)?;
 
-    let pdf_bytes = render::render_pipeline(
+    let pdf = render::render_pipeline(
         &body,
         front_matter.as_ref(),
         input_path,
@@ -105,7 +112,7 @@ pub fn render(
         &resolved_theme,
         &mut warnings,
     )?;
-    Ok((pdf_bytes, warnings.into_warnings()))
+    Ok((pdf, warnings.into_warnings()))
 }
 
 /// Render markdown to a styled terminal string (one-shot ANSI).

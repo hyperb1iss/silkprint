@@ -9,16 +9,14 @@ use silkprint::render::input::read_document_input;
 use silkprint::warnings::SilkprintWarning;
 use silkprint::{PaperSize, RenderOptions, ThemeSource};
 
-use crate::cli_ui::{
-    SEPARATOR, coral, cyan, dim, display_warnings, estimate_page_count, green, make_spinner, purple,
-};
+use crate::cli_ui::{SEPARATOR, coral, cyan, dim, display_warnings, green, make_spinner, purple};
 
 fn handle_check(cli: &Cli, input_path: &Path, options: &RenderOptions) -> miette::Result<()> {
     let start = Instant::now();
 
     let input = read_document_input(input_path)?.body;
 
-    let (_pdf_bytes, mut warnings) = silkprint::render(&input, Some(input_path), options)?;
+    let (_pdf, mut warnings) = silkprint::render(&input, Some(input_path), options)?;
     if cli.validate_links {
         append_link_warnings(&input, Some(input_path), &mut warnings);
     }
@@ -170,12 +168,13 @@ fn handle_render(cli: &Cli, input_path: &Path, options: &RenderOptions) -> miett
         sp.finish_and_clear();
     }
 
-    let (pdf_bytes, mut warnings) = render_result?;
+    let (pdf, mut warnings) = render_result?;
     if cli.validate_links {
         append_link_warnings(&input, Some(input_path), &mut warnings);
     }
     let output_path = cli.resolve_output_path(input_path);
-    let page_count = estimate_page_count(&pdf_bytes);
+    let page_count = pdf.page_count;
+    let pages_label = if page_count == 1 { "page" } else { "pages" };
 
     if verbose {
         let bar = "\u{2588}".repeat(page_count.min(20));
@@ -196,7 +195,7 @@ fn handle_render(cli: &Cli, input_path: &Path, options: &RenderOptions) -> miett
             );
         }
         debug!("writing PDF to: {}", path.display());
-        std::fs::write(path, &pdf_bytes).map_err(|e| {
+        std::fs::write(path, &pdf.bytes).map_err(|e| {
             silkprint::error::SilkprintError::OutputWrite {
                 path: path.display().to_string(),
                 source: e,
@@ -204,7 +203,7 @@ fn handle_render(cli: &Cli, input_path: &Path, options: &RenderOptions) -> miett
         })?;
     } else {
         debug!("writing PDF to stdout");
-        io::stdout().write_all(&pdf_bytes).map_err(|e| {
+        io::stdout().write_all(&pdf.bytes).map_err(|e| {
             silkprint::error::SilkprintError::OutputWrite {
                 path: "<stdout>".to_string(),
                 source: e,
@@ -222,9 +221,8 @@ fn handle_render(cli: &Cli, input_path: &Path, options: &RenderOptions) -> miett
         let sep = dim(SEPARATOR);
         eprintln!("  {sep}");
         eprintln!(
-            "  {} {} pages rendered in {:.0?}",
+            "  {} {page_count} {pages_label} rendered in {:.0?}",
             green("\u{2713}"),
-            page_count,
             elapsed,
         );
     } else if !cli.quiet {
@@ -232,10 +230,9 @@ fn handle_render(cli: &Cli, input_path: &Path, options: &RenderOptions) -> miett
             .as_ref()
             .map_or("<stdout>".to_string(), |p| p.display().to_string());
         eprintln!(
-            "  {} {} ({} pages, {:.0?})",
+            "  {} {} ({page_count} {pages_label}, {:.0?})",
             green("\u{2713}"),
             cyan(&display_path),
-            page_count,
             elapsed,
         );
     }

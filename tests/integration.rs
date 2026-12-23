@@ -158,6 +158,33 @@ fn test_render_to_file() {
 }
 
 #[test]
+fn test_render_reports_the_real_page_count() {
+    let dir = tempdir().expect("should create temp dir");
+    let out = dir.path().join("out.pdf");
+
+    let stderr = silkprint()
+        .arg("tests/fixtures/full-features.md")
+        .arg("-o")
+        .arg(&out)
+        .assert()
+        .success()
+        .get_output()
+        .stderr
+        .clone();
+
+    let pages = lopdf::Document::load(&out)
+        .expect("output should parse")
+        .get_pages()
+        .len();
+    assert!(pages > 1, "fixture should span several pages");
+    let stderr = String::from_utf8_lossy(&stderr);
+    assert!(
+        stderr.contains(&format!("({pages} pages,")),
+        "expected {pages} pages in: {stderr}"
+    );
+}
+
+#[test]
 fn test_render_stdout() {
     let output = silkprint()
         .arg("tests/fixtures/basic.md")

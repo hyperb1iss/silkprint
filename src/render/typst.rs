@@ -15,6 +15,7 @@ use typst::utils::LazyHash;
 use typst::{Library, LibraryExt, World};
 use typst_layout::PagedDocument;
 
+use crate::PdfOutput;
 use crate::error::SilkprintError;
 use crate::theme::ResolvedTheme;
 use crate::warnings::WarningCollector;
@@ -328,7 +329,7 @@ pub fn compile_to_pdf(
     mermaid_svgs: &HashMap<String, Vec<u8>>,
     remote_images: &HashMap<String, Vec<u8>>,
     _warnings: &mut WarningCollector,
-) -> Result<Vec<u8>, SilkprintError> {
+) -> Result<PdfOutput, SilkprintError> {
     let world = build_world(
         typst_source,
         theme,
@@ -349,7 +350,7 @@ pub fn compile_to_pdf(
     };
 
     // Export to PDF
-    let pdf_bytes = typst_pdf::pdf(&document, &pdf_options).map_err(|diagnostics| {
+    let bytes = typst_pdf::pdf(&document, &pdf_options).map_err(|diagnostics| {
         let messages: Vec<String> = diagnostics.iter().map(|d| d.message.to_string()).collect();
 
         tracing::error!(count = messages.len(), "PDF export failed");
@@ -359,9 +360,10 @@ pub fn compile_to_pdf(
         }
     })?;
 
-    tracing::info!(bytes = pdf_bytes.len(), "PDF export complete");
+    let page_count = document.pages().len();
+    tracing::info!(bytes = bytes.len(), page_count, "PDF export complete");
 
-    Ok(pdf_bytes)
+    Ok(PdfOutput { bytes, page_count })
 }
 
 /// Build a UTC timestamp for PDF metadata from the current system time.
