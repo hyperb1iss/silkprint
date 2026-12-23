@@ -3,6 +3,7 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::Instant;
 
 use ratatui::Frame;
 use ratatui::buffer::{Buffer, CellDiffOption};
@@ -359,9 +360,13 @@ impl App {
         self.figures.retain_used(&keys);
         self.figures.end_frame();
         self.recolored = false;
-        // Moving may not falter.
-        if self.glide.is_none() && !self.figures.shows_any(&shown) {
+        if !self.figures.shows_any(&shown) {
+            let start = Instant::now();
             self.figures.hold_for(&shown, self.page_patience);
+            // A glide begins once there's something to move.
+            if let Some(glide) = &mut self.glide {
+                glide.start += start.elapsed();
+            }
         }
 
         if blank == palette.page {

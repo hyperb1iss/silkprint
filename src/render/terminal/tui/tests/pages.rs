@@ -125,9 +125,11 @@ fn pages_never_appear_empty_first() {
     let mut reader = reader(report());
     reader.settle();
     reader.app.page_patience = Duration::from_secs(20);
+    reader.app.motion = true;
     for keys in ["i", "G", "g g"] {
         reader.press(keys);
         while reader.app.glide.is_some() {
+            assert!(reader.screen_page().contains('\u{10eeee}'), "during {keys}");
             reader.draw();
         }
         assert!(reader.screen_page().contains('\u{10eeee}'), "after {keys}");
