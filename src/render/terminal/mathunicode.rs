@@ -113,10 +113,14 @@ impl Writer<'_> {
             Expr::Linebreak(_) => vec![Atom::new("", Kind::LineBreak)],
             Expr::MathDelimited(delimited) => {
                 let mut atoms = self.expr(delimited.open())?;
-                atoms.iter_mut().for_each(|atom| atom.kind = Kind::Opening);
+                for atom in &mut atoms {
+                    atom.kind = Kind::Opening;
+                }
                 atoms.append(&mut self.math(delimited.body())?);
                 let mut close = self.expr(delimited.close())?;
-                close.iter_mut().for_each(|atom| atom.kind = Kind::Closing);
+                for atom in &mut close {
+                    atom.kind = Kind::Closing;
+                }
                 atoms.append(&mut close);
                 atoms
             }
@@ -229,14 +233,12 @@ impl Writer<'_> {
                 let Some((radicand, _)) = rows.next() else {
                     return Some(vec![radical(None, &index)]);
                 };
-                match join(&index).parse() {
-                    Ok(index @ 3..=4) => vec![radical(Some(index), &radicand)],
-                    _ => {
-                        let mut root = radical(None, &radicand);
-                        root.text.insert_str(0, &attachment(&index, Script::Super));
-                        vec![root]
-                    }
+                if let Ok(index @ 3..=4) = join(&index).parse() {
+                    return Some(vec![radical(Some(index), &radicand)]);
                 }
+                let mut root = radical(None, &radicand);
+                root.text.insert_str(0, &attachment(&index, Script::Super));
+                vec![root]
             }
             "abs" => enclosed("|", rows.next()?.0, "|"),
             "norm" => enclosed("‖", rows.next()?.0, "‖"),

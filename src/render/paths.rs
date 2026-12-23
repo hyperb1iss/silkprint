@@ -21,8 +21,7 @@ pub(crate) fn resolve_in_project(path: &Path, base_dir: &Path) -> Result<PathBuf
         .canonicalize()
         .map_err(|_| "document directory unavailable")?;
     let target = base.join(path).canonicalize().map_err(|_| NO_SUCH_FILE)?;
-    let home = std::env::home_dir().map(|home| home.canonicalize().unwrap_or(home));
-    if target.starts_with(project_root(&base, home.as_deref())) {
+    if target.starts_with(project_root(&base, std::env::home_dir().as_deref())) {
         Ok(target)
     } else {
         Err("outside this project")
@@ -33,9 +32,11 @@ pub(crate) fn resolve_in_project(path: &Path, base_dir: &Path) -> Result<PathBuf
 /// own directory when it isn't in one. A repository at the home directory
 /// (dotfiles, usually) doesn't count, because that would open up everything
 /// the user owns.
-pub(crate) fn project_root<'a>(base: &'a Path, home: Option<&Path>) -> &'a Path {
+fn project_root<'a>(base: &'a Path, home: Option<&Path>) -> &'a Path {
+    // `base` is a real path, and some systems reach home through a symlink.
+    let home = home.map(|home| home.canonicalize().unwrap_or_else(|_| home.to_path_buf()));
     base.ancestors()
-        .take_while(|dir| home.is_none_or(|home| !home.starts_with(dir)))
+        .take_while(|dir| home.as_ref().is_none_or(|home| !home.starts_with(dir)))
         .find(|dir| dir.join(".git").exists())
         .unwrap_or(base)
 }
@@ -84,6 +85,18 @@ mod tests {
         assert_eq!(project_root(home, Some(home)), home);
         std::fs::create_dir(home.join("dev/project/.git")).expect("mkdir");
         assert_eq!(project_root(&docs, Some(home)), home.join("dev/project"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_home_behind_a_symlink_is_still_home() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let root = root.path().canonicalize().expect("real path");
+        let docs = root.join("real/me/notes");
+        std::fs::create_dir_all(&docs).expect("mkdir");
+        std::fs::create_dir(root.join("real/me/.git")).expect("mkdir");
+        std::os::unix::fs::symlink(root.join("real"), root.join("home")).expect("symlink");
+        assert_eq!(project_root(&docs, Some(&root.join("home/me"))), docs);
     }
 
     #[cfg(unix)]

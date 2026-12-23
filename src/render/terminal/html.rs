@@ -15,6 +15,7 @@ use ego_tree::NodeRef;
 use scraper::Html;
 use scraper::node::{Element, Node};
 
+use crate::render::html::tags::{text, too_deep};
 use crate::render::origin::DocumentOrigin;
 
 use super::model::{
@@ -23,10 +24,6 @@ use super::model::{
 
 /// Elements nested deeper than this flatten to their text.
 const MAX_DEPTH: usize = 64;
-
-/// The HTML parser takes quadratic time on nested elements: 20,000 tables
-/// inside each other keep it busy for minutes. Nobody writes that by hand.
-const MAX_PARSED_DEPTH: usize = 512;
 
 /// Convert an HTML fragment into blocks, registering link targets.
 pub fn to_blocks(html: &str, links: &mut Vec<LinkTarget>) -> Vec<Block> {
@@ -59,8 +56,7 @@ fn build(
     inline_only: bool,
 ) -> Vec<Block> {
     if too_deep(html) {
-        let text = Span::body(collapse_whitespace(&without_tags(html)));
-        return vec![Block::Paragraph(vec![text])];
+        return vec![Block::Paragraph(vec![Span::body(text(html))])];
     }
     let fragment = Html::parse_fragment(html);
     let mut builder = Builder {
@@ -147,48 +143,6 @@ pub(super) fn is_void(name: &str) -> bool {
             | "track"
             | "wbr"
     )
-}
-
-fn too_deep(html: &str) -> bool {
-    let mut depth = 0_usize;
-    tags(html).any(|(at, name, closes)| {
-        if closes {
-            depth = depth.saturating_sub(1);
-        } else if !html[at].ends_with("/>") && !closes_itself(&name) {
-            depth += 1;
-        }
-        depth > MAX_PARSED_DEPTH
-    })
-}
-
-/// Elements that have no closing tag, or commonly go without one.
-fn closes_itself(name: &str) -> bool {
-    is_void(name)
-        || matches!(
-            name,
-            "a" | "dd"
-                | "dt"
-                | "li"
-                | "option"
-                | "p"
-                | "tbody"
-                | "td"
-                | "tfoot"
-                | "th"
-                | "thead"
-                | "tr"
-        )
-}
-
-fn without_tags(html: &str) -> String {
-    let mut text = String::new();
-    let mut from = 0;
-    for (at, _, _) in tags(html) {
-        text.push_str(&html[from..at.start]);
-        from = at.end;
-    }
-    text.push_str(&html[from..]);
-    text
 }
 
 struct Builder<'a> {

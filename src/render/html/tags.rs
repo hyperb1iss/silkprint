@@ -66,7 +66,7 @@ fn closes_itself(name: &str) -> bool {
 }
 
 /// Whether parsing `html` would take unreasonably long.
-pub(super) fn too_deep(html: &str) -> bool {
+pub(crate) fn too_deep(html: &str) -> bool {
     let mut open: Vec<&str> = Vec::new();
     for (_, end, name, closes) in tags(html) {
         if closes {
@@ -88,7 +88,7 @@ pub(super) fn too_deep(html: &str) -> bool {
 }
 
 /// The text of `html` with every tag left out.
-pub(super) fn text(html: &str) -> String {
+pub(crate) fn text(html: &str) -> String {
     // What is left can't form a new tag, so parsing it only decodes entities.
     let mut rest = String::with_capacity(html.len());
     let mut from = 0;

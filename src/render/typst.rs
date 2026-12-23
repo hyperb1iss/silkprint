@@ -5,8 +5,6 @@
 //! without depending on a third-party wrapper.
 
 use std::collections::HashMap;
-#[cfg(feature = "terminal")]
-use std::path::Path;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
@@ -186,26 +184,15 @@ fn unix_to_ymd_hms(secs: i64) -> (i32, u8, u8, u8, u8, u8) {
     (year as i32, m as u8, d as u8, hour, minute, second)
 }
 
-/// Build a world for the terminal reader, holding the files given here and no
-/// others.
-///
-/// Nothing is read from the document's directory, so `_root_dir` has no say.
+/// A world for a snippet that needs no files.
 #[cfg(feature = "terminal")]
-pub(crate) fn build_world(
+pub(crate) fn snippet_world(
     typst_source: &str,
     theme: &ResolvedTheme,
-    _root_dir: &Path,
     font_dirs: &[PathBuf],
-    mermaid_svgs: &HashMap<String, Vec<u8>>,
-    images: &HashMap<String, Vec<u8>>,
 ) -> Result<SilkWorld, SilkprintError> {
-    document_world(
-        typst_source,
-        theme,
-        &Fonts::load(font_dirs),
-        mermaid_svgs,
-        images,
-    )
+    let none = HashMap::new();
+    document_world(typst_source, theme, &Fonts::load(font_dirs), &none, &none)
 }
 
 fn document_world(

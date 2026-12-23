@@ -21,7 +21,7 @@ use super::image::PreparedImages;
 mod images;
 mod links;
 mod tables;
-mod tags;
+pub(crate) mod tags;
 
 pub(crate) use images::collect_sources as collect_image_sources;
 

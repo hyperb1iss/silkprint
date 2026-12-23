@@ -1,7 +1,6 @@
 //! Rasterize display math for the TUI through Typst.
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use image::DynamicImage;
 
@@ -50,16 +49,7 @@ fn math_svg(source: &str, theme: &ResolvedTheme, font_dirs: &[PathBuf], bg: Rgb)
 }
 
 fn compile_svg(typst_source: &str, theme: &ResolvedTheme, font_dirs: &[PathBuf]) -> Option<String> {
-    let empty = HashMap::new();
-    let world = crate::render::typst::build_world(
-        typst_source,
-        theme,
-        Path::new("."),
-        font_dirs,
-        &empty,
-        &empty,
-    )
-    .ok()?;
+    let world = crate::render::typst::snippet_world(typst_source, theme, font_dirs).ok()?;
     let document = crate::render::typst::compile_paged(&world).ok()?;
     let page = document.pages().first()?;
     Some(typst_svg::svg(page, &typst_svg::SvgOptions::default()))
