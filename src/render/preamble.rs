@@ -83,6 +83,7 @@ pub fn generate(
         let depth = front_matter
             .and_then(|fm| fm.toc_depth)
             .unwrap_or(theme_depth);
+        out.push_str("#show outline: set text(hyphenate: false)\n");
         out.push_str("#outline(\n");
         let _ = writeln!(out, "  depth: {depth},");
         out.push_str(")\n");
@@ -376,7 +377,7 @@ fn emit_heading_rules(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
         };
 
         let mut text_args = format!(
-            "font: \"{heading_font}\", size: {}, weight: {weight}, fill: rgb(\"{level_color}\")",
+            "font: \"{heading_font}\", size: {}, weight: {weight}, fill: rgb(\"{level_color}\"), hyphenate: false",
             hl.size
         );
         if !letter_spacing.is_empty() {
@@ -758,6 +759,7 @@ fn emit_title_page(
     let sep_color = default_if_empty(&t.title_page.separator_color, "#e2e2e8");
 
     out.push_str("#page[\n");
+    out.push_str("  #set text(hyphenate: false)\n");
     out.push_str("  #v(1fr)\n");
     out.push_str("  #align(center)[\n");
 

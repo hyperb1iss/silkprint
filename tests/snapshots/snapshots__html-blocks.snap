@@ -36,7 +36,7 @@ expression: typst
 #show heading.where(level: 1): it => {
   v(22pt)
   block(below: 12pt)[
-    #set text(font: "Inter", size: 22pt, weight: 700, fill: rgb("#b31e7f"), tracking: -0.015em)
+    #set text(font: "Inter", size: 22pt, weight: 700, fill: rgb("#b31e7f"), hyphenate: false, tracking: -0.015em)
     #set par(leading: 0.10em)
     #show raw.where(block: false): r => r
     #it.body
@@ -47,7 +47,7 @@ expression: typst
 #show heading.where(level: 2): it => {
   v(20pt)
   block(below: 9pt)[
-    #set text(font: "Inter", size: 15pt, weight: 600, fill: rgb("#0a5fd1"), tracking: -0.015em)
+    #set text(font: "Inter", size: 15pt, weight: 600, fill: rgb("#0a5fd1"), hyphenate: false, tracking: -0.015em)
     #set par(leading: 0.15em)
     #show raw.where(block: false): r => r
     #it.body
@@ -58,7 +58,7 @@ expression: typst
 #show heading.where(level: 3): it => {
   v(16pt)
   block(below: 6pt)[
-    #set text(font: "Inter", size: 12pt, weight: 600, fill: rgb("#0a5fd1"), tracking: -0.015em)
+    #set text(font: "Inter", size: 12pt, weight: 600, fill: rgb("#0a5fd1"), hyphenate: false, tracking: -0.015em)
     #set par(leading: 0.20em)
     #show raw.where(block: false): r => r
     #it.body
@@ -68,7 +68,7 @@ expression: typst
 #show heading.where(level: 4): it => {
   v(14pt)
   block(below: 5pt)[
-    #set text(font: "Inter", size: 10.5pt, weight: 500, fill: rgb("#0a5fd1"), tracking: -0.015em)
+    #set text(font: "Inter", size: 10.5pt, weight: 500, fill: rgb("#0a5fd1"), hyphenate: false, tracking: -0.015em)
     #set par(leading: 0.20em)
     #show raw.where(block: false): r => r
     #it.body
@@ -78,7 +78,7 @@ expression: typst
 #show heading.where(level: 5): it => {
   v(12pt)
   block(below: 4pt)[
-    #set text(font: "Inter", size: 9.5pt, weight: 500, fill: rgb("#0a5fd1"), tracking: -0.015em)
+    #set text(font: "Inter", size: 9.5pt, weight: 500, fill: rgb("#0a5fd1"), hyphenate: false, tracking: -0.015em)
     #set par(leading: 0.25em)
     #show raw.where(block: false): r => r
     #it.body
@@ -88,7 +88,7 @@ expression: typst
 #show heading.where(level: 6): it => {
   v(10pt)
   block(below: 4pt)[
-    #set text(font: "Inter", size: 9pt, weight: 600, fill: rgb("#b31e7f"), tracking: 0.08em)
+    #set text(font: "Inter", size: 9pt, weight: 600, fill: rgb("#b31e7f"), hyphenate: false, tracking: 0.08em)
     #set par(leading: 0.25em)
     #show raw.where(block: false): r => r
     #upper(it.body)

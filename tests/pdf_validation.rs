@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use lopdf::Document;
-use silkprint::{RenderOptions, render};
+use silkprint::{PaperSize, RenderOptions, ThemeSource, render};
 
 /// Render a fixture file to raw PDF bytes.
 fn render_fixture_to_pdf(name: &str) -> Vec<u8> {
@@ -121,5 +121,30 @@ fn test_pdf_math_fixture_renders() {
     assert!(
         !doc.get_pages().is_empty(),
         "math PDF should have at least one page"
+    );
+}
+
+// ── Typography ───────────────────────────────────────────────────
+
+#[test]
+fn test_pdf_titles_never_hyphenate() {
+    let title = "Hydroponic Gardening Fundamentals: Understanding Environmental Controls";
+    let markdown =
+        format!("---\ntitle: \"{title}\"\nsubtitle: \"{title}\"\ntoc: true\n---\n\n# {title}\n");
+    let options = RenderOptions {
+        theme: ThemeSource::BuiltIn("silk-light".to_string()),
+        paper: PaperSize::A5,
+        ..RenderOptions::default()
+    };
+    let (pdf, _warnings) = render(&markdown, None, &options).expect("render should succeed");
+    let doc = Document::load_mem(&pdf.bytes).expect("PDF should parse");
+
+    let pages: Vec<u32> = doc.get_pages().into_keys().collect();
+    assert_eq!(pages.len(), 3, "expected title page, contents, and body");
+    let text = doc.extract_text(&pages).expect("text should extract");
+    assert!(text.contains("Gardening"), "title should survive: {text}");
+    assert!(
+        !text.contains(['-', '\u{ad}', '\u{2010}']),
+        "titles should break between words only: {text}"
     );
 }
