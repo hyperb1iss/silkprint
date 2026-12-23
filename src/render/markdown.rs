@@ -1169,23 +1169,15 @@ fn emit_list<'a>(
         .children()
         .all(|child| matches!(extract_node(child), ExtractedNode::TaskItem { .. }));
 
-    if is_ordered {
-        ctx.push("#enum(\n");
-        if start > 1 {
-            let _ = writeln!(ctx.out, "  start: {start},");
-        }
-        if !tight {
-            ctx.push("  tight: false,\n");
-        }
-    } else if task_only {
-        ctx.push("#list(\n");
+    ctx.push(if is_ordered { "#enum(\n" } else { "#list(\n" });
+    if is_ordered && start > 1 {
+        let _ = writeln!(ctx.out, "  start: {start},");
+    }
+    if task_only && !is_ordered {
         ctx.push("  marker: [],\n");
-        ctx.push("  tight: false,\n");
-    } else {
-        ctx.push("#list(\n");
-        if !tight {
-            ctx.push("  tight: false,\n");
-        }
+    }
+    if !tight {
+        ctx.push("  tight: false,\n  spacing: silkprint-loose,\n");
     }
 
     let prev_tight = ctx.in_tight_list;
@@ -1255,7 +1247,10 @@ fn emit_list_item_children<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>)
         let Some(next) = children.get(index + 1) else {
             break;
         };
-        if !ctx.out.ends_with("\n\n") {
+        // A list right below a paragraph belongs to it, and gets the spacing of
+        // its own items. After a blank line it would get that of a paragraph.
+        let is_list = matches!(extract_node(next), ExtractedNode::List { .. });
+        if !is_list && !ctx.out.ends_with("\n\n") {
             ctx.newline();
         }
         // Only a blank line keeps two paragraphs apart.
@@ -2048,6 +2043,18 @@ mod tests {
         let result = emit("| A | B |\n|---|---|\n| 1 | 2 |");
         assert!(result.contains("#table("));
         assert!(result.contains("columns: 2"));
+    }
+
+    #[test]
+    fn lists_say_whether_they_are_loose() {
+        // No blank line above the nested list, so it keeps its own spacing.
+        let nested = typst("- a\n  - b\n- c\n");
+        assert_eq!(nested, "\n#list(\n  [a\n#list(\n  [b],\n)],\n  [c],\n)\n");
+        let loose = "tight: false,\n  spacing: silkprint-loose,";
+        assert!(!typst("- [ ] a\n- [x] b\n").contains(loose));
+        for source in ["- a\n\n- b\n", "1. a\n\n2. b\n", "- [ ] a\n\n- [x] b\n"] {
+            assert!(typst(source).contains(loose), "{source:?}");
+        }
     }
 
     #[test]

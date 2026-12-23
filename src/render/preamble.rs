@@ -228,18 +228,27 @@ fn emit_math_rule(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
     out.push_str("}\n\n");
 }
 
-fn emit_paragraph_setup(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
-    // Opt-in justify: only the explicit `"justify"` token turns it on. An
-    // empty / unset value stays left-aligned, which is the only sane default
-    // for technical documents full of inline code spans that can't break.
-    let justify = t.text.justification == "justify";
+/// Typst's leading for body text in em.
+fn body_leading(t: &crate::theme::tokens::ThemeTokens) -> f64 {
     let line_height = if t.text.line_height > 0.0 {
         t.text.line_height
     } else {
         1.5
     };
-    // leading = (line_height - 1.0) * font_size, expressed in em
-    let leading = line_height - 1.0;
+    line_height - 1.0
+}
+
+/// The space between two paragraphs.
+fn paragraph_gap(t: &crate::theme::tokens::ThemeTokens) -> &str {
+    default_if_empty(&t.text.paragraph_gap, "0.85em")
+}
+
+fn emit_paragraph_setup(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
+    // Opt-in justify: only the explicit `"justify"` token turns it on. An
+    // empty / unset value stays left-aligned, which is the only sane default
+    // for technical documents full of inline code spans that can't break.
+    let justify = t.text.justification == "justify";
+    let leading = body_leading(t);
 
     out.push_str("#set par(\n");
     let _ = writeln!(out, "  justify: {justify},");
@@ -250,7 +259,7 @@ fn emit_paragraph_setup(out: &mut String, t: &crate::theme::tokens::ThemeTokens)
         let _ = writeln!(out, "  first-line-indent: {indent},");
     } else {
         // "gap" mode (default)
-        let spacing = default_if_empty(&t.text.paragraph_gap, "0.85em");
+        let spacing = paragraph_gap(t);
         let _ = writeln!(out, "  spacing: {spacing},");
     }
 
@@ -500,7 +509,10 @@ fn emit_link_rule(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
 fn emit_list_rules(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
     let indent = default_if_empty(&t.list.indent, "20pt");
     let body_indent = "0.9em";
-    let item_spacing = "0.28em";
+    // Items of a tight list are a little further apart than the lines within
+    // one. Loose items are further apart than the paragraphs within one.
+    let item_spacing = format!("{:.2}em", body_leading(t) + 0.15);
+    let loose_spacing = format!("{} + 0.35em", paragraph_gap(t));
     let bullet_color = default_if_empty(&t.list.bullet_color, &t.text.color);
     let task_checked_color = default_if_empty(&t.list.task_checked_color, &t.text.color);
     let task_unchecked_color = default_if_empty(&t.list.task_unchecked_color, &t.text.color);
@@ -516,13 +528,20 @@ fn emit_list_rules(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
     let term_item_spacing = default_if_empty(&t.description_list.item_spacing, "0.6em");
     let term_spacing = default_if_empty(&t.description_list.term_spacing, "0.6em");
 
+    let _ = writeln!(out, "#let silkprint-loose = {loose_spacing}");
+    // Inter has every marker. Left to itself, Typst takes the missing ones from
+    // the emoji font, which has colors of its own. The low top edge keeps the
+    // marker from making its line taller than one without.
+    let _ = writeln!(
+        out,
+        "#let silkprint-marker(glyph) = text(font: \"Inter\", top-edge: 0.5em, fill: rgb(\"{bullet_color}\"), glyph)"
+    );
     out.push_str("#set list(\n");
     let _ = writeln!(out, "  indent: {indent},");
     let _ = writeln!(out, "  body-indent: {body_indent},");
     let _ = writeln!(out, "  spacing: {item_spacing},");
-    let _ = writeln!(
-        out,
-        "  marker: depth => if depth == 0 {{ [#text(fill: rgb(\"{bullet_color}\"))[•]] }} else if depth == 1 {{ [#text(fill: rgb(\"{bullet_color}\"))[◦]] }} else {{ [#text(fill: rgb(\"{bullet_color}\"))[▪]] }},"
+    out.push_str(
+        "  marker: depth => silkprint-marker(if depth == 0 { \"•\" } else if depth == 1 { \"◦\" } else { \"▪\" }),\n",
     );
     out.push_str(")\n");
 
@@ -538,7 +557,7 @@ fn emit_list_rules(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
     );
     let _ = writeln!(
         out,
-        "#let silkprint-task-marker(checked) = {{ let color = if checked {{ rgb(\"{task_checked_color}\") }} else {{ rgb(\"{task_unchecked_color}\") }}; let glyph = if checked {{ \"☑\" }} else {{ \"☐\" }}; box(width: 1.5em)[#text(size: 1.1em, fill: color)[#glyph]] }}"
+        "#let silkprint-task-marker(checked) = {{ let color = if checked {{ rgb(\"{task_checked_color}\") }} else {{ rgb(\"{task_unchecked_color}\") }}; let glyph = if checked {{ \"☑\" }} else {{ \"☐\" }}; box(width: 1.5em, text(font: \"Source Serif 4\", size: 1.1em, top-edge: 0.6em, fill: color, glyph)) }}"
     );
     let _ = writeln!(
         out,
@@ -902,6 +921,20 @@ mod tests {
         let preamble = generate(&theme, None, &RenderOptions::default());
         assert!(
             preamble.contains("line(length: 42%, stroke: 2pt + rgb(\"#ff00aa\"))"),
+            "{preamble}"
+        );
+    }
+
+    #[test]
+    fn list_spacing_follows_the_line_spacing() {
+        let mut theme = test_theme();
+        theme.tokens.text.line_height = 1.4;
+        theme.tokens.text.paragraph_gap = "0.7em".to_string();
+        let preamble = generate(&theme, None, &RenderOptions::default());
+        assert!(preamble.contains("  leading: 0.40em,"), "{preamble}");
+        assert_eq!(preamble.matches("  spacing: 0.55em,").count(), 2);
+        assert!(
+            preamble.contains("#let silkprint-loose = 0.7em + 0.35em"),
             "{preamble}"
         );
     }

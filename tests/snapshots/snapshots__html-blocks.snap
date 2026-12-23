@@ -127,19 +127,21 @@ expression: typst
   underline(it)
 }
 
+#let silkprint-loose = 0.75em + 0.35em
+#let silkprint-marker(glyph) = text(font: "Inter", top-edge: 0.5em, fill: rgb("#463e5c"), glyph)
 #set list(
   indent: 20pt,
   body-indent: 0.9em,
-  spacing: 0.28em,
-  marker: depth => if depth == 0 { [#text(fill: rgb("#463e5c"))[•]] } else if depth == 1 { [#text(fill: rgb("#463e5c"))[◦]] } else { [#text(fill: rgb("#463e5c"))[▪]] },
+  spacing: 0.60em,
+  marker: depth => silkprint-marker(if depth == 0 { "•" } else if depth == 1 { "◦" } else { "▪" }),
 )
 #set enum(
   indent: 20pt,
   body-indent: 0.9em,
-  spacing: 0.28em,
+  spacing: 0.60em,
 )
 #set terms(indent: 20pt, hanging-indent: 20pt, spacing: 12pt, separator: h(4pt, weak: true))
-#let silkprint-task-marker(checked) = { let color = if checked { rgb("#1f6a36") } else { rgb("#6a5f7e") }; let glyph = if checked { "☑" } else { "☐" }; box(width: 1.5em)[#text(size: 1.1em, fill: color)[#glyph]] }
+#let silkprint-task-marker(checked) = { let color = if checked { rgb("#1f6a36") } else { rgb("#6a5f7e") }; let glyph = if checked { "☑" } else { "☐" }; box(width: 1.5em, text(font: "Source Serif 4", size: 1.1em, top-edge: 0.6em, fill: color, glyph)) }
 #let silkprint-term(body) = text(font: "Inter", weight: 600, fill: rgb("#b31e7f"))[#body]
 
 #show figure: set align(center)
