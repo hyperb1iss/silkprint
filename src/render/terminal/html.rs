@@ -89,6 +89,12 @@ pub(super) fn tags(html: &str) -> impl Iterator<Item = (Range<usize>, String, bo
                 from = start + rest.find("-->").map_or(rest.len(), |end| end + 3);
                 continue;
             }
+            // In "a < b" it's only text.
+            let named = rest[1..].trim_start_matches('/');
+            if !named.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '!' || ch == '?') {
+                from = start + 1;
+                continue;
+            }
             let end = start + tag_len(rest)?;
             from = end;
             let inner = &html[start + 1..end - 1];
@@ -104,18 +110,43 @@ pub(super) fn tags(html: &str) -> impl Iterator<Item = (Range<usize>, String, bo
     })
 }
 
-/// Length of the tag `html` starts with. A `>` inside quotes doesn't end it.
+/// Length of the tag `html` starts with. A `>` in a quoted value doesn't end
+/// it. Quotes anywhere but at the start of a value are ordinary characters.
 fn tag_len(html: &str) -> Option<usize> {
     let mut quote = None;
+    let mut previous = ' ';
     for (at, ch) in html.char_indices() {
         match (quote, ch) {
             (None, '>') => return Some(at + 1),
-            (None, '"' | '\'') => quote = Some(ch),
+            (None, '"' | '\'') if previous == '=' => quote = Some(ch),
             (Some(open), _) if open == ch => quote = None,
             _ => {}
         }
+        if !ch.is_whitespace() {
+            previous = ch;
+        }
     }
     None
+}
+
+/// Elements that never have content.
+pub(super) fn is_void(name: &str) -> bool {
+    matches!(
+        name,
+        "area"
+            | "base"
+            | "br"
+            | "col"
+            | "embed"
+            | "hr"
+            | "img"
+            | "input"
+            | "link"
+            | "meta"
+            | "source"
+            | "track"
+            | "wbr"
+    )
 }
 
 fn too_deep(html: &str) -> bool {
@@ -132,31 +163,21 @@ fn too_deep(html: &str) -> bool {
 
 /// Elements that have no closing tag, or commonly go without one.
 fn closes_itself(name: &str) -> bool {
-    matches!(
-        name,
-        "a" | "br"
-            | "col"
-            | "dd"
-            | "dt"
-            | "embed"
-            | "hr"
-            | "img"
-            | "input"
-            | "li"
-            | "link"
-            | "meta"
-            | "option"
-            | "p"
-            | "source"
-            | "tbody"
-            | "td"
-            | "tfoot"
-            | "th"
-            | "thead"
-            | "tr"
-            | "track"
-            | "wbr"
-    )
+    is_void(name)
+        || matches!(
+            name,
+            "a" | "dd"
+                | "dt"
+                | "li"
+                | "option"
+                | "p"
+                | "tbody"
+                | "td"
+                | "tfoot"
+                | "th"
+                | "thead"
+                | "tr"
+        )
 }
 
 fn without_tags(html: &str) -> String {
@@ -445,27 +466,29 @@ impl Builder<'_> {
         let mut header: Vec<Vec<Span>> = Vec::new();
         let mut rows: Vec<Vec<Vec<Span>>> = Vec::new();
 
-        for row in node.descendants() {
-            let Node::Element(el) = row.value() else {
-                continue;
-            };
-            if el.name() != "tr" {
-                continue;
-            }
+        // Only its own rows: a table in a cell brings its rows itself.
+        let sections = node
+            .children()
+            .filter(|section| matches!(element_name(*section), "thead" | "tbody" | "tfoot"));
+        let rows_of = std::iter::once(node)
+            .chain(sections)
+            .flat_map(|section| section.children())
+            .filter(|row| element_name(*row) == "tr");
+        for row in rows_of {
             let mut cells = Vec::new();
             let mut is_header = false;
             for cell in row.children() {
-                let Node::Element(cell_el) = cell.value() else {
-                    continue;
-                };
-                match cell_el.name() {
+                match element_name(cell) {
                     "th" => is_header = true,
                     "td" => {}
                     _ => continue,
                 }
                 let mut sub = self.nested(true);
                 sub.children(cell, Mods::default(), Role::Body, None);
-                cells.push(sub.inline);
+                sub.flush();
+                let mut lines = Vec::new();
+                cell_lines(sub.blocks, &mut lines);
+                cells.push(lines.join(&Span::body("\n")));
             }
             if cells.is_empty() {
                 continue;
@@ -496,6 +519,45 @@ fn spans_text(spans: &[Span]) -> String {
 }
 
 /// Whether an image `src` points at a decodable raster image, judged by file
+fn element_name(node: NodeRef<'_, Node>) -> &str {
+    node.value().as_element().map_or("", |el| el.name())
+}
+
+/// The content of a table cell as lines of text, which is all it can hold.
+fn cell_lines(blocks: Vec<Block>, out: &mut Vec<Vec<Span>>) {
+    for block in blocks {
+        match block {
+            Block::Paragraph(spans) | Block::Heading { spans, .. } => out.push(spans),
+            Block::Quote(inner) | Block::Center(inner) => cell_lines(inner, out),
+            Block::List(list) => {
+                for item in list.items {
+                    let first = out.len();
+                    cell_lines(item.blocks, out);
+                    let marker = match item.marker {
+                        ItemMarker::Ordered(number) => format!("{number}. "),
+                        _ => "\u{2022} ".to_string(),
+                    };
+                    if let Some(line) = out.get_mut(first) {
+                        line.insert(0, Span::new(marker, Role::Muted, Mods::default()));
+                    }
+                }
+            }
+            Block::Table(table) => {
+                for row in std::iter::once(table.header).chain(table.rows) {
+                    if !row.is_empty() {
+                        out.push(row.join(&Span::body("  ")));
+                    }
+                }
+            }
+            Block::Details { summary, body, .. } => {
+                out.push(summary);
+                cell_lines(body, out);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// extension (ignoring any query string). SVG and extension-less endpoints
 /// (e.g. shields.io badges) return false and stay inline placeholders.
 pub(super) fn is_raster_src(src: &str) -> bool {
@@ -747,3 +809,49 @@ mod tests {
         assert!(matches!(&blocks[0], Block::List(list) if list.items.len() == 2000));
     }
 }
+
+    /// The cells of the first table, a row per line.
+    fn cells(html: &str) -> String {
+        let blocks = to_blocks(html, &mut Vec::new());
+        let Some(Block::Table(table)) = blocks.first() else {
+            panic!("expected a table: {blocks:?}");
+        };
+        let rows = std::iter::once(&table.header).chain(&table.rows);
+        let rows = rows.filter(|row| !row.is_empty()).map(|row| {
+            let cells: Vec<String> = row.iter().map(|cell| spans_text(cell)).collect();
+            cells.join(" | ")
+        });
+        rows.collect::<Vec<_>>().join(" / ")
+    }
+
+    #[test]
+    fn cells_keep_whatever_is_in_them() {
+        assert_eq!(
+            cells(
+                "<table><thead><tr><th><p>a</p></th><th>b</th></tr></thead><tbody><tr><td><div>one</div><div>two</div></td><td><ul><li>x<li>y</ul></td></tr></tbody></table>"
+            ),
+            "a | b / one\ntwo | \u{2022} x\n\u{2022} y"
+        );
+        assert_eq!(
+            cells(
+                "<table><tr><td>out<table><tr><td>in</td><td>ner</td></tr></table></td></tr></table>"
+            ),
+            "out\nin  ner"
+        );
+    }
+
+    #[test]
+    fn tables_in_tables_take_no_longer_than_they_should() {
+        let start = std::time::Instant::now();
+        assert!(cells(&format!("{}deep", "<table><tr><td>".repeat(60))).contains("deep"));
+        assert!(start.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn only_tags_are_tags() {
+        let names = |html: &str| -> Vec<String> { tags(html).map(|(_, name, _)| name).collect() };
+        assert_eq!(names("a < b</p>"), ["p"]);
+        assert_eq!(names("5<6 and n <= 5 isn't</b> <3"), ["b"]);
+        assert_eq!(names("<a title=\"x > y\" it's>z</a>"), ["a", "a"]);
+        assert_eq!(names("<a title = 'x > y'><br/>"), ["a", "br"]);
+    }

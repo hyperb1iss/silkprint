@@ -6,12 +6,15 @@
 
 use std::ops::Range;
 
-use super::html::opens_centered;
+use super::html::{is_void, opens_centered, tags};
 use super::model::{Block, Span};
 
 /// Containers open at once. Real documents nest a few deep; anything past this
 /// is treated as if its tag weren't there.
 const MAX_DEPTH: usize = 32;
+
+/// Elements open at once within one HTML block.
+const MAX_OPEN: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Name {
@@ -22,7 +25,19 @@ enum Name {
     Paragraph,
 }
 
-#[derive(Debug, Clone)]
+impl Name {
+    fn of(tag: &str) -> Option<Self> {
+        match tag {
+            "details" => Some(Self::Details),
+            "div" => Some(Self::Div),
+            "center" => Some(Self::Center),
+            "p" => Some(Self::Paragraph),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug)]
 struct Tag {
     name: Name,
     close: bool,
@@ -177,40 +192,52 @@ impl Containers {
 
 /// Container tags in `html` whose other half is somewhere else.
 fn unmatched(html: &str) -> Vec<Tag> {
-    let mut opened: Vec<Tag> = Vec::new();
+    let mut opened: Vec<(String, Range<usize>)> = Vec::new();
     let mut closed: Vec<Tag> = Vec::new();
-    for tag in tags(html) {
-        if !tag.close {
-            if opened.len() < MAX_DEPTH {
-                opened.push(tag);
+    for (at, name, close) in tags(html) {
+        if !close {
+            if is_void(&name) {
+                continue;
             }
-        } else if let Some(at) = opened.iter().rposition(|open| open.name == tag.name) {
+            // HTML lets these go without a closing tag.
+            while opened.last().is_some_and(|(last, _)| ends(&name, last)) {
+                opened.pop();
+            }
+            if opened.len() < MAX_OPEN {
+                opened.push((name, at));
+            }
+        } else if let Some(idx) = opened.iter().rposition(|(open, _)| *open == name) {
             // Whatever sits between the two belongs to them.
-            let start = opened[at].at.start;
-            opened.truncate(at);
+            let start = opened[idx].1.start;
+            opened.truncate(idx);
             while closed.last().is_some_and(|tag| tag.at.start > start) {
                 closed.pop();
             }
-        } else {
-            closed.push(tag);
+        } else if let Some(name) = Name::of(&name) {
+            closed.push(Tag { name, close, at });
         }
     }
-    opened.extend(closed);
-    opened.sort_by_key(|tag| tag.at.start);
-    opened
+    let mut tags = closed;
+    tags.extend(opened.into_iter().filter_map(|(name, at)| {
+        let name = Name::of(&name)?;
+        let close = false;
+        Some(Tag { name, close, at })
+    }));
+    tags.sort_by_key(|tag| tag.at.start);
+    tags
 }
 
-fn tags(html: &str) -> impl Iterator<Item = Tag> + '_ {
-    super::html::tags(html).filter_map(|(at, name, close)| {
-        let name = match name.as_str() {
-            "details" => Name::Details,
-            "div" => Name::Div,
-            "center" => Name::Center,
-            "p" => Name::Paragraph,
-            _ => return None,
-        };
-        Some(Tag { name, close, at })
-    })
+/// Whether an element ends the one it would otherwise be inside of, which may
+/// have no closing tag of its own.
+fn ends(next: &str, last: &str) -> bool {
+    match next {
+        "p" => last == "p",
+        "li" => matches!(last, "li" | "p"),
+        "dd" | "dt" => matches!(last, "dd" | "dt" | "p"),
+        "td" | "th" => matches!(last, "td" | "th" | "p"),
+        "tr" => matches!(last, "tr" | "td" | "th" | "p"),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -330,6 +357,44 @@ mod tests {
         assert_eq!(doc.title.as_deref(), Some("Name"));
         assert_eq!(doc.anchor_block("inner"), Some(2));
         assert_eq!(doc.source_lines, [1, 3, 5, 11]);
+    }
+
+    #[test]
+    fn a_less_than_sign_is_not_a_tag() {
+        assert_eq!(
+            shape("<details><summary>S</summary>when a < b</details>\n\n# Rest"),
+            "d(S: when a < b), #Rest"
+        );
+        assert_eq!(
+            shape("<details><summary>n < 5 isn't enough</summary>\n\nin\n\n</details>\n\nout"),
+            "d(n < 5 isn't enough: in), out"
+        );
+    }
+
+    #[test]
+    fn paragraphs_nobody_closed_end_with_what_holds_them() {
+        assert_eq!(
+            shape("<ul><li><p>one<li><p>two</ul>\n\nout"),
+            "[one | two], out"
+        );
+        assert_eq!(
+            shape("<div align=\"center\"><p>a<p>b</div>\n\nout"),
+            "c(a), c(b), out"
+        );
+        let quote = format!(
+            "{:?}",
+            doc("<blockquote><p>quoted</blockquote>\n\nout").blocks
+        );
+        assert!(quote.starts_with("[Quote("), "{quote}");
+        let items = "<li>item".repeat(400);
+        assert_eq!(
+            shape(&format!(
+                "<ul>{items}</ul><div align=\"center\">\n\nin\n\n</div>\n\nout"
+            ))
+            .rsplit_once("], ")
+            .map(|(_, rest)| rest.to_string()),
+            Some("c(in), out".to_string())
+        );
     }
 
     #[test]
