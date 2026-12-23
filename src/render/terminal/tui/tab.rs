@@ -1034,6 +1034,14 @@ impl TabState {
         }
     }
 
+    /// About where an outline entry is, for a mark on the scrollbar.
+    pub(super) fn rough_outline_line(&self, idx: usize) -> Option<usize> {
+        match (&self.sheets, self.view) {
+            (Some(sheets), View::Pages) => sheets.rough_line(idx),
+            _ => self.outline_line(idx),
+        }
+    }
+
     /// The line an outline entry is drawn on.
     pub(super) fn outline_line(&self, idx: usize) -> Option<usize> {
         let block = self.outline().get(idx)?.block_index;

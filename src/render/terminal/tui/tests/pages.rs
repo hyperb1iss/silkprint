@@ -364,6 +364,9 @@ fn headings_stand_in_for_a_missing_table_of_contents() {
         .map(|item| (item.title.as_str(), item.block_index))
         .collect();
     assert_eq!(outline, [("Apples", 0), ("Oranges", 1), ("Pears", 2)]);
+    // Looking every one of them up takes long in a book of 10,000 pages.
+    let sheets = tab.sheets.as_ref().expect("pages");
+    assert_eq!(sheets.guesses(), 2, "only what is on screen is looked up");
     reader.press("] ]");
     assert_eq!(reader.page(), Some(1));
 }

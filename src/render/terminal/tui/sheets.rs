@@ -5,6 +5,7 @@
 //! them, so search hits and selections outlast zooming. Only drawing and the
 //! mouse deal in cells.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -85,6 +86,12 @@ struct Hits {
     found: BTreeMap<usize, Vec<pages::Match>>,
 }
 
+#[derive(Clone, Copy)]
+enum Depth {
+    Known(f32),
+    Guess(f32),
+}
+
 pub(super) struct Sheets {
     pub(super) doc: PagedDocument,
     /// Tells this document's pictures from any other's.
@@ -95,8 +102,9 @@ pub(super) struct Sheets {
     /// Pictures the text refers to, once it has been read.
     pub(super) figures: Arc<[Figure]>,
     pub(super) outline: Vec<OutlineItem>,
-    /// How far down its page each outline entry points, from 0 to 1.
-    depths: Vec<f32>,
+    /// How far down its page each outline entry points, from 0 to 1. Where
+    /// that's a guess, the title is looked up on the page when it matters.
+    depths: Vec<Cell<Depth>>,
     /// Lines of the text and the places in the pages they are at, both rising.
     ruler: Vec<(f64, f64)>,
     placed: Vec<Placed>,
@@ -119,7 +127,8 @@ impl Sheets {
                     block_index: entry.page,
                 };
                 let height = doc.page_size(entry.page).1.max(1.0);
-                (item, entry.y.map_or(0.0, |y| (y / height).clamp(0.0, 1.0)))
+                let depth = entry.y.map_or(0.0, |y| (y / height).clamp(0.0, 1.0));
+                (item, Cell::new(Depth::Known(depth)))
             })
             .unzip();
         Self {
@@ -235,14 +244,50 @@ impl Sheets {
 
     pub(super) fn entry_line(&self, entry: usize) -> Option<usize> {
         let page = self.outline.get(entry)?.block_index;
-        self.line_at(page, self.depths[entry] * self.doc.page_size(page).1)
+        self.line_at(page, self.depth(entry)? * self.doc.page_size(page).1)
+    }
+
+    /// About where an outline entry is, without looking for it on its page.
+    pub(super) fn rough_line(&self, entry: usize) -> Option<usize> {
+        let page = self.outline.get(entry)?.block_index;
+        let (Depth::Known(depth) | Depth::Guess(depth)) = self.depths.get(entry)?.get();
+        self.line_at(page, depth.clamp(0.0, 1.0) * self.doc.page_size(page).1)
+    }
+
+    #[cfg(test)]
+    pub(super) fn guesses(&self) -> usize {
+        let is_guess = |depth: &&Cell<Depth>| matches!(depth.get(), Depth::Guess(_));
+        self.depths.iter().filter(is_guess).count()
+    }
+
+    fn depth(&self, entry: usize) -> Option<f32> {
+        let depth = self.depths.get(entry)?;
+        let guess = match depth.get() {
+            Depth::Known(depth) => return Some(depth),
+            Depth::Guess(guess) => guess,
+        };
+        let item = self.outline.get(entry)?;
+        let height = self.doc.page_size(item.block_index).1.max(1.0);
+        let hits = self.doc.text(item.block_index).search(&item.title);
+        let title = hits.iter().find_map(|hit| hit.rects.first());
+        let found = title.map_or(guess, |rect| rect.y0 / height).clamp(0.0, 1.0);
+        depth.set(Depth::Known(found));
+        Some(found)
     }
 
     /// The outline entry being read when `top` is the first line on screen:
     /// one that starts in the lines `below` it, or else the last one before.
     pub(super) fn entry_near(&self, top: usize, below: usize) -> Option<usize> {
         let mut before = None;
-        for entry in 0..self.outline.len() {
+        for (entry, item) in self.outline.iter().enumerate() {
+            let page = &self.placed.get(item.block_index)?.lines;
+            if page.end <= top {
+                before = Some(entry);
+                continue;
+            }
+            if page.start > top + below {
+                break;
+            }
             let start = self.entry_line(entry)?;
             if start > top + below {
                 break;
@@ -265,20 +310,12 @@ impl Sheets {
                 continue;
             };
             let (page, share) = self.place_of_line(*line);
-            let height = self.doc.page_size(page).1.max(1.0);
-            // The place is a guess; the title itself is on the page.
-            let hits = self.doc.text(page).search(&heading.title);
-            let depth = hits
-                .iter()
-                .filter_map(|hit| hit.rects.first())
-                .map(|rect| rect.y0 / height)
-                .next()
-                .unwrap_or_else(|| narrow(real(share) / real(WHOLE)));
+            let guess = narrow(real(share) / real(WHOLE));
             self.outline.push(OutlineItem {
                 block_index: page,
                 ..heading.clone()
             });
-            self.depths.push(depth.clamp(0.0, 1.0));
+            self.depths.push(Cell::new(Depth::Guess(guess)));
         }
     }
 
@@ -582,16 +619,17 @@ impl Sheets {
     pub(super) fn align_with_headings(&mut self, doc: &RenderedDoc, last_line: usize) {
         let letters =
             |title: &str| -> String { title.chars().filter(|c| c.is_alphanumeric()).collect() };
-        let mut entries = self.outline.iter().zip(&self.depths);
+        let mut entries = self.outline.iter().zip(0..);
         let mut points = vec![(1.0, 0.0)];
         for heading in &doc.outline {
             let title = letters(&heading.title);
             let mut ahead = entries.clone();
             let found = ahead.find(|(entry, _)| letters(&entry.title) == title);
-            if let (Some((entry, depth)), Some(line)) =
+            if let (Some((entry, number)), Some(line)) =
                 (found, doc.source_lines.get(heading.block_index))
             {
-                points.push((real(*line), real(entry.block_index) + f64::from(*depth)));
+                let depth = f64::from(self.depth(number).unwrap_or(0.0));
+                points.push((real(*line), real(entry.block_index) + depth));
                 entries = ahead;
             }
         }

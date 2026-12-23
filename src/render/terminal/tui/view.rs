@@ -481,7 +481,7 @@ impl App {
         let entries = tab.outline().iter().enumerate();
         for (idx, _) in entries.filter(|(_, item)| item.level <= 2) {
             if tab.view != View::Source
-                && let Some(line) = tab.outline_line(idx)
+                && let Some(line) = tab.rough_outline_line(idx)
             {
                 marks[row_of(line).min(rows - 1)] = ("bar.heading", "\u{2590}");
             }
