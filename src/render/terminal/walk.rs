@@ -244,7 +244,58 @@ impl<'a> Walker<'a, '_> {
 
     fn paragraph(&mut self, node: &'a AstNode<'a>, out: &mut Vec<Block>) {
         let children: Vec<&'a AstNode<'a>> = node.children().collect();
+        for part in self.around_pictures(&children) {
+            self.paragraph_part(part, out);
+        }
+    }
 
+    /// Cuts a paragraph above and below each picture that has a line to itself,
+    /// as one with a caption after a `<br>` does.
+    fn around_pictures<'n>(&self, nodes: &'n [&'a AstNode<'a>]) -> Vec<&'n [&'a AstNode<'a>]> {
+        let lines = hard_lines(nodes);
+        if lines.len() < 2 || !lines.iter().any(|line| self.is_picture(line)) {
+            return vec![nodes];
+        }
+        let mut parts = Vec::new();
+        let mut text: Option<std::ops::Range<usize>> = None;
+        let mut start = 0;
+        for line in lines {
+            // The break after a line belongs to neither part.
+            let range = start..start + line.len();
+            start = range.end + 1;
+            if self.is_picture(line) {
+                parts.extend(text.take().map(|range| trimmed(&nodes[range])));
+                parts.push(trimmed(line));
+            } else {
+                text = Some(text.map_or(range.start, |text| text.start)..range.end);
+            }
+        }
+        parts.extend(text.map(|range| trimmed(&nodes[range])));
+        parts.retain(|part| !part.is_empty());
+        parts
+    }
+
+    /// Whether a line holds nothing but pictures. Badges don't count.
+    fn is_picture(&self, nodes: &[&'a AstNode<'a>]) -> bool {
+        let nodes = trimmed(nodes);
+        if let [node] = nodes {
+            let inner = match &node.data.borrow().value {
+                NodeValue::Link(_) if node.children().count() == 1 => node.first_child(),
+                _ => Some(*node),
+            };
+            if let Some(inner) = inner
+                && let NodeValue::Image(picture) = &inner.data.borrow().value
+            {
+                return super::html::is_raster_src(&self.resolve_reference(&picture.url));
+            }
+        }
+        only_html(nodes).is_some_and(|html| {
+            let blocks = super::html::to_blocks_with_origin(&html, &mut Vec::new(), self.origin);
+            !blocks.is_empty() && blocks.iter().all(|it| matches!(it, Block::Image { .. }))
+        })
+    }
+
+    fn paragraph_part(&mut self, children: &[&'a AstNode<'a>], out: &mut Vec<Block>) {
         // Standalone image: a paragraph whose only child is an image.
         if children.len() == 1
             && let NodeValue::Image(link) = &children[0].data.borrow().value
@@ -261,13 +312,13 @@ impl<'a> Walker<'a, '_> {
 
         // A linked picture alone in a paragraph is still a picture. Badges are
         // rarely raster files, so they stay text.
-        if let Some(block) = self.linked_image(&children) {
+        if let Some(block) = self.linked_image(children) {
             out.push(block);
             return;
         }
 
         // Nothing but tags, such as `<a href="..."><img src="..."></a>`.
-        if let Some(html) = only_html(&children) {
+        if let Some(html) = only_html(children) {
             out.extend(self.html_blocks(&html));
             return;
         }
@@ -284,7 +335,7 @@ impl<'a> Walker<'a, '_> {
             return;
         }
 
-        if let Some(lines) = field_stack(&children) {
+        if let Some(lines) = field_stack(children) {
             let span_lines = lines
                 .iter()
                 .map(|line| self.inlines_of(line))
@@ -296,7 +347,7 @@ impl<'a> Walker<'a, '_> {
             }
         }
 
-        let spans = self.inline_children(node);
+        let spans = self.inlines_of(children);
         if !spans.is_empty() {
             out.push(Block::Paragraph(spans));
         }
@@ -837,6 +888,45 @@ fn inline_html_spans(
     spans
 }
 
+/// The lines of a paragraph as its author broke them, without the breaks. Those
+/// inside of an element don't count, since it would be torn apart.
+fn hard_lines<'n, 'a>(nodes: &'n [&'a AstNode<'a>]) -> Vec<&'n [&'a AstNode<'a>]> {
+    let mut depth = 0_usize;
+    let is_break = |node: &&'a AstNode<'a>| match &node.data.borrow().value {
+        NodeValue::LineBreak => depth == 0,
+        NodeValue::HtmlInline(tag) => {
+            if is_opening_html_tag(tag) {
+                depth += 1;
+            } else if is_closing_html_tag(tag) {
+                depth = depth.saturating_sub(1);
+            }
+            depth == 0 && !is_closing_html_tag(tag) && tag_name(tag.trim()) == "br"
+        }
+        _ => false,
+    };
+    nodes.split(is_break).collect()
+}
+
+/// Without the space at both ends.
+fn trimmed<'n, 'a>(mut nodes: &'n [&'a AstNode<'a>]) -> &'n [&'a AstNode<'a>] {
+    let is_space = |node: &AstNode<'a>| match &node.data.borrow().value {
+        NodeValue::Text(text) => text.trim().is_empty(),
+        NodeValue::SoftBreak | NodeValue::LineBreak => true,
+        _ => false,
+    };
+    while let [first, rest @ ..] = nodes
+        && is_space(first)
+    {
+        nodes = rest;
+    }
+    while let [rest @ .., last] = nodes
+        && is_space(last)
+    {
+        nodes = rest;
+    }
+    nodes
+}
+
 /// The paragraph's HTML when it holds nothing except tags and the space
 /// between them.
 fn only_html<'a>(nodes: &[&'a AstNode<'a>]) -> Option<String> {
@@ -1145,6 +1235,42 @@ mod tests {
         }
         let (badge, _) = walked("[![build](https://ci.dev/badge.svg)](https://ci.dev)");
         assert!(matches!(badge.blocks[0], Block::Paragraph(_)));
+    }
+
+    #[test]
+    fn a_picture_with_a_caption_below_is_a_picture() {
+        for source in [
+            r#"<a href="https://x.dev"><img src="a.png" alt="shot"></a><br>
+<sub>words</sub>"#,
+            "![shot](a.png)  \n*words*",
+            "[![shot](a.png)](https://x.dev)\\\nwords",
+            r#"<img src="a.png" alt="shot"><br/>words"#,
+        ] {
+            let (doc, _) = walked(source);
+            let [Block::Image { src, alt, .. }, Block::Paragraph(spans)] = &doc.blocks[..] else {
+                panic!("{source}: {:?}", doc.blocks);
+            };
+            assert_eq!((src.as_str(), alt.text.as_str()), ("a.png", "shot"));
+            assert_eq!(spans_to_text(spans).trim(), "words");
+        }
+        let (doc, _) = walked("one<br>two<br>![shot](a.png)<br>three<br>four");
+        let texts: Vec<String> = doc
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Paragraph(spans) => Some(spans_to_text(spans)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, ["one\ntwo", "three\nfour"]);
+        for source in [
+            "![build](https://ci.dev/badge.svg)<br>words",
+            "see ![shot](a.png)<br>words",
+            r#"<b>words<br><img src="a.png" alt="shot"></b>"#,
+        ] {
+            let (doc, _) = walked(source);
+            assert!(matches!(&doc.blocks[..], [Block::Paragraph(_)]), "{source}");
+        }
     }
 
     #[test]
