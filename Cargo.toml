@@ -58,6 +58,7 @@ terminal = [
     "dep:ratatui-image",
     "dep:image",
     "dep:open",
+    "dep:base64",
     "dep:opaline",
     "dep:directories",
     "dep:notify",

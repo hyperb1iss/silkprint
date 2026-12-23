@@ -22,9 +22,7 @@ use std::time::{Duration, Instant};
 
 use image::{DynamicImage, GenericImageView, Rgba, RgbaImage, imageops};
 use ratatui::layout::Size;
-use ratatui_image::Resize;
 use ratatui_image::picker::{Picker, ProtocolType};
-use ratatui_image::sliced::SlicedProtocol;
 
 use crate::render::assets::Assets;
 use crate::render::image::PictureSize;
@@ -37,6 +35,7 @@ use crate::render::terminal::palette::{Palette, contrast, luminance};
 use crate::theme::ResolvedTheme;
 
 use super::diagrams::{RasterLimits, SVG_LIMITS, mermaid_image, raster_svg};
+use super::kitty::Picture;
 use super::math::math_image;
 use super::titles::{set_title, title_image};
 
@@ -249,7 +248,7 @@ enum Job {
 
 enum Done {
     Loaded(FigureKey, Result<(DynamicImage, Kind), Option<String>>),
-    Encoded(Slot, Option<SlicedProtocol>),
+    Encoded(Slot, Option<Picture>),
 }
 
 #[derive(Default)]
@@ -325,7 +324,7 @@ pub(super) struct FigureStore {
     shared: Arc<Shared>,
     done: Receiver<Done>,
     pixels: HashMap<FigureKey, Pixels>,
-    encoded: HashMap<Slot, Option<SlicedProtocol>>,
+    encoded: HashMap<Slot, Option<Picture>>,
     /// Encoded slots, least recently drawn first.
     recency: VecDeque<Slot>,
     /// The last encoded version of each band, to show until a newer one with
@@ -571,7 +570,7 @@ impl FigureStore {
         !self.encoded.contains_key(&slot) && !self.pixels.contains_key(&slot.key)
     }
 
-    pub(super) fn protocol(&self, slot: Slot) -> Option<&SlicedProtocol> {
+    pub(super) fn protocol(&self, slot: Slot) -> Option<&Picture> {
         let drawn = self.encoded.get(&slot).or_else(|| {
             let Part::Band { row, .. } = slot.part else {
                 return None;
@@ -850,7 +849,7 @@ fn drawn_size(image: &DynamicImage, slot: Slot, cell: (u32, u32)) -> (u32, u32) 
 
 /// Scale the pixels to the slot and hand them to the terminal protocol. The
 /// canvas is exactly the slot's cells, so the protocol never rescales.
-fn encode(picker: &Picker, slot: Slot, image: &DynamicImage) -> Option<SlicedProtocol> {
+fn encode(picker: &Picker, slot: Slot, image: &DynamicImage) -> Option<Picture> {
     let font = picker.font_size();
     let cell = (u32::from(font.width.max(1)), u32::from(font.height.max(1)));
     let (width, height) = drawn_size(image, slot, cell);
@@ -875,13 +874,7 @@ fn encode(picker: &Picker, slot: Slot, image: &DynamicImage) -> Option<SlicedPro
         let scaled = image.resize_exact(width, height, filter);
         imageops::overlay(&mut canvas, &scaled.to_rgba8(), 0, 0);
     }
-    SlicedProtocol::new_with_resize(
-        picker,
-        canvas.into(),
-        Size::new(slot.cols, slot.rows),
-        Resize::Fit(None),
-    )
-    .ok()
+    Picture::new(picker, canvas, Size::new(slot.cols, slot.rows))
 }
 
 /// The same for a band of a page, painting its marks on the way. Marks are in
@@ -892,7 +885,7 @@ fn encode_band(
     row: u16,
     image: &DynamicImage,
     marks: &[Highlight],
-) -> Option<SlicedProtocol> {
+) -> Option<Picture> {
     let font = picker.font_size();
     let cell = (u32::from(font.width.max(1)), u32::from(font.height.max(1)));
     let width = u32::from(slot.cols) * cell.0;
@@ -937,13 +930,7 @@ fn encode_band(
     let size = (width, u32::from(slot.rows) * cell.1);
     let mut canvas = RgbaImage::from_pixel(size.0, size.1, Rgba([r, g, b, 255]));
     imageops::overlay(&mut canvas, &strip, 0, i64::from(from) - i64::from(top));
-    SlicedProtocol::new_with_resize(
-        picker,
-        canvas.into(),
-        Size::new(slot.cols, slot.rows),
-        Resize::Fit(None),
-    )
-    .ok()
+    Picture::new(picker, canvas, Size::new(slot.cols, slot.rows))
 }
 
 #[allow(

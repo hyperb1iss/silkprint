@@ -3,15 +3,17 @@
 //! With kitty's protocol a picture is made of placeholder characters, one per
 //! cell. Only the first of each row says which row it is, and the others count
 //! on from their left neighbor, so covering one cell would lose the rest of
-//! the row. The picture's data travels in its very first cell, so covering
-//! that one would lose all of it.
+//! the row. The picture's data has to travel in some cell as well, and that
+//! can't be one of its own, which may be covered.
 
 use std::num::NonZeroU16;
 
 use ratatui::buffer::{Buffer, CellDiffOption};
 use ratatui::layout::Rect;
 use ratatui::widgets::Widget as _;
-use ratatui_image::sliced::{SignedPosition, SlicedImage, SlicedProtocol};
+use ratatui_image::sliced::{SignedPosition, SlicedImage};
+
+use super::kitty::{KittyPicture, Picture};
 
 const PLACEHOLDER: char = '\u{10eeee}';
 
@@ -34,13 +36,7 @@ struct Placed {
 
 impl Placeholders {
     /// Draw a picture into `area`, leaving out its first rows.
-    pub(super) fn draw(
-        &mut self,
-        picture: &SlicedProtocol,
-        area: Rect,
-        above: u16,
-        buf: &mut Buffer,
-    ) {
+    pub(super) fn draw(&mut self, picture: &Picture, area: Rect, above: u16, buf: &mut Buffer) {
         let size = picture.size();
         let area = Rect {
             width: area.width.min(size.width),
@@ -50,19 +46,36 @@ impl Placeholders {
         if area.is_empty() {
             return;
         }
-        let up = i16::try_from(above).unwrap_or(i16::MAX);
-        SlicedImage::new(picture, SignedPosition::from((0, -up))).render(area, buf);
-        let first = &mut buf[area.as_position()];
-        let Some(start) = first.symbol().rfind(PLACEHOLDER) else {
+        match picture {
+            Picture::Kitty(picture) => self.place(picture, area, above, buf),
+            Picture::Other(picture) => {
+                let up = i16::try_from(above).unwrap_or(i16::MAX);
+                SlicedImage::new(picture, SignedPosition::from((0, -up))).render(area, buf);
+            }
+        }
+    }
+
+    fn place(&mut self, picture: &KittyPicture, area: Rect, above: u16, buf: &mut Buffer) {
+        self.uploads.push_str(picture.upload().unwrap_or_default());
+        let (Some(first), Some(number)) = (diacritic(0), diacritic(picture.high_bits())) else {
             return;
         };
-        let (upload, symbol) = first.symbol().split_at(start);
-        self.uploads.push_str(upload);
-        let Some(number) = symbol.chars().nth(3) else {
-            return;
-        };
-        let symbol = symbol.to_string();
-        first.set_symbol(&symbol);
+        for y in 0..area.height {
+            // Pictures taller than kitty can count end here.
+            let Some(row) = diacritic(above + y) else {
+                break;
+            };
+            for x in 0..area.width {
+                let cell = &mut buf[(area.x + x, area.y + y)];
+                if x == 0 {
+                    cell.set_symbol(&format!("{PLACEHOLDER}{row}{first}{number}"));
+                } else {
+                    cell.set_char(PLACEHOLDER);
+                }
+                cell.set_fg(picture.color())
+                    .set_diff_option(CellDiffOption::ForcedWidth(NonZeroU16::MIN));
+            }
+        }
         self.placed.push(Placed {
             area,
             above,
@@ -213,17 +226,22 @@ const MARKS: &[(char, char)] = &[
 
 #[cfg(test)]
 mod tests {
-    use image::DynamicImage;
+    use image::RgbaImage;
     use ratatui::layout::Size;
     use ratatui_image::picker::{Picker, ProtocolType};
+    use ratatui_image::sliced::SlicedProtocol;
 
     use super::*;
 
-    fn picture(cols: u16, rows: u16) -> SlicedProtocol {
+    fn kitty() -> Picker {
         let mut picker = Picker::halfblocks();
         picker.set_protocol_type(ProtocolType::Kitty);
-        let image = DynamicImage::new_rgba8(u32::from(cols) * 10, u32::from(rows) * 20);
-        SlicedProtocol::new(&picker, image, Some(Size::new(cols, rows))).expect("a picture")
+        picker
+    }
+
+    fn picture(cols: u16, rows: u16) -> Picture {
+        let canvas = RgbaImage::new(u32::from(cols) * 10, u32::from(rows) * 20);
+        Picture::new(&kitty(), canvas, Size::new(cols, rows)).expect("a picture")
     }
 
     fn marks(symbol: &str) -> Vec<char> {
@@ -275,15 +293,25 @@ mod tests {
     }
 
     #[test]
-    fn marks_match_the_ones_the_library_uses() {
-        let mut buf = Buffer::empty(Rect::new(0, 0, 1, 297));
-        let mut placeholders = Placeholders::default();
-        placeholders.draw(&picture(1, 297), buf.area, 0, &mut buf);
-        for row in 0..297 {
+    fn placeholders_match_the_ones_the_library_makes() {
+        let size = Size::new(3, 297);
+        let screen = Rect::new(0, 0, size.width, size.height);
+        let mut ours = Buffer::empty(screen);
+        Placeholders::default().draw(&picture(3, 297), screen, 0, &mut ours);
+
+        let mut theirs = Buffer::empty(screen);
+        let image = RgbaImage::new(30, 297 * 20).into();
+        let image = SlicedProtocol::new(&kitty(), image, Some(size)).expect("a picture");
+        SlicedImage::new(&image, SignedPosition::from((0, 0))).render(screen, &mut theirs);
+
+        for (ours, theirs) in ours.content().iter().zip(theirs.content()) {
+            let [ours_marks, their_marks] = [ours, theirs].map(|cell| marks(cell.symbol()));
+            assert_eq!(ours_marks.len(), their_marks.len());
             assert_eq!(
-                marks(buf[(0, row)].symbol()).first().copied(),
-                diacritic(row)
+                ours_marks.iter().take(2).collect::<Vec<_>>(),
+                their_marks.iter().take(2).collect::<Vec<_>>(),
             );
+            assert_eq!(ours.diff_option, theirs.diff_option);
         }
         assert_eq!(diacritic(297), None);
     }

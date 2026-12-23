@@ -16,6 +16,7 @@ mod files;
 mod find;
 mod finder;
 mod input;
+mod kitty;
 mod links;
 mod math;
 mod placeholders;
@@ -194,11 +195,6 @@ pub fn run(
 
 fn query_graphics() -> Option<Picker> {
     let options = QueryStdioOptions {
-        // Only kitty itself gets compressed images. Ghostty answers that it
-        // takes them too, but its decompressor (Zig 0.15's std.compress.flate)
-        // runs off the end of its window on fixed Huffman blocks, which is
-        // what fast zlib levels produce, and takes the whole terminal down.
-        kitty_compression: std::env::var("TERM").is_ok_and(|term| term == "xterm-kitty"),
         #[cfg(not(windows))]
         stdio: QueryStdioOptions::stdio_dev_tty().ok(),
         ..QueryStdioOptions::default()
