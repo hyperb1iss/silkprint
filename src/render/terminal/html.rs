@@ -471,6 +471,11 @@ impl Builder<'_> {
         let mut header: Vec<Vec<Span>> = Vec::new();
         let mut rows: Vec<Vec<Vec<Span>>> = Vec::new();
 
+        for caption in node.children().filter(|el| element_name(*el) == "caption") {
+            self.children(caption, Mods::default(), Role::Muted, None);
+            self.flush();
+        }
+
         // Only its own rows: a table in a cell brings its rows itself.
         let sections = node
             .children()
@@ -553,6 +558,7 @@ fn cell_lines(blocks: Vec<Block>, out: &mut Vec<Vec<Span>>) {
                 out.push(summary);
                 cell_lines(body, out);
             }
+            Block::Image { alt, .. } if !alt.text.is_empty() => out.push(vec![alt]),
             _ => {}
         }
     }
@@ -842,6 +848,24 @@ mod tests {
             ),
             "out\nin  ner"
         );
+        assert_eq!(
+            cells(
+                "<table><tr><td><details><summary>more</summary><img src=\"a.png\" alt=\"a cat\"></details></td></tr></table>"
+            ),
+            "more\na cat"
+        );
+    }
+
+    #[test]
+    fn a_caption_goes_above_its_table() {
+        let blocks = to_blocks(
+            "<table><caption>Table 1: <b>speeds</b></caption><tr><td>1</td></tr></table>",
+            &mut Vec::new(),
+        );
+        let [Block::Paragraph(caption), Block::Table(_)] = blocks.as_slice() else {
+            panic!("{blocks:?}");
+        };
+        assert_eq!(spans_text(caption), "Table 1: speeds");
     }
 
     #[test]
