@@ -41,10 +41,11 @@ fn limits(theme: &ResolvedTheme, cell: (u32, u32)) -> RasterLimits {
 }
 
 fn math_svg(source: &str, theme: &ResolvedTheme, font_dirs: &[PathBuf], bg: Rgb) -> Option<String> {
-    if source.len() > MAX_MATH_BYTES || source.contains('$') {
+    if source.len() > MAX_MATH_BYTES {
         return None;
     }
-    let typst_source = math_typst_source(source, theme, font_dirs, bg);
+    let equation = crate::render::math::equation(source, true).ok()?;
+    let typst_source = math_typst_source(&equation, theme, font_dirs, bg);
     compile_svg(&typst_source, theme, font_dirs)
 }
 
@@ -65,7 +66,7 @@ fn compile_svg(typst_source: &str, theme: &ResolvedTheme, font_dirs: &[PathBuf])
 }
 
 fn math_typst_source(
-    source: &str,
+    equation: &str,
     theme: &ResolvedTheme,
     font_dirs: &[PathBuf],
     bg: Rgb,
@@ -76,8 +77,7 @@ fn math_typst_source(
     };
     let bg = rgb_hex(bg);
     let preamble = crate::render::preamble::generate_math_snippet(theme, &options, &bg);
-    let source = source.trim();
-    format!("{preamble}#pad(x: 0.5em, y: 0.25em)[$ {source} $]\n")
+    format!("{preamble}#pad(x: 0.5em, y: 0.25em)[{equation}]\n")
 }
 
 fn rgb_hex(rgb: Rgb) -> String {
@@ -111,6 +111,14 @@ mod tests {
             math_image("E = m c^2", &theme(), &[], Rgb(255, 255, 255), CELL).expect("image");
         assert!(image.width() > 0);
         assert!(image.height() > 0);
+    }
+
+    #[test]
+    fn display_math_cannot_run_code() {
+        for source in ["#str(7919*104729)", "x $ #str(1) $ y", "std.str(1)"] {
+            let image = math_image(source, &theme(), &[], Rgb(255, 255, 255), CELL);
+            assert!(image.is_none(), "{source}");
+        }
     }
 
     #[test]
