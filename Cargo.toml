@@ -7,13 +7,13 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.94"
 authors = ["Stefanie Jane <stef@hyperbliss.tech>"]
-description = "Transform Markdown into stunning PDFs with electric elegance"
+description = "Read Markdown, PDFs, books, and more beautifully in your terminal, and turn them into typeset PDFs"
 readme = "README.md"
 repository = "https://github.com/hyperb1iss/silkprint"
 license = "Apache-2.0"
 default-run = "silkprint"
-keywords = ["markdown", "pdf", "typesetting", "cli", "typography"]
-categories = ["command-line-utilities", "text-processing"]
+keywords = ["markdown", "pdf", "tui", "reader", "epub"]
+categories = ["command-line-utilities", "text-processing", "visualization"]
 
 [lib]
 name = "silkprint"
@@ -252,7 +252,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 maintainer = "Stefanie Jane <stef@hyperbliss.tech>"
 copyright = "2026, silkprint Contributors <https://github.com/hyperb1iss/silkprint>"
 license-file = ["LICENSE", "4"]
-extended-description = "Transform Markdown into stunning PDFs with electric elegance"
+extended-description = "Read Markdown, PDFs, books, and more beautifully in your terminal, and turn them into typeset PDFs"
 depends = "$auto"
 section = "utility"
 priority = "optional"

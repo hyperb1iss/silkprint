@@ -1,31 +1,62 @@
-# SilkPrint — Agent Instructions
+# SilkPrint: Agent Instructions
 
 ## What is this?
 
-Rust CLI that renders Markdown two ways from one themed engine: a **terminal
-reader** (the default for a bare `silkprint <file>`, also `silkprint read`) and
-**PDFs** (`silkprint pdf`, or any PDF flag like `-o`). Both pipelines share the
-comrak parse + theme resolution:
-- PDF: Markdown -> comrak AST -> Typst markup -> World trait compile -> PDF.
-- Terminal: comrak AST -> width-independent `RenderedDoc` (semantic role model)
-  -> ANSI (one-shot) or a ratatui TUI.
+A Rust CLI that opens a document (Markdown, PDF, EPUB, HTML, DOCX, notebooks,
+CSV, JSON, code, images) in one of two ways, in one of 40 themes:
 
-CLI routing is terminal-first: bare `silkprint file.md` reads (TUI in a TTY,
-one-shot ANSI when piped); `-o`/`--check`/`--dump-typst`/`--open` or the `pdf`
-subcommand force PDF. See `cli.rs::pdf_signaled` / `effective_input`.
+- a **terminal reader**, for a bare `silkprint <file>`, `sp <file>`, or
+  `silkprint read`: a TUI in a terminal, plain ANSI when piped
+- a **PDF**, with `silkprint pdf` or any flag that means one (`-o`, `--check`,
+  `--dump-typst`, `--open`)
+
+```
+bytes ─> source/ ─> Markdown + assets ─> comrak AST ─┬─> Typst markup ─> PDF
+     │                                               └─> RenderedDoc ─> ANSI or TUI
+     └─> pages/ (existing PDFs) ─> page images and text, or reflowed Markdown
+```
+
+Neither renderer knows about formats. Whatever isn't a PDF becomes Markdown
+first, so a new format is one converter in `source/` and nothing else.
 
 ## Architecture
 
-- `src/lib.rs` — Public API: `render()`, `render_to_typst()`, `render_to_terminal()`, `run_terminal_tui()`
-- `src/cli.rs` — Clap derive CLI, styled help, `pdf`/`read` subcommands, terminal-first routing
-- `src/main.rs` — Entry point, mode dispatch, miette error handler, tracing setup
-- `src/error.rs` — `SilkprintError` enum (thiserror + miette)
-- `src/warnings.rs` — `SilkprintWarning` + `WarningCollector`
-- `src/render/` — Pipeline orchestration, markdown parsing, Typst emission
-- `src/render/terminal/` — Terminal reader, gated behind the `terminal` feature.
-  See [Terminal reader](#terminal-reader)
-- `src/theme/` — TOML theme parsing, token resolution, WCAG contrast
-- `src/fonts/` — Font loading via rust-embed
+| Path | What it does |
+|:--|:--|
+| `src/lib.rs` | the public API: `render()`, `render_to_typst()`, `render_to_terminal()`, `run_terminal_tui()` |
+| `src/cli.rs` `src/cli_ui.rs` | arguments, which of the two ways they mean (`pdf_signaled`), styled output |
+| `src/main.rs` `src/pdf_mode.rs` `src/reader_mode.rs` | the entry point and the two modes |
+| `src/bin/sp.rs` | `sp`, a small launcher for the `silkprint` next to it |
+| `src/error.rs` `src/warnings.rs` | `SilkprintError`, `SilkprintWarning` |
+| `src/render/document.rs` | opens anything as `Document::Text` or `Document::Pages` |
+| `src/render/source/` | tells formats apart by content (`detect.rs`), converts them to blocks, and writes those as Markdown (`markup.rs`) |
+| `src/render/pages/` | reads PDFs with hayro: page images, text with positions, search, outline, reflow |
+| `src/render/markdown.rs` `html.rs` `preamble.rs` | AST and theme to Typst markup |
+| `src/render/latex.rs` `math.rs` | LaTeX to Typst math, for both renderers |
+| `src/render/mermaid.rs` `mermaid/flowchart.rs` | diagrams; flowcharts are read here, since the library misreads some |
+| `src/render/anchors.rs` | what `#links` within a document can reach |
+| `src/render/paths.rs` `remote.rs` | which files and addresses a document may point at |
+| `src/render/terminal/` | the reader, behind the `terminal` feature |
+| `src/theme/` | theme files, inheritance, color names, contrast |
+| `src/fonts/` | the fonts inside the binary |
+
+## Documents are untrusted
+
+Every file and page could have been made to do harm, and these rules are easy to
+break without noticing:
+
+- Text goes through `layout::sanitize` before it reaches the terminal, and
+  through `error::printable` before it is in an error message. An escape sequence
+  in a file name can rewrite the screen.
+- Everything that Typst gets is escaped (`escape.rs`), and formulas pass
+  `math.rs`, because `#` in one runs code that can read files.
+- Links to files stop at the repository root (`paths.rs`), and a repository at or
+  above home doesn't count. A document from the network never reaches local files.
+- PDFs are read by worker threads with deadlines (`pages/worker.rs`), and other
+  libraries that panic are caught (`panics.rs`).
+- Two grammars send the syntax highlighter into an endless loop. Code goes through
+  `tripwire.rs` before it is highlighted, for PDFs too.
+- Nesting is limited wherever a parser or a renderer recurses.
 
 ## Terminal reader
 
@@ -45,6 +76,8 @@ In the TUI:
   Layout asks `FigureSizes` how many cells one needs and falls back to text until
   that's known. A title's size comes from font metrics, so it never moves the
   page, and its text stays in the lines for search and selection.
+- **PDFs** scroll as sheets (`sheets.rs`): page images with links, search hits, and
+  the selection drawn on top. `p` turns pages into text, and Markdown into pages.
 - **Code colors** arrive from `colors.rs` after the page is up. Coloring must
   never change a block's text or height.
 - **Every key** comes from the table in `actions.rs`, which also feeds the help
@@ -56,88 +89,106 @@ In the TUI:
 
 Rules worth knowing before changing any of it:
 
-- Documents are untrusted. Text goes through `layout::sanitize` before it reaches
-  the terminal, and local links pass `links.rs`, which stops at the repository
-  root. A repository at or above home never counts.
-- Kitty image compression stays off unless `TERM` is `xterm-kitty`. Ghostty says
-  it supports it, then crashes on some of the data.
+- Pictures go to terminals with kitty's protocol as PNG (`kitty.rs`). Raw pixels
+  took half a second for a PDF page on a 4K screen, and compressed ones crash
+  Ghostty.
+- Drawing never waits. What takes time (pages, pictures, colors, files) happens on
+  a worker, and the answer is dropped if the tab has moved on.
+- The terminal is given back in order however the reader ends (`tty.rs`): `q`, a
+  signal, a panic, or a closed window.
 - For how it looks, trust a real terminal over the test backend. The backend
   can't show images or stray cells.
 
 ## Key Dependencies
 
-- comrak 1.4 — Markdown parser (extensions enabled at RUNTIME, not cargo features)
-- typst 0.15 + typst-pdf 0.15 — Direct World trait impl (no typst-as-lib)
-- thiserror + miette — Error handling (no anyhow)
-- serde_yaml_ng — YAML front matter (not serde_yml — RUSTSEC advisory)
-- rust-embed — Font bundling with compression
+- comrak 1.4: the Markdown parser. Extensions are enabled at runtime, not as
+  cargo features
+- typst 0.15: used directly through its `World` trait, without typst-as-lib
+- hayro 0.10: reads and draws existing PDFs
+- ratatui 0.30 with ratatui-image 12: the TUI
+- syntect 5 with two-face: the same grammars in the reader and in PDFs
+- thiserror and miette: errors, no anyhow
+- serde_yaml_ng: front matter (serde_yml has a RUSTSEC advisory)
+- rust-embed: the fonts
 
 ## Build & Test
 
 ```bash
-cargo check          # Type-check
-cargo clippy         # Lint (strict pedantic config)
-cargo test           # Run all tests
-cargo run -- --help  # CLI help
-cargo run -- tests/fixtures/basic.md -o /tmp/test.pdf  # render a PDF
-cargo run -- tests/fixtures/tui-ultimate.md            # read in the terminal
+cargo test --all-features                                # everything
+cargo clippy --all-targets --all-features -- -D warnings # as CI runs it
+cargo +nightly fmt --all
+cargo deny check
+cargo run -- docs/demo.md                                # read in the terminal
+cargo run -- docs/demo.md -o /tmp/demo.pdf               # make a PDF
+docs/gallery.sh                                          # redraw the theme pictures
 ```
 
-The terminal reader is behind the default `terminal` feature;
-`--no-default-features` builds a PDF-only library (keeps `silkprint-wasm` clean).
+Snapshots are in `tests/snapshots`. After a change that is meant to be visible,
+run `INSTA_UPDATE=always cargo test --all-features` and read the diff.
+`tests/terminal.rs` runs the real program in a pseudo-terminal.
+
+`--no-default-features` builds a library that only makes PDFs, and
+`silkprint-wasm` depends on that: check it with
+`cargo check -p silkprint-wasm --target wasm32-unknown-unknown`.
 
 ## Conventions
 
-- Edition 2024, rust-version 1.94
-- `unsafe_code = "forbid"`, `unwrap_used = "deny"`
-- Pedantic clippy lints at warn level
-- thiserror for typed errors, miette for rich diagnostics
-- All comrak extensions enabled at runtime via `Options.extension.*`
-- Colors are two-level resolved within `[colors]` table
-- tmTheme XML served as virtual file at `/__silkprint_theme.tmTheme`
-- PDF metadata via `#set document()` in Typst source, NOT `PdfOptions`
+- Edition 2024, rust-version 1.94. CI lints with the newest stable
+- `unsafe_code = "forbid"`, `unwrap_used = "deny"`, pedantic clippy
+- A comment says what the code can't: a reason, a limit, a surprise
+- Theme colors resolve through two levels of names in `[colors]`
+- The tmTheme for code is served as a virtual file, `/__silkprint_theme.tmTheme`
+- PDF metadata is set in Typst source with `#set document()`, not `PdfOptions`
 
 ## Theme System
 
 40 built-in themes across 8 families. TOML format with 3-layer token hierarchy:
-- Layer 1: Primitives (`[colors]` table — hex values, referenced by name)
-- Layer 2: Semantic sections (`[text]`, `[headings]`, etc. — reference color names)
+- Layer 1: Primitives (`[colors]` table: hex values, referenced by name)
+- Layer 2: Semantic sections (`[text]`, `[headings]`, etc., with color names)
 - Layer 3: Component sections (`[code_block]`, `[table]`, etc.)
 
-Default theme: `silk-light`. Theme files in `themes/<family>/` directories.
+PDFs default to `silkcircuit-dawn`. Without a choice, the reader takes `silk-light`
+or `silk-dark` to match the terminal's background.
+
+[`docs/themes.md`](docs/themes.md) is the guide for people who write themes. It
+leaves out settings that exist but don't do anything in PDFs yet: columns, line
+numbers, language labels and wrapping of code, the leader and entry color of the
+table of contents, the font and first page of page numbers, the style of rules,
+and fallback fonts.
 
 ### Theme Schema (24 sections)
 
-Every theme TOML must define ALL of these sections:
+The built-in themes define all of these. A theme with `extends` only needs what
+differs from its parent:
 
 ```
-[meta]          — name, version, variant (light/dark), description, print_safe, extends
-[colors]        — Primitive hex colors, referenced by name in semantic sections
-[fonts]         — heading, body, mono fonts + weights + fallbacks
-[font_sizes]    — body, small, code, h1-h6
-[page]          — background, margins, paper size, columns
-[text]          — color, line_height, paragraph_gap, justification, spacing_mode
-[headings]      — color, font, line_height, letter_spacing + per-level [headings.h1]-[headings.h6]
-[code_block]    — background, border, padding, line_height, language_label, wrap
-[code_inline]   — background, border_color, border_radius
-[blockquote]    — border, background, text_color, italic
-[table]         — header/row styling, stripe_background, cell_padding
-[horizontal_rule] — color, width, thickness, style
-[links]         — color, underline
-[images]        — max_width, alignment, caption styling
-[list]          — bullet_color, indent, task checkbox colors
-[footnotes]     — separator, text_size, number/backref colors
-[alerts]        — note/tip/important/warning/caution colors, border_width, icons
-[toc]           — title, entry_color, leader_style, indent, max_depth
-[page_numbers]  — enabled, position, format, font, size, color
-[title_page]    — enabled, title/subtitle/author/date/separator styling
-[emphasis]      — strikethrough_color
-[math]          — color
-[highlight]     — fill, fill_opacity, text_color, border_radius
-[description_list] — term_font, term_weight, term_color, indent, spacing
-[syntax]        — background + 16 token types (text, keyword, string, number, function,
-                  type, comment, constant, boolean, operator, property, tag, attribute,
-                  variable, builtin, punctuation, escape) each with color, bold, italic
+[meta]             name, version, variant (light/dark), description, print_safe, extends
+[colors]           Primitive hex colors, referenced by name in semantic sections
+[fonts]            heading, body, mono fonts + weights + fallbacks
+[font_sizes]       body, small, code, h1-h6
+[page]             background, margins, paper size, columns
+[text]             color, line_height, paragraph_gap, justification, spacing_mode
+[headings]         color, font, line_height, letter_spacing + per-level [headings.h1]-[headings.h6]
+[code_block]       background, border, padding, line_height, language_label, wrap
+[code_inline]      background, border_color, border_radius
+[blockquote]       border, background, text_color, italic
+[table]            header/row styling, stripe_background, cell_padding
+[horizontal_rule]  color, width, thickness, style
+[links]            color, underline
+[images]           max_width, alignment, caption styling
+[list]             bullet_color, indent, task checkbox colors
+[footnotes]        separator, text_size, number/backref colors
+[alerts]           note/tip/important/warning/caution colors, border_width, icons
+[toc]              title, entry_color, leader_style, indent, max_depth
+[page_numbers]     enabled, position, format, font, size, color
+[title_page]       enabled, title/subtitle/author/date/separator styling
+[emphasis]         strikethrough_color
+[math]             color
+[highlight]        fill, fill_opacity, text_color, border_radius
+[description_list] term_font, term_weight, term_color, indent, spacing
+[syntax]           background + 17 token types (text, keyword, string, number, function,
+                   type, comment, constant, boolean, operator, property, tag, attribute,
+                   variable, builtin, punctuation, escape) each with color, bold, italic
 ```
 
 ### Theme Registration
@@ -149,9 +200,13 @@ Themes are embedded at compile time in `src/theme/builtin.rs`:
 
 ### Bundled Fonts (only these available)
 
-- **Inter** — Sans-serif, used for headings
-- **Source Serif 4** — Serif, used for body text
-- **JetBrains Mono** — Monospace, used for code
+- **Inter**: sans-serif, for headings
+- **Source Serif 4**: serif, for body text
+- **JetBrains Mono**: monospace, for code
+- **New Computer Modern Math** and **Noto Color Emoji** for formulas and emoji
+
+Typst fakes nothing: a weight or an italic that isn't in `fonts/` silently comes
+out upright or regular, so bundle the file.
 
 System fallbacks: Helvetica Neue, Arial, Georgia, Times New Roman, Fira Code, SF Mono, Cascadia Code
 
