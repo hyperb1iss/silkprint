@@ -938,6 +938,31 @@ mod drawing {
     }
 
     #[test]
+    fn emoji_keep_their_colors_at_night() {
+        let heart = "\u{1F5A4}";
+        let (pdf, _) = crate::render(heart, None, &crate::RenderOptions::default()).expect("a PDF");
+        let doc = open(pdf.bytes);
+        let style = PageStyle {
+            paper: NIGHT,
+            highlights: Vec::new(),
+        };
+        for width in [1_000, 3_000] {
+            let day = doc.render(0, width, &PageStyle::default()).expect("a page");
+            let night = doc.render(0, width, &style).expect("a page");
+            // The other half has the number of the page.
+            let half = (0..night.height() / 2).flat_map(|y| (0..width).map(move |x| (x, y)));
+            let colors = half.map(|(x, y)| (at(&day, x, y), at(&night, x, y)));
+            let paper = at(&day, 0, 0);
+            let drawn: Vec<_> = colors.filter(|(day, _)| *day != paper).collect();
+            let kept = drawn.iter().filter(|(day, night)| day == night).count();
+            assert!(kept * 3 > drawn.len(), "{kept} of {}", drawn.len());
+            // The page around a dark heart was light, and is gone.
+            let rim = drawn.iter().filter(|(_, night)| night[0] > 120).count();
+            assert!(rim * 200 < drawn.len(), "{rim} of {}", drawn.len());
+        }
+    }
+
+    #[test]
     fn ordinary_images_are_drawn() {
         for (filter, data) in [
             ("/Filter /JBIG2Decode", jbig2(8)),

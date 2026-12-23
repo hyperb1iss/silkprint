@@ -129,13 +129,20 @@ pub(super) fn dress(
         foreground,
     } = style.paper
     {
+        let (emoji, images): (Vec<_>, Vec<_>) = images.iter().partition(|area| area.in_text);
+        let window = |area: &ImageArea| Window::new(&area.rect, scale, image);
         let photos: Vec<Window> = images
-            .iter()
-            .map(|area| Window::new(&area.rect, scale, image))
+            .into_iter()
+            .map(window)
             .filter(|window| is_photo(image, window))
             .collect();
         let night = Night::new(background, foreground, paper_of(image));
+        let emoji = lift_emoji(image, emoji.into_iter().map(window), &night);
         recolor(image, &night, &photos);
+        let samples: &mut [u8] = image;
+        for (at, color) in emoji {
+            samples[at..at + 3].copy_from_slice(&color);
+        }
     }
     for highlight in &style.highlights {
         highlight.paint(image, scale);
@@ -212,6 +219,91 @@ fn recolor(image: &mut RgbaImage, night: &Night, photos: &[Window]) {
             x = x.max(to);
         }
     }
+}
+
+/// Emoji the way they look on recolored paper, as samples of the image and
+/// their new colors. They keep their own colors, but their edges fade into the
+/// page around them, so the page has to be taken out of those.
+fn lift_emoji(
+    image: &RgbaImage,
+    windows: impl Iterator<Item = Window>,
+    night: &Night,
+) -> Vec<(usize, [u8; 3])> {
+    // Room for emoji. A picture as large as the page isn't one, and any number
+    // of them may be stacked.
+    let mut left = index(pixels(image.width())) * index(pixels(image.height())) / 4;
+    let mut lifted = Vec::new();
+    for window in windows {
+        if let Some(rest) = left.checked_sub(window.area()) {
+            left = rest;
+            lift(image, &window, night, &mut lifted);
+        }
+    }
+    lifted
+}
+
+fn lift(image: &RgbaImage, window: &Window, night: &Night, lifted: &mut Vec<(usize, [u8; 3])>) {
+    let (width, height) = (window.x1 - window.x0, window.y1 - window.y0);
+    let color = |at: usize| {
+        let [r, g, b, _] = pixel(image, window.x0 + at % width, window.y0 + at / width);
+        [r, g, b].map(f32::from)
+    };
+    let around = |at: usize, reach: usize| {
+        let (x, y) = (at % width, at / width);
+        let rows = y.saturating_sub(reach)..(y + reach + 1).min(height);
+        rows.flat_map(move |row| {
+            let columns = x.saturating_sub(reach)..(x + reach + 1).min(width);
+            columns.map(move |column| row * width + column)
+        })
+    };
+    // Within `reach` of the frame around the emoji.
+    let is_outer = |at: usize, reach: usize| {
+        let (x, y) = (at % width, at / width);
+        x < reach || y < reach || x + reach >= width || y + reach >= height
+    };
+
+    // The page is what reaches in from the frame in one color.
+    let mut open: Vec<usize> = (0..window.area()).filter(|at| is_outer(*at, 1)).collect();
+    let (paper, _) = most_common(open.iter().map(|at| color(*at).map(channel)));
+    let new_paper = night.map(paper).map(f32::from);
+    let paper = paper.map(f32::from);
+    let mut is_paper = vec![false; window.area()];
+    while let Some(at) = open.pop() {
+        if !is_paper[at] && distance(color(at), paper) < 3.0 {
+            is_paper[at] = true;
+            open.extend(around(at, 1));
+        }
+    }
+
+    let row = index(pixels(image.width()));
+    for at in (0..window.area()).filter(|at| !is_paper[*at]) {
+        let touches = |reach| is_outer(at, reach) || around(at, reach).any(|near| is_paper[near]);
+        let mut new = color(at);
+        if touches(2) {
+            // An edge pixel is part page and part emoji. The emoji's part has
+            // the color of the neighbor that is least like the page.
+            let inner = around(at, 1).map(color);
+            let inner = inner.max_by(|a, b| distance(*a, paper).total_cmp(&distance(*b, paper)));
+            let inner = inner.unwrap_or(new);
+            let share = distance(new, paper) / distance(inner, paper).max(1.0);
+            let mixed = mix(paper, inner, share);
+            // Further in, it may just as well be a light part of the emoji.
+            if touches(1) || distance(new, mixed) < 24.0 {
+                new = mix(new_paper, inner, share);
+            }
+        }
+        let (x, y) = (window.x0 + at % width, window.y0 + at / width);
+        lifted.push(((y * row + x) * 4, new.map(channel)));
+    }
+}
+
+fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let [r, g, b] = std::array::from_fn(|i| a[i] - b[i]);
+    (r * r + g * g + b * b).sqrt()
+}
+
+fn mix(from: [f32; 3], to: [f32; 3], share: f32) -> [f32; 3] {
+    std::array::from_fn(|i| from[i] + (to[i] - from[i]) * share)
 }
 
 /// Remembers recently mapped colors. Pages use few, and the mapping is dear.

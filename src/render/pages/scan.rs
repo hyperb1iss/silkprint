@@ -116,6 +116,8 @@ pub(super) struct Face {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct ImageArea {
     pub rect: Rect,
+    /// Drawn by a character, as emoji are.
+    pub in_text: bool,
 }
 
 pub(super) struct Scan {
@@ -734,12 +736,15 @@ impl<'a> Device<'a> for Scanner {
             }
             (Ok(()), Image::Raster(_)) => {}
         }
-        if self.nested == 0 && is_raster {
+        if is_raster {
             let size = kurbo::Size::new(f64::from(pixels(width)), f64::from(pixels(height)));
             let area = rect_from(props.transform.transform_rect_bbox(size.to_rect()));
             if let Some(rect) = self.clip().intersect(&area) {
-                self.images.push(ImageArea { rect });
-                self.mark(rect, Kind::Image);
+                let in_text = self.nested > 0;
+                self.images.push(ImageArea { rect, in_text });
+                if !in_text {
+                    self.mark(rect, Kind::Image);
+                }
             }
         }
     }
