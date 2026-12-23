@@ -57,4 +57,7 @@ wildcards = "deny"
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-allow-git = []
+# The browser build's copy; see the wasm32 dependencies in Cargo.toml.
+allow-git = [
+    "https://github.com/1jehuang/mermaid-rs-renderer",
+]

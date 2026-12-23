@@ -106,6 +106,8 @@ jobs:
             --enable-sign-ext --enable-mutable-globals --enable-bulk-memory \
             --enable-nontrapping-float-to-int --enable-multivalue --enable-reference-types \
             wasm-out/silkprint_wasm_bg.wasm -o wasm-out/silkprint_wasm_bg.wasm
+      - name: Render through the module
+        run: node silkprint-wasm/tests/smoke.mjs wasm-out
       - uses: actions/upload-artifact@v7
         with:
           name: wasm

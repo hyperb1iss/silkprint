@@ -6,6 +6,9 @@
 
 use std::collections::HashMap;
 
+#[cfg(target_arch = "wasm32")]
+use mermaid_wasm as mermaid_rs_renderer;
+
 use mermaid_rs_renderer::{compute_layout, parse_mermaid, render_svg};
 
 use crate::theme::ResolvedTheme;
