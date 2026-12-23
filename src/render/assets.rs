@@ -4,7 +4,7 @@
 //! have no files on disk to point at, so the converted Markdown refers to them
 //! as `asset:<key>` and the bytes travel alongside it in an [`Assets`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
@@ -16,6 +16,9 @@ pub const ASSET_SCHEME: &str = "asset:";
 #[derive(Clone, Default)]
 pub struct Assets {
     files: Arc<BTreeMap<String, Arc<[u8]>>>,
+    /// How many files asked for each name, so that the next one doesn't have to
+    /// try all the numbers that are taken.
+    repeats: HashMap<String, usize>,
 }
 
 impl Assets {
@@ -26,9 +29,9 @@ impl Assets {
     pub fn insert(&mut self, name: &str, bytes: impl Into<Arc<[u8]>>) -> String {
         let name = sanitize_key(name);
         let mut key = name.clone();
-        let mut suffix = 1_usize;
         while self.files.contains_key(&key) {
-            suffix += 1;
+            let suffix = self.repeats.entry(name.clone()).or_insert(1);
+            *suffix += 1;
             key = match name.rsplit_once('.') {
                 Some((stem, ext)) => format!("{stem}-{suffix}.{ext}"),
                 None => format!("{name}-{suffix}"),
@@ -147,6 +150,18 @@ mod tests {
         assert_ne!(first, second);
         assert_eq!(second, "asset:a-b-2.png");
         assert_eq!(assets.len(), 2);
+    }
+
+    #[test]
+    fn many_files_can_ask_for_one_name() {
+        let mut assets = Assets::default();
+        assets.insert("a-3.png", vec![]);
+        let urls: Vec<String> = (0..100_000)
+            .map(|_| assets.insert("a.png", vec![]))
+            .collect();
+
+        assert_eq!(urls[..3], ["asset:a.png", "asset:a-2.png", "asset:a-4.png"]);
+        assert_eq!(assets.len(), 100_001);
     }
 
     #[test]
