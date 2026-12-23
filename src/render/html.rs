@@ -148,17 +148,10 @@ fn emit_element(
         "a" => links::emit(node, el, out, images, warnings),
 
         // ─── Inline formatting ───────────────────────────────────
-        "strong" | "b" => {
-            out.push('*');
-            emit_children(node, out, images, warnings, ctx);
-            out.push('*');
-        }
-
-        "em" | "i" => {
-            out.push('_');
-            emit_children(node, out, images, warnings, ctx);
-            out.push('_');
-        }
+        "strong" | "b" => emit_call("strong", node, out, images, warnings, ctx),
+        "em" | "i" => emit_call("emph", node, out, images, warnings, ctx),
+        "sub" => emit_call("sub", node, out, images, warnings, ctx),
+        "sup" => emit_call("super", node, out, images, warnings, ctx),
 
         "code" => {
             let mut literal = String::new();
@@ -166,21 +159,9 @@ fn emit_element(
             out.push_str(&typst_inline_code(&literal));
         }
 
-        "sub" => {
-            out.push_str("#sub[");
-            emit_children(node, out, images, warnings, ctx);
-            out.push(']');
-        }
-
-        "sup" => {
-            out.push_str("#super[");
-            emit_children(node, out, images, warnings, ctx);
-            out.push(']');
-        }
-
         // ─── Line break ─────────────────────────────────────────
         "br" => {
-            out.push_str("#linebreak()\n");
+            out.push_str("#linebreak();\n");
         }
 
         // ─── Horizontal rule ────────────────────────────────────
@@ -300,6 +281,22 @@ fn emit_list(
     }
 }
 
+/// Emit an element as a call to a Typst function.
+///
+/// The semicolon ends the call, so that text right after it stays text.
+fn emit_call(
+    func: &str,
+    node: NodeRef<'_, Node>,
+    out: &mut String,
+    images: &PreparedImages,
+    warnings: &mut WarningCollector,
+    ctx: Context,
+) {
+    let _ = write!(out, "#{func}[");
+    emit_children(node, out, images, warnings, ctx);
+    out.push_str("];");
+}
+
 // ─── Shared Helpers ──────────────────────────────────────────────────
 
 /// Emit all children of a node into the output buffer.
@@ -333,7 +330,7 @@ fn collect_text(node: NodeRef<'_, Node>, out: &mut String) {
 /// headers like `<h1><br>Title<br></h1>`). These produce explicit line breaks that
 /// look terrible inside Typst headings. We strip them and collapse runs of whitespace.
 fn clean_heading_content(s: &str) -> String {
-    s.replace("#linebreak()", " ")
+    s.replace("#linebreak();", " ")
         .replace('\n', " ")
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -395,7 +392,7 @@ mod tests {
         );
         assert!(result.contains("#table("), "got: {result}");
         assert!(result.contains("columns: 2"), "got: {result}");
-        assert!(result.contains("[*A*]"), "got: {result}");
+        assert!(result.contains("[#strong[A];]"), "got: {result}");
     }
 
     #[test]
@@ -407,7 +404,7 @@ mod tests {
             &mut w,
         );
         assert!(result.contains("#table("), "got: {result}");
-        assert!(result.contains("[*H*]"), "got: {result}");
+        assert!(result.contains("[#strong[H];]"), "got: {result}");
         assert!(result.contains("[D]"), "got: {result}");
     }
 
@@ -465,21 +462,21 @@ mod tests {
     fn test_strong() {
         let mut w = WarningCollector::new();
         let result = emit_html_inline("<strong>bold</strong>", &images(), &mut w);
-        assert!(result.contains("*bold*"), "got: {result}");
+        assert!(result.contains("#strong[bold];"), "got: {result}");
     }
 
     #[test]
     fn test_bold_tag() {
         let mut w = WarningCollector::new();
         let result = emit_html_inline("<b>bold</b>", &images(), &mut w);
-        assert!(result.contains("*bold*"), "got: {result}");
+        assert!(result.contains("#strong[bold];"), "got: {result}");
     }
 
     #[test]
     fn test_emphasis() {
         let mut w = WarningCollector::new();
         let result = emit_html_inline("<em>italic</em>", &images(), &mut w);
-        assert!(result.contains("_italic_"), "got: {result}");
+        assert!(result.contains("#emph[italic];"), "got: {result}");
     }
 
     #[test]
@@ -568,7 +565,10 @@ mod tests {
     fn test_nested_inline() {
         let mut w = WarningCollector::new();
         let result = emit_html_inline("<strong><em>bold italic</em></strong>", &images(), &mut w);
-        assert!(result.contains("*_bold italic_*"), "got: {result}");
+        assert!(
+            result.contains("#strong[#emph[bold italic];];"),
+            "got: {result}"
+        );
     }
 
     #[test]

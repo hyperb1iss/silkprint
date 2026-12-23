@@ -122,3 +122,42 @@ fn a_formula_that_runs_code_is_shown_as_source() {
         "{warnings:?}"
     );
 }
+
+/// Bodies that used to fail to compile, with the text the page must show.
+const ODD_ELEMENTS: &[(&str, &str)] = &[
+    ("H<sub>2</sub>(g)", "H2(g)"),
+    ("- [ ] (optional) step", "(optional) step"),
+    ("and/**or**", "and/or"),
+    ("a `b` <b>c</b> d", "a b c d"),
+    ("[link]() text", "link text"),
+    ("<a name=\"top\"></a>\n\nbody", "body"),
+    ("[[ ]] and [[a|b]]", "and b"),
+    ("Two\nlines\n===", "Two lines"),
+];
+
+#[test]
+fn odd_elements_never_cost_the_document() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    // Text comes back out of a PDF with spaces wherever the size changes.
+    let squeezed = |text: &str| text.split_whitespace().collect::<String>();
+    let mut failures = Vec::new();
+    for (body, expected) in ODD_ELEMENTS {
+        match render_text(body, dir.path()) {
+            Ok((text, _)) if squeezed(&text).contains(&squeezed(expected)) => {}
+            Ok((text, _)) => failures.push(format!("{body:?} printed {text:?}")),
+            Err(error) => failures.push(format!("{body:?} lost the document: {error}")),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    let long = format!("[link](https://example.com/{}) text", "x".repeat(8000));
+    let (text, warnings) = render_text(&long, dir.path()).expect("a long address is not fatal");
+    assert!(text.contains("link text"), "{text:?}");
+    assert!(
+        matches!(
+            warnings[..],
+            [SilkprintWarning::LinkValidationFailed { .. }]
+        ),
+        "{warnings:?}"
+    );
+}

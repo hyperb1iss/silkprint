@@ -205,12 +205,12 @@ expression: typst
 
 = Hello, SilkPrint!
 
-This is a *basic* test document that exercises the core rendering pipeline.
+This is a #strong[basic]; test document that exercises the core rendering pipeline.
 
 == Text Formatting
 
-Here's some _italic_, *bold*, and _*bold italic*_ text.
-You can also use #strike[strikethrough] and `inline code`.
+Here's some #emph[italic];, #strong[bold];, and #emph[#strong[bold italic];]; text.
+You can also use #strike[strikethrough]; and `inline code`\.
 
 == Lists
 
@@ -249,7 +249,7 @@ It can span multiple lines.
 
 == Links
 
-Visit #link("https://github.com/example/silkprint")[SilkPrint] for more.
+Visit #link("https://github.com/example/silkprint")[SilkPrint]; for more.
 
 == Table
 
@@ -268,4 +268,4 @@ Visit #link("https://github.com/example/silkprint")[SilkPrint] for more.
 
 #line(length: 100%)
 
-_That's all for the basic test!_
+#emph[That's all for the basic test!];

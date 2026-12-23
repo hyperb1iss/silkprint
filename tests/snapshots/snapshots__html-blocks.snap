@@ -198,8 +198,8 @@ expression: typst
 == HTML Table
 #table(
   columns: 2,
-  [*Feature*],
-  [*Status*],
+  [#strong[Feature];],
+  [#strong[Status];],
   [Parsing],
   [Done],
   [Rendering],
@@ -208,24 +208,24 @@ expression: typst
 
 
 == Links and Inline Formatting
-Visit #link("https://example.com")[our site] for details.
+Visit #link("https://example.com")[our site]; for details.
 
-This has *bold* and _italic_ text.
+This has #strong[bold]; and #emph[italic]; text.
 
 
 == Line Break and Horizontal Rule
-Line one#linebreak()
+Line one#linebreak();
 Line two
 
 #line(length: 100%)
 
 
 == Subscript and Superscript
-H#sub[2]O is water. E=mc#super[2] is famous.
+H#sub[2];O is water. E=mc#super[2]; is famous.
 
 
 == Remote Image (should show placeholder)
-#block(width: 80%, inset: 12pt, stroke: 0.5pt + luma(180), radius: 4pt)[#align(center)[#text(size: 0.85em, fill: luma(120))[\[image: Build Status\]]]]
+#block(width: 80%, inset: 12pt, stroke: 0.5pt + luma(180), radius: 4pt)[#align(center)[#text(size: 0.85em, fill: luma(120))[\[image: Build Status\]]]];
 
 == Inline Code
 Use the `silkprint` command to render.
@@ -233,7 +233,7 @@ Use the `silkprint` command to render.
 
 == Nested Structure
 #align(center)[
-*Important Notice*
+#strong[Important Notice];
 
 Please read carefully.
 

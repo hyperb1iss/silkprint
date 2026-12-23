@@ -97,7 +97,7 @@ fn emit_row(
                 let align = parse_alignment(el);
 
                 let formatted = if tag == "th" {
-                    format!("*{}*", cell_content.trim())
+                    format!("#strong[{}];", cell_content.trim())
                 } else {
                     cell_content.trim().to_string()
                 };

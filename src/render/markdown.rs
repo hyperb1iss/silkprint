@@ -8,7 +8,9 @@ use typst::syntax::is_ident;
 use crate::theme::ResolvedTheme;
 use crate::warnings::{SilkprintWarning, WarningCollector};
 
-use super::escape::{escape_typst_content, escape_typst_string, typst_inline_code};
+use super::escape::{
+    escape_typst_content, escape_typst_string, typst_inline_code, typst_link_target,
+};
 use super::image::PreparedImages;
 use super::mermaid::Diagrams;
 use super::semantics::{
@@ -566,11 +568,6 @@ fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
 
         // ─── Text ────────────────────────────────────────────────
         ExtractedNode::Text(text) => {
-            // `#super[2]` followed by `(` or `.` would parse as a call or a
-            // field access, and a `;` would be swallowed as its terminator.
-            if ctx.out.ends_with([']', ')']) && text.starts_with(['(', '.', ';']) {
-                ctx.push("\\");
-            }
             let escaped = escape_typst_content(&text);
             ctx.push(&escaped);
         }
@@ -580,53 +577,36 @@ fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
         // to a single newline, which Typst treats as whitespace. Hard breaks
         // from stacked-field paragraphs are handled inline by
         // `emit_paragraph_contents` instead of routing through this arm.
-        ExtractedNode::SoftBreak => ctx.push("\n"),
+        ExtractedNode::SoftBreak => ctx.push(line_end(node)),
 
         // ─── Hard break ──────────────────────────────────────────
         ExtractedNode::LineBreak => {
-            ctx.push(" #linebreak()\n");
+            ctx.push(" #linebreak();");
+            ctx.push(line_end(node));
         }
 
         // ─── Strong (bold) ───────────────────────────────────────
-        ExtractedNode::Strong => emit_emphasis(node, ctx, '*', "strong"),
+        ExtractedNode::Strong => emit_call(node, ctx, "strong"),
 
         // ─── Emphasis (italic) ───────────────────────────────────
-        ExtractedNode::Emph => emit_emphasis(node, ctx, '_', "emph"),
+        ExtractedNode::Emph => emit_call(node, ctx, "emph"),
 
         // ─── Strikethrough / spoilered text ────────────────────────
         ExtractedNode::Strikethrough | ExtractedNode::SpoileredText => {
-            ctx.push("#strike[");
-            emit_children(node, ctx);
-            ctx.push("]");
+            emit_call(node, ctx, "strike");
         }
 
         // ─── Underline ───────────────────────────────────────────
-        ExtractedNode::Underline => {
-            ctx.push("#underline[");
-            emit_children(node, ctx);
-            ctx.push("]");
-        }
+        ExtractedNode::Underline => emit_call(node, ctx, "underline"),
 
         // ─── Superscript ─────────────────────────────────────────
-        ExtractedNode::Superscript => {
-            ctx.push("#super[");
-            emit_children(node, ctx);
-            ctx.push("]");
-        }
+        ExtractedNode::Superscript => emit_call(node, ctx, "super"),
 
         // ─── Subscript / subtext ───────────────────────────────────
-        ExtractedNode::Subscript | ExtractedNode::Subtext => {
-            ctx.push("#sub[");
-            emit_children(node, ctx);
-            ctx.push("]");
-        }
+        ExtractedNode::Subscript | ExtractedNode::Subtext => emit_call(node, ctx, "sub"),
 
         // ─── Highlight / mark ────────────────────────────────────
-        ExtractedNode::Highlight => {
-            ctx.push("#highlight[");
-            emit_children(node, ctx);
-            ctx.push("]");
-        }
+        ExtractedNode::Highlight => emit_call(node, ctx, "highlight"),
 
         // ─── Inline code ─────────────────────────────────────────
         ExtractedNode::Code { literal } => {
@@ -661,7 +641,7 @@ fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
                     }
                     ctx.push(")\n");
                 } else {
-                    let _ = write!(ctx.out, "#box(image(\"{escaped_path}\", height: 1.1em))");
+                    let _ = write!(ctx.out, "#box(image(\"{escaped_path}\", height: 1.1em));");
                 }
             } else {
                 let label = if caption.is_empty() { &url } else { &caption };
@@ -727,15 +707,10 @@ fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
             ctx.push(&typst);
         }
 
-        // ─── HTML inline → entity decode or convert ─────────────
-        ExtractedNode::HtmlInline(html_str) => {
-            if html_str.starts_with('<') && html_str.len() > 1 {
-                let typst = super::html::emit_html_inline(&html_str, ctx.images, ctx.warnings);
-                ctx.push(&typst);
-            } else {
-                let decoded = decode_html_entity(&html_str);
-                ctx.push(&decoded);
-            }
+        // ─── HTML inline → convert to Typst ─────────────────────
+        ExtractedNode::HtmlInline(html) => {
+            let typst = super::html::emit_html_inline(&html, ctx.images, ctx.warnings);
+            ctx.push(&typst);
         }
 
         // ─── Table ───────────────────────────────────────────────
@@ -807,9 +782,9 @@ fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
         // ─── Footnote reference ──────────────────────────────────
         ExtractedNode::FootnoteReference { name } => {
             if let Some(content) = ctx.footnotes.get(name.as_str()).cloned() {
-                let _ = write!(ctx.out, "#footnote[{}]", content.trim());
+                let _ = write!(ctx.out, "#footnote[{}];", content.trim());
             } else {
-                let _ = write!(ctx.out, "#super[{}]", escape_typst_content(&name));
+                let _ = write!(ctx.out, "#super[{}];", escape_typst_content(&name));
                 ctx.warnings
                     .push(SilkprintWarning::FootnoteNotFound { name: name.clone() });
             }
@@ -830,7 +805,7 @@ fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
             ctx.push("  width: 100%,\n");
             ctx.push(")[\n");
             let title = escape_typst_content(&title);
-            let _ = writeln!(ctx.out, "  *{icon} {title}* \\");
+            let _ = writeln!(ctx.out, "  #strong[{icon} {title}]; \\");
             emit_children(node, ctx);
             ctx.push("]\n");
         }
@@ -906,33 +881,42 @@ fn emit_code_block(ctx: &mut EmitContext<'_>, lang: &str, literal: &str) {
 }
 
 fn emit_link<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>, url: &str) {
-    if let Some(label) = ctx.anchors.target(url) {
-        let _ = write!(ctx.out, "#link(<{label}>)[");
-    } else {
-        let _ = write!(ctx.out, "#link(\"{}\")[", escape_typst_string(url));
+    let target = match ctx.anchors.target(url) {
+        Some(label) => Ok(format!("<{label}>")),
+        None => typst_link_target(url),
+    };
+    match target {
+        Ok(target) => emit_call(node, ctx, &format!("link({target})")),
+        Err(message) => {
+            let mut text = String::new();
+            collect_text(node, &mut text);
+            ctx.warnings.push(SilkprintWarning::LinkValidationFailed {
+                target: text,
+                message: message.to_string(),
+            });
+            emit_children(node, ctx);
+        }
     }
-    emit_children(node, ctx);
-    ctx.push("]");
 }
 
-/// Emit bold or italic content.
+/// Emit a node's children as the content of a Typst function.
 ///
-/// Typst treats `*` and `_` between two word characters as literal text, so
-/// emphasis that touches a word uses the function form instead.
-fn emit_emphasis<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>, marker: char, func: &str) {
-    let touches_word = ctx.out.ends_with(char::is_alphanumeric)
-        || node.next_sibling().is_some_and(|next| {
-            matches!(extract_node(next), ExtractedNode::Text(text) if text.starts_with(char::is_alphanumeric))
-        });
-    if touches_word {
-        let _ = write!(ctx.out, "#{func}[");
-        emit_children(node, ctx);
-        ctx.push("]");
-    } else {
-        ctx.out.push(marker);
-        emit_children(node, ctx);
-        ctx.out.push(marker);
-    }
+/// The semicolon ends the call. Without it, text like `(a)` or `.b` right
+/// after the bracket would be parsed as more code. The shorthands `*` and `_`
+/// are avoided because their meaning depends on the characters around them.
+fn emit_call<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>, func: &str) {
+    let _ = write!(ctx.out, "#{func}[");
+    emit_children(node, ctx);
+    ctx.push("];");
+}
+
+/// What a line break in the source becomes. In a Typst heading a newline would
+/// push the rest of the title into the body.
+fn line_end(node: &AstNode<'_>) -> &'static str {
+    let in_heading = node
+        .parent()
+        .is_some_and(|parent| matches!(parent.data.borrow().value, NodeValue::Heading(_)));
+    if in_heading { " " } else { "\n" }
 }
 
 /// Emit all children of a node, with inline HTML accumulation.
@@ -967,9 +951,7 @@ fn emit_children<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
                         }
                         // Self-closing tags don't change depth
                     }
-                    ExtractedNode::Text(ref t) => {
-                        buf.push_str(t);
-                    }
+                    ExtractedNode::Text(ref t) => buf.push_str(&escape_html_text(t)),
                     _ => {
                         // Non-HTML/text node breaks accumulation
                         break;
@@ -1010,7 +992,7 @@ fn emit_paragraph_contents<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>)
     for (index, line) in lines.iter().enumerate() {
         if index > 0 {
             if line_starts_with_field_label(line) {
-                ctx.push(" #linebreak()\n");
+                ctx.push(" #linebreak();\n");
             } else {
                 // Wrapped continuation of the previous label — emit a
                 // single space so the tokens flow naturally.
@@ -1196,7 +1178,7 @@ fn render_task_item_body<'a>(
     }
 
     format!(
-        "#silkprint-task-marker({checked})#h(0.2em){body}",
+        "#silkprint-task-marker({checked});#h(0.2em);{body}",
         checked = if checked { "true" } else { "false" }
     )
 }
@@ -1464,7 +1446,7 @@ fn emit_image_placeholder(ctx: &mut EmitContext<'_>, label: &str, standalone: bo
         );
         ctx.push("]\n]\n");
     } else {
-        let _ = write!(ctx.out, "[{escaped}]");
+        let _ = write!(ctx.out, "\\[{escaped}\\]");
     }
 }
 
@@ -1521,42 +1503,11 @@ fn backtick_fence(content: &str) -> String {
     "`".repeat(count)
 }
 
-/// Decode common HTML entities to literal characters.
-fn decode_html_entity(s: &str) -> String {
-    match s {
-        "&amp;" => "&".to_string(),
-        "&lt;" => "<".to_string(),
-        "&gt;" => ">".to_string(),
-        "&quot;" => "\"".to_string(),
-        "&#39;" | "&apos;" => "'".to_string(),
-        "&nbsp;" => "\u{00A0}".to_string(),
-        "&mdash;" => "\u{2014}".to_string(),
-        "&ndash;" => "\u{2013}".to_string(),
-        "&hellip;" => "\u{2026}".to_string(),
-        "&laquo;" => "\u{00AB}".to_string(),
-        "&raquo;" => "\u{00BB}".to_string(),
-        "&copy;" => "\u{00A9}".to_string(),
-        "&reg;" => "\u{00AE}".to_string(),
-        "&trade;" => "\u{2122}".to_string(),
-        "&times;" => "\u{00D7}".to_string(),
-        "&divide;" => "\u{00F7}".to_string(),
-        _ => {
-            // Try numeric entities: &#123; or &#x1F4A9;
-            if let Some(stripped) = s.strip_prefix("&#x").and_then(|s| s.strip_suffix(';'))
-                && let Ok(code) = u32::from_str_radix(stripped, 16)
-                && let Some(c) = char::from_u32(code)
-            {
-                return c.to_string();
-            }
-            if let Some(stripped) = s.strip_prefix("&#").and_then(|s| s.strip_suffix(';'))
-                && let Ok(code) = stripped.parse::<u32>()
-                && let Some(c) = char::from_u32(code)
-            {
-                return c.to_string();
-            }
-            escape_typst_content(s)
-        }
-    }
+/// Escape text that joins raw HTML, so that `&lt;b&gt;` stays text.
+fn escape_html_text(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// Get icon and color field name for an alert type.
@@ -1604,6 +1555,8 @@ fn check_code_block_language(info: &str, warnings: &mut WarningCollector) {
 
 #[cfg(test)]
 mod tests {
+    use typst::syntax::{SyntaxKind, SyntaxNode};
+
     use super::*;
 
     #[test]
@@ -1681,14 +1634,14 @@ mod tests {
 
     #[test]
     fn emphasis_inside_a_word_uses_the_function_form() {
-        assert!(typst("un**believ**able").contains("un#strong[believ]able"));
-        assert!(typst("a **b** c").contains("a *b* c"));
+        assert!(typst("un**believ**able").contains("un#strong[believ];able"));
+        assert!(typst("a **b** c").contains("a #strong[b]; c"));
     }
 
     #[test]
     fn text_after_a_function_call_is_not_an_argument() {
-        assert!(typst("x^2^(y)").contains("#super[2]\\(y)"));
-        assert!(typst("x^2^; z").contains("#super[2]\\; z"));
+        assert!(typst("x^2^(y)").contains("#super[2];(y)"));
+        assert!(typst("x^2^; z").contains("#super[2];; z"));
     }
 
     #[test]
@@ -1788,12 +1741,17 @@ mod tests {
     }
 
     fn emit(markdown: &str) -> String {
+        emit_with_warnings(markdown).0
+    }
+
+    fn emit_with_warnings(markdown: &str) -> (String, Vec<SilkprintWarning>) {
         let arena = comrak::Arena::new();
         let root = parse(&arena, markdown);
         let theme = test_theme();
         let images = PreparedImages::as_written(&["pic.png"]);
         let mut warnings = WarningCollector::new();
-        emit_typst(root, &theme, &images, &Fonts::load(&[]), &mut warnings).0
+        let (markup, _) = emit_typst(root, &theme, &images, &Fonts::load(&[]), &mut warnings);
+        (markup, warnings.into_warnings())
     }
 
     #[test]
@@ -1831,13 +1789,13 @@ mod tests {
     #[test]
     fn emit_bold() {
         let result = emit("**bold text**");
-        assert!(result.contains("*bold text*"));
+        assert!(result.contains("#strong[bold text];"));
     }
 
     #[test]
     fn emit_italic() {
         let result = emit("*italic text*");
-        assert!(result.contains("_italic text_"));
+        assert!(result.contains("#emph[italic text];"));
     }
 
     #[test]
@@ -1849,8 +1807,8 @@ mod tests {
     #[test]
     fn emit_subscript_from_single_tildes() {
         let result = emit("H~2~O and ~**bold**~ and ~~gone~~");
-        assert!(result.contains("H#sub[2]O"), "got: {result}");
-        assert!(result.contains("#sub[*bold*]"), "got: {result}");
+        assert!(result.contains("H#sub[2];O"), "got: {result}");
+        assert!(result.contains("#sub[#strong[bold];];"), "got: {result}");
         assert!(result.contains("#strike[gone]"), "got: {result}");
     }
 
@@ -1859,14 +1817,17 @@ mod tests {
         let result = emit("Runs in ~5 ms (~9 ms peak), or **~72 characters** a line.");
         assert!(!result.contains("#sub"), "got: {result}");
         assert!(result.contains("(\\~9 ms peak)"), "got: {result}");
-        assert!(result.contains("*\\~72 characters*"), "got: {result}");
+        assert!(
+            result.contains("#strong[\\~72 characters];"),
+            "got: {result}"
+        );
     }
 
     #[test]
     fn emit_footnote_referenced_from_another_footnote() {
         let result = emit("One[^a].\n\n[^a]: Outer[^b].\n[^b]: Inner.\n");
         assert!(
-            result.contains("One#footnote[Outer#footnote[Inner.]\\.]\\."),
+            result.contains("One#footnote[Outer#footnote[Inner.];\\.];\\."),
             "got: {result}"
         );
     }
@@ -1875,7 +1836,7 @@ mod tests {
     fn emit_cyclic_footnotes_terminates() {
         let result = emit("One[^a].\n\n[^a]: Outer[^b].\n[^b]: Back[^a].\n");
         assert!(
-            result.contains("One#footnote[Outer#footnote[Back#super[a]\\.]\\.]\\."),
+            result.contains("One#footnote[Outer#footnote[Back#super[a];\\.];\\.];\\."),
             "got: {result}"
         );
     }
@@ -2007,7 +1968,7 @@ mod tests {
         );
         assert!(
             result.contains(
-                "*Repo:* Example #linebreak()\n*Section:* Apps -\\> networking/infra #linebreak()\n*Format:*"
+                "#strong[Repo:]; Example #linebreak();\n#strong[Section:]; Apps -\\> networking/infra #linebreak();\n#strong[Format:];"
             )
         );
     }
@@ -2016,7 +1977,7 @@ mod tests {
     fn emit_tight_list_field_stack_preserves_soft_breaks() {
         let result = emit("- **Repo:** Example\n  **Section:** Apps");
         assert!(result.contains(
-            "#list(\n  [#block(width: 100%)[\n#set par(justify: false)\n*Repo:* Example #linebreak()\n*Section:* Apps\n]],"
+            "#list(\n  [#block(width: 100%)[\n#set par(justify: false)\n#strong[Repo:]; Example #linebreak();\n#strong[Section:]; Apps\n]],"
         ));
     }
 
@@ -2036,7 +1997,7 @@ mod tests {
         assert!(result.contains("#block(width: 100%)["), "got: {result}");
         assert!(result.contains("#set par(justify: false)"), "got: {result}");
         assert!(
-            result.contains("*Status:* Living document #linebreak()"),
+            result.contains("#strong[Status:]; Living document #linebreak();"),
             "got: {result}"
         );
         assert!(
@@ -2048,7 +2009,7 @@ mod tests {
             "got: {result}"
         );
         assert!(
-            result.contains("#linebreak()\n*Related:*"),
+            result.contains("#linebreak();\n#strong[Related:];"),
             "Related should be its own line; got: {result}"
         );
     }
@@ -2066,12 +2027,134 @@ mod tests {
     fn emit_regular_soft_breaks_as_plain_newlines() {
         let result = emit("This line wraps\ninto the same paragraph.");
         assert!(result.contains("This line wraps\ninto the same paragraph."));
-        assert!(!result.contains("This line wraps #linebreak()\ninto the same paragraph."));
+        assert!(!result.contains("This line wraps #linebreak();\ninto the same paragraph."));
     }
 
     #[test]
     fn emit_hard_break() {
         let result = emit("line one  \nline two");
         assert!(result.contains("#linebreak()"));
+    }
+
+    /// Elements only go wrong where they touch: `/` next to bold opened a
+    /// comment, and `(` after a subscript became a function call.
+    #[test]
+    fn no_combination_of_inlines_reaches_typst_as_code() {
+        const PIECES: &[&str] = &[
+            "a",
+            " ",
+            "1",
+            ". b",
+            "- b",
+            "/",
+            "//",
+            "\\*/",
+            "\\`",
+            ";",
+            ".evil",
+            "(evil())",
+            "#evil()",
+            "**b**",
+            "*i*",
+            "~~s~~",
+            "x^2^",
+            "x~2~",
+            "==m==",
+            "`*/ #evil() `",
+            "``a`#evil()``",
+            "$x$",
+            "[l](u)",
+            "[e]()",
+            "<b>h</b>",
+            "<b>&lt;i>#evil()</b>",
+            "<i>#evil()</i>",
+            "<sub>2</sub>",
+            "<span>(evil())</span>",
+            "<code>*/ #evil() </code>",
+            "<br>",
+            "<a name=\"x\"></a>",
+            "<a href=\"u\"></a>",
+            "![p](pic.png)",
+            "![p](gone.png)",
+            "[^f]",
+        ];
+        const PLACES: &[(&str, &str)] = &[
+            ("", ""),
+            ("a", ""),
+            ("# ", ""),
+            ("two\n", "\n==="),
+            ("- ", ""),
+            ("- [ ] ", ""),
+            ("| h |\n|---|\n| ", " |"),
+            ("> [!NOTE] ", "\n> body"),
+            ("", "\n\n: details"),
+            ("term\n\n: ", ""),
+            ("**A:** b\n**C:** ", ""),
+            ("<p>", "</p>"),
+            ("<h2>", "</h2>"),
+            ("<ul><li>", "</li></ul>"),
+            ("<table><tr><th>", "</th></tr></table>"),
+        ];
+
+        let theme = test_theme();
+        let images = PreparedImages::as_written(&["pic.png"]);
+        let fonts = Fonts::load(&[]);
+        let check = |body: &str| {
+            let arena = comrak::Arena::new();
+            let root = parse(&arena, &format!("{body}\n\n[^f]: note\n"));
+            let mut warnings = WarningCollector::new();
+            let (markup, _) = emit_typst(root, &theme, &images, &fonts, &mut warnings);
+            assert_eq!(mistake(&markup), None, "{body:?} became {markup:?}");
+        };
+        for first in PIECES {
+            for second in PIECES {
+                for (before, after) in PLACES {
+                    check(&format!("{before}{first}{second}{after}"));
+                }
+            }
+        }
+    }
+
+    /// A syntax error, a comment that hides text, or `evil` as code.
+    fn mistake(markup: &str) -> Option<String> {
+        fn find(node: &SyntaxNode) -> Option<String> {
+            match node.kind() {
+                SyntaxKind::LineComment | SyntaxKind::BlockComment => Some("comment".to_string()),
+                SyntaxKind::Ident if node.leaf_text() == "evil" => Some("code".to_string()),
+                _ => node.children().find_map(find),
+            }
+        }
+        let tree = typst::syntax::parse(markup);
+        let error = tree
+            .errors_and_warnings()
+            .0
+            .first()
+            .map(|error| error.message.to_string());
+        error.or_else(|| find(&tree))
+    }
+
+    #[test]
+    fn a_wrapped_title_stays_one_heading() {
+        for (source, expected) in [
+            ("One\ntwo\n===\n", "\n= One two\n"),
+            ("One\\\ntwo\n===\n", "\n= One #linebreak(); two\n"),
+        ] {
+            assert_eq!(typst(source), expected);
+        }
+    }
+
+    #[test]
+    fn links_without_an_address_become_text() {
+        let (markup, warnings) = emit_with_warnings("[go]() and <a name=\"top\"></a>here");
+        assert_eq!(markup, "\ngo and here\n");
+        assert!(
+            matches!(&warnings[..], [SilkprintWarning::LinkValidationFailed { target, .. }] if target == "go"),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn escaped_tags_inside_html_stay_text() {
+        assert!(typst("<b>&lt;i&gt; &amp;amp;</b>").contains("#strong[\\<i\\> &amp;];"));
     }
 }

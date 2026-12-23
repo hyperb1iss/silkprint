@@ -39,13 +39,13 @@ pub(super) fn emit(el: &Element, out: &mut String, images: &PreparedImages, ctx:
         let escaped_label = escape_typst_content(label);
 
         if matches!(ctx, Context::Inline | Context::TableCell) {
-            let _ = write!(out, "#box(image(\"{escaped_src}\"{width_arg}))");
+            let _ = write!(out, "#box(image(\"{escaped_src}\"{width_arg}));");
         } else if escaped_label.is_empty() {
-            let _ = write!(out, "#figure(image(\"{escaped_src}\"{width_arg}))");
+            let _ = write!(out, "#figure(image(\"{escaped_src}\"{width_arg}));");
         } else {
             let _ = write!(
                 out,
-                "#figure(image(\"{escaped_src}\"{width_arg}), caption: [{escaped_label}])"
+                "#figure(image(\"{escaped_src}\"{width_arg}), caption: [{escaped_label}]);"
             );
         }
     } else {
@@ -59,7 +59,7 @@ fn emit_placeholder(out: &mut String, label: &str, ctx: Context) {
     if ctx == Context::Block {
         let _ = write!(
             out,
-            "#block(width: 80%, inset: 12pt, stroke: 0.5pt + luma(180), radius: 4pt)[#align(center)[#text(size: 0.85em, fill: luma(120))[\\[image: {escaped}\\]]]]"
+            "#block(width: 80%, inset: 12pt, stroke: 0.5pt + luma(180), radius: 4pt)[#align(center)[#text(size: 0.85em, fill: luma(120))[\\[image: {escaped}\\]]]];"
         );
     } else {
         out.push_str(&escaped);
