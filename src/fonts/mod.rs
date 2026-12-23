@@ -109,3 +109,35 @@ pub fn add_external_font(_data: Vec<u8>) {}
 /// No-op on native — fonts are embedded at compile time.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn clear_external_fonts() {}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use typst::foundations::Bytes;
+    use typst::text::{Font, FontStyle, FontWeight};
+
+    /// Without an italic of its own, a font sets `*emphasis*` upright and
+    /// nothing says so.
+    #[test]
+    fn the_body_font_of_every_theme_has_italics() {
+        let fonts: Vec<Font> = super::load_bundled_fonts()
+            .into_iter()
+            .flat_map(|data| Font::iter(Bytes::new(data)))
+            .collect();
+        for info in crate::theme::builtin::list_themes() {
+            let source = crate::ThemeSource::BuiltIn(info.name.to_string());
+            let mut warnings = crate::warnings::WarningCollector::new();
+            let theme = crate::theme::load_theme(&source, &mut warnings).expect("theme");
+            let family = &theme.tokens.fonts.body;
+            for weight in [FontWeight::REGULAR, FontWeight::BOLD] {
+                let is_there = fonts.iter().any(|font| {
+                    let info = font.info();
+                    let variant = info.variant;
+                    info.family == *family
+                        && variant.style == FontStyle::Italic
+                        && variant.weight == weight
+                });
+                assert!(is_there, "{}: {family} {weight:?}", info.name);
+            }
+        }
+    }
+}
