@@ -8,7 +8,7 @@
 
 use std::num::NonZeroU16;
 
-use ratatui::buffer::{Buffer, CellDiffOption};
+use ratatui::buffer::{Buffer, Cell, CellDiffOption};
 use ratatui::layout::Rect;
 use ratatui::widgets::Widget as _;
 use ratatui_image::sliced::{SignedPosition, SlicedImage};
@@ -35,6 +35,11 @@ struct Placed {
 }
 
 impl Placeholders {
+    /// Whether a cell's color is the number of a picture.
+    pub(super) fn is_part_of_picture(cell: &Cell) -> bool {
+        cell.symbol().starts_with(PLACEHOLDER)
+    }
+
     /// Draw a picture into `area`, leaving out its first rows.
     pub(super) fn draw(&mut self, picture: &Picture, area: Rect, above: u16, buf: &mut Buffer) {
         let size = picture.size();

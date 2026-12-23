@@ -44,8 +44,8 @@ use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste, Key
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use ratatui::layout::Rect;
-use ratatui_image::picker::Picker;
 use ratatui_image::picker::cap_parser::QueryStdioOptions;
+use ratatui_image::picker::{Picker, ProtocolType};
 
 use crate::ThemeSource;
 use crate::render::document::Document;
@@ -65,7 +65,7 @@ use self::placeholders::Placeholders;
 use self::select::{Point, Selection};
 use self::tab::{LayoutKey, LinkRef, Opened, TabState, View};
 use self::unlock::Unlock;
-use super::caps::GlyphTier;
+use super::caps::{self, ColorChoice, ColorTier, GlyphTier};
 use super::compose::DEFAULT_MEASURE;
 use super::config::{ReaderConfig, ReaderSettings};
 use super::glyphs::Glyphs;
@@ -91,6 +91,7 @@ const PAGE_PATIENCE: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone)]
 pub struct TerminalTuiOptions {
+    pub color: ColorChoice,
     pub glyph_override: Option<GlyphTier>,
     pub images: bool,
     pub base_dir: Option<PathBuf>,
@@ -109,6 +110,7 @@ pub struct TerminalTuiOptions {
 impl Default for TerminalTuiOptions {
     fn default() -> Self {
         Self {
+            color: ColorChoice::Auto,
             glyph_override: None,
             images: true,
             base_dir: None,
@@ -133,6 +135,10 @@ pub fn run(
     // Ask the terminal about graphics before taking over the screen. No answer
     // (or `--no-images`) means text only.
     let picker = options.images.then(query_graphics).flatten();
+    let shows_pictures = picker
+        .as_ref()
+        .is_some_and(|picker| picker.protocol_type() != ProtocolType::Halfblocks);
+    let colors = caps::reader_color(options.color, shows_pictures);
     let settings = options
         .settings
         .clone()
@@ -174,6 +180,10 @@ pub fn run(
     }
 
     let preferences = app.reader_config();
+    app.colors = colors;
+    // We decide about colors. Without any, the terminal couldn't tell which
+    // picture goes where, and nothing could be marked.
+    ratatui::crossterm::style::force_color_output(true);
     let mut terminal = ratatui::init();
     quiet_other_threads();
     shield_panic_hook();
@@ -477,6 +487,7 @@ struct App {
     /// Whether PDFs keep their own colors.
     original_colors: bool,
     motion: bool,
+    colors: ColorTier,
     font_dirs: Arc<[PathBuf]>,
     figures: FigureStore,
     placeholders: Placeholders,
@@ -566,6 +577,7 @@ impl App {
             measure,
             original_colors: settings.reader.original_colors.unwrap_or(false),
             motion: settings.user.motion.unwrap_or(true),
+            colors: ColorTier::TrueColor,
             font_dirs: look.font_dirs.into(),
             colorist: Colorist::new(),
             figures: FigureStore::new(picker),

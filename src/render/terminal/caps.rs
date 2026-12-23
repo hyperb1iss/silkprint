@@ -139,7 +139,8 @@ fn detect_color(choice: ColorChoice, is_tty: bool) -> ColorTier {
         ColorChoice::Auto if !is_tty => return ColorTier::None,
         _ => {}
     }
-    if env::var_os("NO_COLOR").is_some() && choice != ColorChoice::Always {
+    let unwanted = env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty());
+    if unwanted && choice != ColorChoice::Always {
         return ColorTier::None;
     }
     if let Ok(ct) = env::var("COLORTERM")
@@ -152,9 +153,30 @@ fn detect_color(choice: ColorChoice, is_tty: bool) -> ColorTier {
         Ok(term) if term == "dumb" => ColorTier::None,
         // Modern emulators that don't always advertise COLORTERM still do truecolor.
         _ if is_truecolor_term_program() => ColorTier::TrueColor,
+        // Their names are all that arrives over SSH.
+        Ok(term) if TRUECOLOR_TERMS.iter().any(|name| term.contains(name)) => ColorTier::TrueColor,
         _ => ColorTier::Ansi16,
     }
 }
+
+/// The colors for the reader. A terminal that shows pictures has all of them,
+/// whatever it calls itself.
+pub(super) fn reader_color(choice: ColorChoice, shows_pictures: bool) -> ColorTier {
+    match detect_color(choice, true) {
+        ColorTier::Ansi256 | ColorTier::Ansi16 if shows_pictures => ColorTier::TrueColor,
+        tier => tier,
+    }
+}
+
+const TRUECOLOR_TERMS: [&str; 7] = [
+    "kitty",
+    "ghostty",
+    "alacritty",
+    "foot",
+    "wezterm",
+    "iterm",
+    "direct",
+];
 
 fn is_truecolor_term_program() -> bool {
     matches!(

@@ -116,24 +116,33 @@ fn color_code(layer: u8, rgb: Rgb, tier: ColorTier) -> Option<String> {
 
 // ─── Color quantization for lower tiers ──────────────────────────
 
-fn rgb_to_256(rgb: Rgb) -> u8 {
-    let Rgb(r, g, b) = rgb;
-    // Grayscale ramp when the channels are close.
-    if r.abs_diff(g) < 8 && g.abs_diff(b) < 8 && r.abs_diff(b) < 8 {
-        let level = (u16::from(r) + u16::from(g) + u16::from(b)) / 3;
-        if level < 8 {
-            return 16;
-        }
-        if level > 248 {
-            return 231;
-        }
-        return u8::try_from(232 + (level - 8) * 24 / 247).unwrap_or(255);
+/// The closest of the 256 colors: a 6x6x6 cube with uneven steps, and a ramp
+/// of grays.
+pub(crate) fn rgb_to_256(Rgb(r, g, b): Rgb) -> u8 {
+    let step = |c: u8| match c {
+        0..48 => 0,
+        48..115 => 1,
+        _ => (c - 35) / 40,
+    };
+    let level = |step: u8| if step == 0 { 0 } else { 55 + 40 * step };
+    let distance = |to: [u8; 3]| -> u32 {
+        [r, g, b]
+            .into_iter()
+            .zip(to)
+            .map(|(a, b)| u32::from(a.abs_diff(b)).pow(2))
+            .sum()
+    };
+    let cube = [r, g, b].map(step);
+    let mean = (u16::from(r) + u16::from(g) + u16::from(b)) / 3;
+    let gray = u8::try_from(mean.saturating_sub(3) / 10).map_or(23, |gray| gray.min(23));
+    if distance([8 + 10 * gray; 3]) < distance(cube.map(level)) {
+        232 + gray
+    } else {
+        16 + 36 * cube[0] + 6 * cube[1] + cube[2]
     }
-    let q = |c: u8| u16::from(c) * 5 / 255;
-    u8::try_from(16 + 36 * q(r) + 6 * q(g) + q(b)).unwrap_or(231)
 }
 
-fn rgb_to_16(rgb: Rgb) -> u8 {
+pub(crate) fn rgb_to_16(rgb: Rgb) -> u8 {
     let Rgb(r, g, b) = rgb;
     let bright = u16::from(r) + u16::from(g) + u16::from(b) > 384;
     let bit = |c: u8| u8::from(c > 110);
@@ -202,6 +211,8 @@ mod tests {
     fn quantizes_grays_onto_the_gray_ramp() {
         assert_eq!(rgb_to_256(Rgb(0, 0, 0)), 16);
         assert_eq!(rgb_to_256(Rgb(255, 255, 255)), 231);
-        assert!(rgb_to_256(Rgb(128, 128, 128)) >= 232);
+        assert_eq!(rgb_to_256(Rgb(128, 128, 128)), 244);
+        // Nearer to the next step of the cube than to the one below.
+        assert_eq!(rgb_to_256(Rgb(250, 90, 170)), 16 + 36 * 5 + 6 + 3);
     }
 }

@@ -280,6 +280,43 @@ fn everything_sits_on_the_theme_background() {
 }
 
 #[test]
+fn without_colors_only_brightness_is_left() {
+    let mut reader = Reader::body("# Title\n\nSome `code` and a word.\n");
+    reader.app.colors = ColorTier::None;
+    reader.press("/ w o r d enter");
+    let buffer = reader.terminal.backend().buffer();
+    let is_gray = |color| matches!(color, Color::Rgb(r, g, b) if r == g && g == b);
+    let all = buffer.content.iter().flat_map(|cell| [cell.fg, cell.bg]);
+    assert!(
+        all.clone()
+            .all(|color| is_gray(color) || color == Color::Reset)
+    );
+    let (word, title) = (reader.find("word"), reader.find("Title"));
+    assert_ne!(
+        reader.colors(word).1,
+        reader.colors(title).1,
+        "a mark shows"
+    );
+}
+
+#[test]
+fn few_colors_leave_everything_readable() {
+    let body = "# Title\n\nSome `code`, [a link](b.md) and a word.\n\n> quoted\n";
+    for name in ["silk-dark", "silk-light", "matrix", "solarized-dark"] {
+        for tier in [ColorTier::Ansi16, ColorTier::Ansi256] {
+            let mut reader = Reader::body(body);
+            reader.app.colors = tier;
+            reader.app.set_skin(Skin::builtin(name));
+            reader.draw();
+            for cell in &reader.terminal.backend().buffer().content {
+                assert!(matches!(cell.bg, Color::Indexed(_)), "{:?}", cell.bg);
+                assert!(cell.symbol() == " " || cell.fg != cell.bg, "{name}");
+            }
+        }
+    }
+}
+
+#[test]
 fn narrow_windows_give_the_page_everything() {
     let mut reader = Reader::body(&long_document(3)).resize(60, 20);
     assert!(!reader.screen().contains("contents"));

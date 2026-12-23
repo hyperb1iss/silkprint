@@ -268,6 +268,10 @@ fn handle_read_source(cli: &Cli, source: ReadSource) -> miette::Result<()> {
             theme,
             &theme_name,
             silkprint::TerminalTuiOptions {
+                color: silkprint::ColorChoice::parse(&effective_reader_color(
+                    cli,
+                    &reader_settings,
+                )),
                 glyph_override: glyph_tier,
                 images: !cli.no_images,
                 password: source.password,

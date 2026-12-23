@@ -11,6 +11,8 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Clear, Widget as _};
 
 use crate::render::pages::{Highlight, Paper, Rect as PageRect};
+use crate::render::terminal::ansi::{rgb_to_16, rgb_to_256};
+use crate::render::terminal::caps::ColorTier;
 use crate::render::terminal::layout::{display_width, sanitize};
 use crate::render::terminal::lines::{FigureSource, Line, Tag};
 use crate::render::terminal::model::{AlertKind, LinkTarget, Rgb};
@@ -20,6 +22,7 @@ use super::actions::{ACTIONS, key_label};
 use super::figures::{Part, Sheet, Slot};
 use super::find::Stretch;
 use super::finder::{Finder, Item, Kind, Row};
+use super::placeholders::Placeholders;
 use super::select::Selection;
 use super::sheets::{Placed, Sheets};
 use super::tab::{Destination, LinkRef, View};
@@ -87,6 +90,7 @@ impl App {
             self.finder = Some(finder);
         }
         skip_emoji_tails(frame.buffer_mut());
+        limit_colors(frame.buffer_mut(), self.colors);
         self.placeholders.finish(frame.buffer_mut());
         if let Some(cursor) = cursor {
             frame.set_cursor_position(cursor);
@@ -1104,6 +1108,37 @@ impl App {
             inner.height -= 2;
         }
         inner
+    }
+}
+
+/// Make do with the colors there are. Without any, only how light things are
+/// remains, so that marks still show. The pictures of kitty's protocol are left
+/// alone: what looks like the color of their cells is a number.
+fn limit_colors(buf: &mut Buffer, tier: ColorTier) {
+    let limit = |color: Color| match (color, tier) {
+        (Color::Rgb(r, g, b), ColorTier::None) => {
+            let light = (299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b)) / 1000;
+            let light = u8::try_from(light).unwrap_or(u8::MAX);
+            Color::Rgb(light, light, light)
+        }
+        (Color::Rgb(r, g, b), ColorTier::Ansi256) => Color::Indexed(rgb_to_256(Rgb(r, g, b))),
+        (Color::Rgb(r, g, b), ColorTier::Ansi16) => Color::Indexed(rgb_to_16(Rgb(r, g, b))),
+        (other, _) => other,
+    };
+    if tier == ColorTier::TrueColor {
+        return;
+    }
+    for cell in &mut buf.content {
+        if Placeholders::is_part_of_picture(cell) {
+            continue;
+        }
+        let was_visible = cell.fg != cell.bg;
+        cell.fg = limit(cell.fg);
+        cell.bg = limit(cell.bg);
+        if was_visible && cell.fg == cell.bg {
+            let is_dark = matches!(cell.bg, Color::Indexed(0..=6 | 8));
+            cell.fg = Color::Indexed(if is_dark { 7 } else { 0 });
+        }
     }
 }
 
