@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::rc::Rc;
 
 use comrak::nodes::{AstNode, NodeValue};
 use typst::syntax::{SyntaxKind, SyntaxNode, parse_math};
@@ -15,10 +16,15 @@ use super::math::{equation, scope};
 
 /// Groups and environments nested deeper than this are not translated.
 const MAX_DEPTH: usize = 48;
+/// Commands taking each other as their argument, such as `\hat\hat x`.
+const MAX_NESTING: usize = 100;
 /// Macro calls allowed in one formula.
 const MAX_EXPANSIONS: usize = 1000;
 /// Tokens a formula may hold once its macros are expanded.
 const MAX_TOKENS: usize = 50_000;
+/// Tokens moved around for macros in a whole document. Real ones, even books
+/// that define hundreds, need a small part of it.
+const MAX_MACRO_WORK: usize = 100_000_000;
 
 /// Rewrite every formula in a document as Typst math.
 ///
@@ -96,7 +102,12 @@ enum Token {
 }
 
 /// `\newcommand` definitions, which hold for the rest of the document.
-type Macros = HashMap<String, (usize, Vec<Token>)>;
+#[derive(Debug, Default)]
+struct Macros {
+    /// Arguments and body by name.
+    defined: HashMap<String, (usize, Rc<[Token]>)>,
+    work: usize,
+}
 
 fn tokenize(source: &str) -> Vec<Token> {
     let mut tokens = Vec::new();
@@ -130,6 +141,7 @@ fn translate(source: &str, macros: &mut Macros) -> Option<String> {
         tokens: tokenize(source),
         pos: 0,
         depth: 0,
+        nesting: 0,
         expansions: MAX_EXPANSIONS,
         macros,
     };
@@ -154,6 +166,7 @@ struct Tex<'m> {
     tokens: Vec<Token>,
     pos: usize,
     depth: usize,
+    nesting: usize,
     /// Macro calls still allowed, which stops one that calls itself.
     expansions: usize,
     macros: &'m mut Macros,
@@ -342,6 +355,16 @@ impl Tex<'_> {
     }
 
     fn atom(&mut self) -> Option<String> {
+        if self.nesting >= MAX_NESTING {
+            return None;
+        }
+        self.nesting += 1;
+        let atom = self.unguarded_atom();
+        self.nesting -= 1;
+        atom
+    }
+
+    fn unguarded_atom(&mut self) -> Option<String> {
         self.skip_space();
         match self.next()? {
             Token::Char('{') => self.sequence(Stop::Brace),
@@ -385,7 +408,7 @@ impl Tex<'_> {
     }
 
     fn command(&mut self, name: &str) -> Option<String> {
-        if self.macros.contains_key(name) {
+        if self.macros.defined.contains_key(name) {
             self.expand(name)?;
             return self.atom();
         }
@@ -629,34 +652,44 @@ impl Tex<'_> {
             body.insert(0, Token::Command("operatorname".to_string()));
             body.push(Token::Char('}'));
         }
-        self.macros.insert(name, (arity, body));
+        self.macros.defined.insert(name, (arity, body.into()));
         Some(())
     }
 
     /// Put a macro's body in place of the call just read.
     fn expand(&mut self, name: &str) -> Option<()> {
-        let (arity, body) = self.macros.get(name)?.clone();
+        let (arity, body) = self.macros.defined.get(name)?.clone();
         let mut arguments = Vec::with_capacity(arity);
         for _ in 0..arity {
             arguments.push(self.raw_tokens()?);
         }
         // Braces keep the body one unit for a script that follows it.
         let mut expanded = vec![Token::Char('{')];
-        let mut tokens = body.into_iter();
+        let mut tokens = body.iter();
         while let Some(token) = tokens.next() {
-            if token != Token::Char('#') {
-                expanded.push(token);
+            if *token != Token::Char('#') {
+                expanded.push(token.clone());
                 continue;
             }
             let Token::Char(digit) = tokens.next()? else {
                 return None;
             };
             let idx = usize::try_from(digit.to_digit(10)?).ok()?;
-            expanded.extend(arguments.get(idx.checked_sub(1)?)?.iter().cloned());
+            let argument = arguments.get(idx.checked_sub(1)?)?;
+            if expanded.len() + argument.len() > MAX_TOKENS {
+                return None;
+            }
+            expanded.extend(argument.iter().cloned());
         }
         expanded.push(Token::Char('}'));
 
         self.expansions = self.expansions.checked_sub(1)?;
+        // Copying a token costs more than moving one.
+        let work = expanded.len() * 16 + self.tokens.len();
+        self.macros.work = self.macros.work.saturating_add(work);
+        if self.macros.work > MAX_MACRO_WORK {
+            return None;
+        }
         self.tokens.drain(..self.pos.min(self.tokens.len()));
         self.pos = 0;
         if self.tokens.len() + expanded.len() > MAX_TOKENS {
@@ -1212,6 +1245,23 @@ mod tests {
         let looping = r"\def\a{\a\a} \a";
 
         assert_eq!(convert(looping, &mut macros), None);
+    }
+
+    #[test]
+    fn chains_and_explosions_are_given_up_on() {
+        for command in [r"\hat", r"\not", r"\sqrt", r"\mathrm\hat"] {
+            let chain = command.repeat(50_000) + " x";
+            assert_eq!(convert(&chain, &mut Macros::default()), None, "{command}");
+        }
+        let mut macros = Macros::default();
+        let doubling = (b'b'..=b'z').fold(r"\def\a#1{#1#1#1#1}".to_string(), |all, name| {
+            let (name, before) = (char::from(name), char::from(name - 1));
+            all + &format!(r"\def\{name}#1{{\{before}{{\{before}{{#1}}}}}}")
+        });
+        assert!(convert(&doubling, &mut macros).is_some());
+        for _ in 0..200 {
+            assert_eq!(convert(r"\z{x}", &mut macros), None);
+        }
     }
 
     #[test]
