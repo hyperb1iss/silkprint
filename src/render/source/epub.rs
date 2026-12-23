@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use scraper::{ElementRef, Html};
 
 use super::archive::{Archive, parent, resolve};
+use super::article;
 use super::css::Css;
 use super::html::{self, Host, elements, percent_decode, read_page, safe_url, scheme, text_of};
 use super::markup::{Block, Inlines, Link, to_markdown};
@@ -44,9 +45,6 @@ pub fn convert(bytes: &[u8]) -> Result<Converted, Malformed> {
     let mut chapters = Vec::with_capacity(package.chapters.len());
     let mut failure = None;
     for path in &package.chapters {
-        if package.is_contents_page(path) {
-            continue;
-        }
         let page = match reader.archive.read_up_to(MAX_PAGE_BYTES, path) {
             Ok(Some(bytes)) => parse_xhtml(&bytes),
             Ok(None) => continue,
@@ -55,13 +53,22 @@ pub fn convert(bytes: &[u8]) -> Result<Converted, Malformed> {
                 continue;
             }
         };
+        // Both renderers build a table of contents from the headings, so the
+        // book's own would only repeat it. A chapter can share its page.
+        let mut contents_list = HashSet::new();
+        if package.is_contents_page(path) {
+            contents_list = article::marked_navigation(&page);
+            if article::is_only_links(&page, &contents_list) {
+                continue;
+            }
+        }
         let css = reader.styles(&page, path, &mut sheets);
         reader.page.clone_from(path);
         let mut blocks = vec![Block::Anchor(path.clone())];
         blocks.extend(read_page(
             &page,
             &css,
-            &HashSet::new(),
+            &contents_list,
             &mut numbering,
             &mut reader,
         ));
@@ -225,8 +232,7 @@ impl Package {
         Ok(package)
     }
 
-    /// Both renderers build a table of contents from the headings, so the
-    /// book's own would only repeat it.
+    /// Whether the book says that its table of contents is on this page.
     fn is_contents_page(&self, path: &String) -> bool {
         self.chapters.len() > 1
             && (self.navigation.as_ref() == Some(path) || self.contents_pages.contains(path))
@@ -664,6 +670,37 @@ mod tests {
         assert_eq!(converted.metadata.title.as_deref(), Some("The \"Book\""));
         assert_eq!(converted.metadata.author.as_deref(), Some("A. One, B. Two"));
         assert_eq!(converted.metadata.date.as_deref(), Some("2001-02-03"));
+    }
+
+    #[test]
+    fn a_chapter_that_shares_its_page_with_the_contents_is_read() {
+        let opf = r#"<package><manifest>
+            <item id="a" href="a.html" media-type="application/xhtml+xml" properties="nav"/>
+            <item id="b" href="b.html" media-type="application/xhtml+xml"/>
+            <item id="c" href="c.html" media-type="application/xhtml+xml"/></manifest>
+            <spine><itemref idref="a"/><itemref idref="c"/><itemref idref="b"/></spine>
+            <guide><reference type="toc" href="a.html#toc"/><reference type="toc" href="c.html"/>
+            </guide></package>"#;
+        let links =
+            r#"<ol><li><a href="a.html">One</a></li><li><a href="b.html">Two</a></li></ol>"#;
+        let shared = format!(
+            r#"<nav epub:type="toc" id="toc">{links}</nav><h1>One</h1><p>The first chapter.</p>"#
+        );
+        let bytes = book(
+            opf,
+            &[
+                ("OPS/a.html", shared.as_str()),
+                ("OPS/b.html", "<h1>Two</h1><p>The second.</p>"),
+                ("OPS/c.html", &format!("<h2>Contents</h2>{links}")),
+            ],
+        );
+
+        let converted = convert(&bytes).expect("convert");
+
+        assert_eq!(
+            converted.body,
+            "# One\n\nThe first chapter.\n\n# Two\n\nThe second.\n"
+        );
     }
 
     #[test]

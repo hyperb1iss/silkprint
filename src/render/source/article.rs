@@ -54,6 +54,33 @@ pub fn find(page: &Html, css: &mut Css) -> Article {
     }
 }
 
+/// Whether a page holds a list of links and nothing else to read, apart from
+/// the elements in `navigation`.
+pub fn is_only_links(page: &Html, navigation: &HashSet<NodeId>) -> bool {
+    let root = page.tree.root();
+    let survey = Survey::of(root, &Css::default());
+    let mut size = survey.size(root);
+    for list in navigation.iter().filter_map(|node| survey.sizes.get(node)) {
+        size.prose -= list.prose;
+        size.headings -= list.headings;
+        size.linked -= list.linked;
+    }
+    size.prose * 10 <= size.linked || size.prose + size.linked == 0
+}
+
+/// Elements that say they are navigation.
+pub fn marked_navigation(page: &Html) -> HashSet<NodeId> {
+    let is_inside_another = |element: &ElementRef<'_>| {
+        let mut around = element.ancestors().filter_map(ElementRef::wrap);
+        around.any(|around| is_marked_navigation(around.value()))
+    };
+    elements(page.tree.root())
+        .filter(|element| is_marked_navigation(element.value()))
+        .filter(|element| !is_inside_another(element))
+        .map(|element| element.id())
+        .collect()
+}
+
 fn is_marked_navigation(element: &Element) -> bool {
     element.name() == "nav" || element.attr("role") == Some("navigation")
 }
