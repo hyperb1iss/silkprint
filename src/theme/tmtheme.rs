@@ -65,7 +65,7 @@ pub fn generate_tmtheme(
         let _ = writeln!(
             xml,
             "        <key>foreground</key>\n        <string>{}</string>",
-            &style.foreground
+            style.foreground
         );
         if style.bold || style.italic {
             let font_style = match (style.bold, style.italic) {

@@ -138,7 +138,7 @@ fn handle_render(cli: &Cli, input_path: &Path, options: &RenderOptions) -> miett
             input_path
                 .file_name()
                 .map_or("input", |n| n.to_str().unwrap_or("input")),
-            &cli.theme,
+            cli.theme,
         )))
     } else {
         None
