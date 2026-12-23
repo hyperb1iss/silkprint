@@ -684,7 +684,11 @@ impl App {
         let right = self.status_right();
         let width = small(display_width(&right));
         let mut end = row.right();
-        if width + 4 < row.width {
+        // A message is only there for a moment, so it comes first.
+        let message = self.toast.as_ref().map_or(0, |it| display_width(&it.text));
+        let left = usize::from(row.width.saturating_sub(width + 6));
+        let has_room = message <= left || self.unlock.is_some() || self.searching.is_some();
+        if width + 4 < row.width && has_room {
             end = row.right() - width - 2;
             buf.set_string(end, row.y, right, muted);
         }

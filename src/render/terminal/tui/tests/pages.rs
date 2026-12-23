@@ -253,6 +253,13 @@ fn without_graphics_a_pdf_is_read_as_text() {
     );
     reader.press("p");
     assert_eq!(reader.toast(), "pages need a terminal that shows pictures");
+    // A message goes before anything else on the status line.
+    let reader = reader.resize(46, 10);
+    let screen = reader.screen();
+    assert!(
+        screen.contains("pages need a terminal that shows pictures"),
+        "{screen}"
+    );
 
     let blank = {
         let mut builder = Builder::new();
