@@ -7,6 +7,7 @@
 
 mod actions;
 mod chrome;
+mod colors;
 mod diagrams;
 mod docs;
 mod editor;
@@ -46,6 +47,7 @@ use crate::warnings::WarningCollector;
 
 use self::actions::{Chord, Keymap};
 use self::chrome::Chrome;
+use self::colors::Colorist;
 use self::docs::{Fetch, Stream, Watch};
 use self::figures::{FigureContext, FigureStore, Progress, WORKER_NAME};
 use self::files::{Bookmark, Entry, bookmarks_from_config};
@@ -70,6 +72,8 @@ const GLIDE: Duration = Duration::from_millis(110);
 const TOAST: Duration = Duration::from_secs(4);
 /// How long opening a document waits for its images before showing it anyway.
 const FIGURE_PATIENCE: Duration = Duration::from_millis(120);
+/// The same for code colors, which can follow without moving anything.
+const COLOR_PATIENCE: Duration = Duration::from_millis(40);
 
 #[derive(Debug, Clone)]
 pub struct TerminalTuiOptions {
@@ -357,6 +361,7 @@ struct App {
     motion: bool,
     font_dirs: Arc<[PathBuf]>,
     figures: FigureStore,
+    colorist: Colorist,
     /// Set when a document was just opened: its first frame may wait briefly
     /// for images.
     fresh: bool,
@@ -428,6 +433,7 @@ impl App {
             measure,
             motion: settings.user.motion.unwrap_or(true),
             font_dirs: look.font_dirs.into(),
+            colorist: Colorist::new(),
             figures: FigureStore::new(picker),
             fresh: true,
             side: contents.then_some(Side::Contents),
@@ -523,6 +529,10 @@ impl App {
             self.invalidate_layouts();
         }
         let mut stale = layout || paint;
+        let colored = self.colorist.poll();
+        for tab in &mut self.tabs {
+            stale |= tab.color(&colored);
+        }
         stale |= self.finder.as_mut().is_some_and(Finder::poll);
         stale |= self.reload_changed();
         stale |= self.take_stream();
@@ -544,7 +554,7 @@ impl App {
 
     /// How long the loop may sleep before something needs attention.
     fn patience(&self, now: Instant) -> Duration {
-        if self.glide.is_some() || self.figures.busy() {
+        if self.glide.is_some() || self.figures.busy() || self.colorist.busy() {
             return Duration::from_millis(8);
         }
         if self.finder.is_some() || self.stream.is_some() || self.fetch.is_some() {
@@ -579,13 +589,25 @@ impl App {
         let context = self.figure_context();
         let glyphs = self.glyphs;
         let tab = &mut self.tabs[self.active];
+        if self.fresh {
+            self.colorist.want(tab.uncolored());
+            tab.color(&self.colorist.settle(COLOR_PATIENCE));
+        }
+        let selected = self
+            .selection
+            .map(|selection| (selection, selection.text(&tab.layout.lines)));
         // A jump into a folded section unfolds it, which needs another pass.
         for _ in 0..3 {
             if !tab.ensure_layout(key, &context, &mut self.figures, glyphs) {
                 break;
             }
-            self.selection = None;
             self.hover = None;
+            // Keep a selection that still covers the same text.
+            self.selection = selected
+                .as_ref()
+                .filter(|(selection, text)| selection.text(&tab.layout.lines) == *text)
+                .map(|(selection, _)| *selection);
+            self.colorist.want(tab.uncolored());
         }
         if std::mem::take(&mut self.fresh)
             && self.figures.loading()

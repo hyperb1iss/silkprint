@@ -38,6 +38,7 @@ cli = [
 # (silkprint-wasm) so ratatui/syntect/opaline never reach the wasm target.
 terminal = [
     "dep:syntect",
+    "dep:two-face",
     "dep:unicode-width",
     "dep:ratatui",
     "dep:crossterm",
@@ -81,6 +82,9 @@ url = "2.5.8"
 # (default-fancy) avoids the oniguruma C build. ratatui-image / image are added
 # in the image wave (they pull a chafa C-library probe at build time).
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"], optional = true }
+# The larger syntax set typst already ships, so both outputs know the same
+# languages.
+two-face = { version = "0.4", default-features = false, features = ["syntect-fancy"], optional = true }
 unicode-width = { version = "0.2", optional = true }
 ratatui = { version = "0.30.2", optional = true }
 # default-features = false skips the chafa-dyn feature (a C-library pkg-config

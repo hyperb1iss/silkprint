@@ -123,6 +123,18 @@ impl<'a> ContentStyleResolver<'a> {
 
     /// Resolve the color + intrinsic flags for a syntax token role.
     pub fn syntax_style(&self, role: SyntaxRole) -> Style {
+        let alerts = &self.tokens().alerts;
+        let diff = match role {
+            SyntaxRole::Inserted => parse_hex(&alerts.tip_color),
+            SyntaxRole::Deleted => parse_hex(&alerts.caution_color),
+            _ => None,
+        };
+        if diff.is_some() {
+            return Style {
+                fg: diff,
+                ..Style::default()
+            };
+        }
         let syntax = &self.tokens().syntax;
         let tok: &SyntaxStyleTokens = match role {
             SyntaxRole::Keyword => &syntax.keyword,
@@ -141,7 +153,7 @@ impl<'a> ContentStyleResolver<'a> {
             SyntaxRole::Builtin => &syntax.builtin,
             SyntaxRole::Punctuation => &syntax.punctuation,
             SyntaxRole::Escape => &syntax.escape,
-            SyntaxRole::Text => &syntax.text,
+            SyntaxRole::Inserted | SyntaxRole::Deleted | SyntaxRole::Text => &syntax.text,
         };
         let fg = parse_hex(&tok.color)
             .or_else(|| parse_hex(&syntax.text.color))

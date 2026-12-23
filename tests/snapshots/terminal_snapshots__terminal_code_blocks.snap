@@ -52,17 +52,17 @@ expression: "render_fixture(\"code-blocks.md\")"
   ----------------------------------------------------------------------------
 
   javascript
-  | const [1mrenderMarkdown[0m = async (input, options = {}) [1m=>[0m {
-  |   const { theme = "[3msilk-light[0m", toc = false } = options;
+  | const renderMarkdown = async (input, options = {}) [1m=>[0m {
+  |   const { theme = "[3msilk-light[0m", toc = [1mfalse[0m } = options;
   |
   |   const ast = [1mparse[0m(input);
   |   const typst = [1memit[0m(ast,[1m [0m{[1m [0mtheme,[1m [0mtoc[1m [0m});
   |
-  |   [1mreturn[0m await [1mcompile[0m(typst);
+  |   [1mreturn[0m [1mawait[0m [1mcompile[0m(typst);
   | };
   |
   | //[3m Arrow functions and template literals[0m
-  | const [1mgreet[0m = (name) [1m=>[0m `[3mHello, [0m${name}[3m![0m`;
+  | const greet = (name) [1m=>[0m `[3mHello, [0m${name}[3m![0m`;
   | console.[1mlog[0m([1mgreet[0m("[3mSilkPrint[0m"));
 
 
@@ -129,16 +129,16 @@ expression: "render_fixture(\"code-blocks.md\")"
 
   toml
   | [meta]
-  | name = "Custom Theme"
-  | variant = "light"
+  | [1mname[0m = "[3mCustom Theme[0m"
+  | [1mvariant[0m = "[3mlight[0m"
   |
   | [colors]
-  | accent = "#e135ff"
-  | background = "#1a1a2e"
+  | [1maccent[0m = "[3m#e135ff[0m"
+  | [1mbackground[0m = "[3m#1a1a2e[0m"
   |
   | [fonts]
-  | heading = "Inter"
-  | body = "Source Serif 4"
+  | [1mheading[0m = "[3mInter[0m"
+  | [1mbody[0m = "[3mSource Serif 4[0m"
 
 
   [1mGo[0m
@@ -171,7 +171,7 @@ expression: "render_fixture(\"code-blocks.md\")"
   |         Variant: "[3mlight[0m",
   |         Colors:  map[string]string{"[3mprimary[0m": "[3m#4a5dbd[0m"},
   |     }
-  |     fmt.[1mPrintln[0m([1mstrings[0m.[1mToUpper[0m([1mtheme[0m.Name))
+  |     fmt.[1mPrintln[0m(strings.[1mToUpper[0m(theme.Name))
   | }
 
 
@@ -179,8 +179,8 @@ expression: "render_fixture(\"code-blocks.md\")"
   ----------------------------------------------------------------------------
 
   typescript
-  | interface ThemeConfig {
-  |   meta: { name: string; variant: "light" | "dark" };
+  | [1minterface[0m ThemeConfig {
+  |   meta: { name: string; variant: "[3mlight[0m" | "[3mdark[0m" };
   |   colors: Record<string, string>;
   |   fonts: {
   |     heading: string;
@@ -189,10 +189,10 @@ expression: "render_fixture(\"code-blocks.md\")"
   |   };
   | }
   |
-  | async function loadTheme(name: string): Promise<ThemeConfig> {
-  |   const response = await fetch(`/themes/${name}.toml`);
-  |   const toml = await response.text();
-  |   return parseToml<ThemeConfig>(toml);
+  | [1masync[0m [1mfunction[0m [1mloadTheme[0m(name: string): Promise<ThemeConfig> {
+  |   const response = [1mawait[0m [1mfetch[0m(`[3m/themes/[0m${name}[3m.toml[0m`);
+  |   const toml = [1mawait[0m response.[1mtext[0m();
+  |   [1mreturn[0m [1mparseToml[0m<ThemeConfig>(toml);
   | }
 
 

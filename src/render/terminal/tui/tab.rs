@@ -1,7 +1,7 @@
 //! One open document: its content, its layout at the current size, and where
 //! the reader is in it.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,12 +12,13 @@ use crate::render::origin::DocumentOrigin;
 use crate::render::terminal::caps::ColorTier;
 use crate::render::terminal::compose::{Column, ComposeOptions, compose, compose_source};
 use crate::render::terminal::glyphs::Glyphs;
-use crate::render::terminal::highlight::highlight_block;
+use crate::render::terminal::highlight::{CodeLines, code_text, plain_block};
 use crate::render::terminal::layout::sanitize;
 use crate::render::terminal::lines::LaidOut;
-use crate::render::terminal::model::{Block, RenderedDoc, Role, Span, SyntaxRole};
+use crate::render::terminal::model::{Block, RenderedDoc, Span};
 use crate::warnings::WarningCollector;
 
+use super::colors::{Colored, Job};
 use super::figures::{FigureContext, FigureKey, FigureStore};
 use super::find::{Match, find};
 
@@ -85,8 +86,14 @@ pub(super) struct Opened {
 pub(super) struct TabState {
     pub(super) doc: RenderedDoc,
     pub(super) source: String,
-    /// `source` with syntax roles, made the first time it is shown.
-    highlighted: Option<Vec<Vec<Span>>>,
+    /// `source` with syntax roles, once it has been shown.
+    highlighted: Option<CodeLines>,
+    /// Each block as parsed, to tell what a reload changed.
+    fingerprints: Vec<u64>,
+    /// Highlighted versions of the code in `doc`.
+    colors: HashMap<u64, CodeLines>,
+    /// Code in `doc` that is still plain.
+    uncolored: Vec<Job>,
     pub(super) title: String,
     /// Words in the source, for estimating reading time.
     pub(super) words: usize,
@@ -121,6 +128,9 @@ impl TabState {
             doc: RenderedDoc::default(),
             source: String::new(),
             highlighted: None,
+            fingerprints: Vec::new(),
+            colors: HashMap::new(),
+            uncolored: Vec::new(),
             title: String::new(),
             words: 0,
             view: View::Rendered,
@@ -168,15 +178,10 @@ impl TabState {
         if body == self.source {
             return;
         }
-        let before: HashSet<u64> = self.doc.blocks.iter().map(block_fingerprint).collect();
+        let before: HashSet<u64> = self.fingerprints.iter().copied().collect();
         self.parse(body);
-        self.changed = self
-            .doc
-            .blocks
-            .iter()
-            .enumerate()
-            .filter(|(_, block)| !before.contains(&block_fingerprint(block)))
-            .map(|(idx, _)| idx)
+        self.changed = (0..self.fingerprints.len())
+            .filter(|idx| !before.contains(&self.fingerprints[*idx]))
             .collect();
     }
 
@@ -185,11 +190,14 @@ impl TabState {
         let root = crate::render::markdown::parse(&arena, &body);
         let mut warnings = WarningCollector::new();
         crate::render::markdown::check_content(root, &mut warnings);
-        self.doc = crate::render::terminal::walk::walk_with_origin(
+        let doc = crate::render::terminal::walk::walk_with_origin(
             root,
             &mut warnings,
             self.origin.as_ref(),
         );
+        self.fingerprints = doc.blocks.iter().map(block_fingerprint).collect();
+        let mut old = std::mem::replace(&mut self.doc, doc);
+        self.recolor(&mut old);
         let fallback = self
             .path
             .as_deref()
@@ -208,6 +216,83 @@ impl TabState {
 
     pub(super) fn invalidate(&mut self) {
         self.laid_out_for = None;
+    }
+
+    // ─── Code colors ─────────────────────────────────────────────
+
+    /// Color the code in a freshly parsed document from what is already
+    /// known, and list the rest.
+    fn recolor(&mut self, old: &mut RenderedDoc) {
+        let old = old.code_blocks_mut();
+        let mut used = HashSet::new();
+        self.uncolored.clear();
+        for (lang, lines) in self.doc.code_blocks_mut() {
+            let job = Job::new(lang, code_text(lines));
+            let first = used.insert(job.key);
+            if let Some(colored) = self.colors.get(&job.key) {
+                lines.clone_from(colored);
+                continue;
+            }
+            // A block being written keeps the colors it has so far.
+            let earlier = old.iter().find(|(old_lang, old)| {
+                *old_lang == lang
+                    && old.first().map(|line| line_text(line))
+                        == lines.first().map(|line| line_text(line))
+            });
+            if let Some((_, earlier)) = earlier {
+                for (line, known) in lines.iter_mut().zip(earlier.iter()) {
+                    if line_text(line) != line_text(known) {
+                        break;
+                    }
+                    line.clone_from(known);
+                }
+            }
+            if first {
+                self.uncolored.push(job);
+            }
+        }
+        self.colors.retain(|key, _| used.contains(key));
+    }
+
+    /// Code on show that has no colors yet.
+    pub(super) fn uncolored(&self) -> Vec<Job> {
+        match self.view {
+            View::Rendered => self.uncolored.clone(),
+            View::Source if self.highlighted.is_some() || self.source.len() > MAX_HIGHLIGHTED => {
+                Vec::new()
+            }
+            View::Source => vec![Job::new("markdown", self.source.clone())],
+        }
+    }
+
+    /// Take highlighted code. Returns whether any of it belongs here.
+    pub(super) fn color(&mut self, batch: &[Colored]) -> bool {
+        let mut colored = false;
+        for (key, lines) in batch {
+            if let Some(at) = self.uncolored.iter().position(|job| job.key == *key) {
+                self.uncolored.swap_remove(at);
+                self.colors.insert(*key, lines.clone());
+                colored = true;
+            }
+        }
+        if colored {
+            for (lang, lines) in self.doc.code_blocks_mut() {
+                if let Some(known) = self.colors.get(&Job::new(lang, code_text(lines)).key) {
+                    lines.clone_from(known);
+                }
+            }
+        }
+        if self.view == View::Source && self.highlighted.is_none() {
+            let key = Job::new("markdown", self.source.clone()).key;
+            if let Some((_, lines)) = batch.iter().find(|(done, _)| *done == key) {
+                self.highlighted = Some(lines.clone());
+                colored = true;
+            }
+        }
+        if colored {
+            self.invalidate();
+        }
+        colored
     }
 
     // ─── Layout ──────────────────────────────────────────────────
@@ -241,12 +326,10 @@ impl TabState {
         };
         self.layout = match self.view {
             View::Rendered => compose(&self.doc, &context.theme, &options),
-            View::Source => {
-                let code = self
-                    .highlighted
-                    .get_or_insert_with(|| highlight_source(&self.source));
-                compose_source(code, &context.theme, &options)
-            }
+            View::Source => match &self.highlighted {
+                Some(code) => compose_source(code, &context.theme, &options),
+                None => compose_source(&plain_block(&self.source), &context.theme, &options),
+            },
         };
         let missing = sizes.into_missing();
         self.figure_keys = self
@@ -628,20 +711,8 @@ impl TabState {
 /// Highlighting is a pleasure up to a point; a huge file should just open.
 const MAX_HIGHLIGHTED: usize = 512 * 1024;
 
-fn highlight_source(source: &str) -> Vec<Vec<Span>> {
-    if source.len() <= MAX_HIGHLIGHTED {
-        return highlight_block(source, Some("markdown"));
-    }
-    source
-        .lines()
-        .map(|line| {
-            vec![Span::new(
-                line,
-                Role::Syntax(SyntaxRole::Text),
-                crate::render::terminal::model::Mods::default(),
-            )]
-        })
-        .collect()
+fn line_text(line: &[Span]) -> String {
+    line.iter().map(|span| span.text.as_str()).collect()
 }
 
 /// Identifies a block by what it says.

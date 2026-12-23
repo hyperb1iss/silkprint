@@ -104,6 +104,9 @@ pub enum SyntaxRole {
     Builtin,
     Punctuation,
     Escape,
+    /// Added and removed lines of a diff.
+    Inserted,
+    Deleted,
 }
 
 /// A styled run of text. The atom of inline content.
@@ -197,8 +200,8 @@ pub enum Block {
         anchor: String,
     },
     Paragraph(Vec<Span>),
-    /// A fenced code block. `lines` is pre-highlighted: one `Vec<Span>` per
-    /// source line, each span tagged with a [`SyntaxRole`].
+    /// A fenced code block: one `Vec<Span>` per source line, each span tagged
+    /// with a [`SyntaxRole`]. Plain until something highlights it.
     CodeBlock {
         lang: Option<String>,
         lines: Vec<Vec<Span>>,
@@ -283,6 +286,38 @@ impl RenderedDoc {
             .find(|item| item.anchor == anchor)
             .map(|item| item.block_index)
             .or_else(|| self.anchors.get(anchor).copied())
+    }
+
+    /// Every code block that names its language, however deeply nested.
+    pub fn code_blocks_mut(&mut self) -> Vec<(&str, &mut Vec<Vec<Span>>)> {
+        fn collect<'a>(blocks: &'a mut [Block], out: &mut Vec<(&'a str, &'a mut Vec<Vec<Span>>)>) {
+            for block in blocks {
+                match block {
+                    Block::CodeBlock {
+                        lang: Some(lang),
+                        lines,
+                    } if !lines.is_empty() => out.push((lang, lines)),
+                    Block::Quote(body)
+                    | Block::Center(body)
+                    | Block::Alert { body, .. }
+                    | Block::Details { body, .. } => collect(body, out),
+                    Block::List(list) => {
+                        for item in &mut list.items {
+                            collect(&mut item.blocks, out);
+                        }
+                    }
+                    Block::DescriptionList(items) => {
+                        for item in items {
+                            collect(&mut item.details, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        collect(&mut self.blocks, &mut out);
+        out
     }
 
     /// Register a link target, returning its id.

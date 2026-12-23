@@ -76,7 +76,8 @@ pub fn render_to_string_with_origin(
     let root = super::markdown::parse(&arena, body);
     super::markdown::check_content(root, warnings);
 
-    let doc = walk::walk_with_origin(root, warnings, origin);
+    let mut doc = walk::walk_with_origin(root, warnings, origin);
+    highlight::highlight_document(&mut doc);
 
     let mut caps = Capabilities::detect(options.color, options.glyphs, options.images);
     if let Some(width) = options.width {

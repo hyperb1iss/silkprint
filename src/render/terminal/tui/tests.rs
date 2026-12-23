@@ -1,6 +1,7 @@
 //! The reader driven the way a person drives it: keys and mouse in, screen
 //! out.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::mpsc::channel;
 
@@ -902,4 +903,47 @@ fn highlighted_text_keeps_its_theme_colors() {
     let at = reader.find("marked");
     let Rgb(r, g, b) = reader.app.skin.palette.highlight_bg;
     assert_eq!(reader.colors(at).1, Color::Rgb(r, g, b));
+}
+
+// ─── Code colors ─────────────────────────────────────────────────
+
+/// Foreground colors in use on the row that contains `text`.
+fn colors_on(reader: &Reader, text: &str) -> HashSet<Color> {
+    let page = reader.app.areas.page;
+    let buffer = reader.terminal.backend().buffer();
+    let (_, row) = reader.find(text);
+    (page.left()..page.right())
+        .map(|x| &buffer[(x, row)])
+        .filter(|cell| !cell.symbol().trim().is_empty())
+        .map(|cell| cell.fg)
+        .collect()
+}
+
+#[test]
+fn code_gets_its_colors_without_moving_anything() {
+    let code = "```rust\nfn main() { let a = \"b\"; }\n```\n";
+    let mut reader = Reader::body(&format!("# T\n\n{code}\n> {code}\n\nend\n"));
+    let lines = reader.app.tab().layout.lines.len();
+    reader.wait_until("colors", |reader| !reader.app.colorist.busy());
+    assert!(colors_on(&reader, "fn main").len() > 2);
+    assert_eq!(reader.app.tab().layout.lines.len(), lines);
+    assert!(reader.app.tab().uncolored().is_empty());
+}
+
+#[test]
+fn code_being_written_keeps_the_colors_it_has() {
+    let mut reader = Reader::body("```rust\nfn main() {\n```\n");
+    reader.wait_until("colors", |reader| !reader.app.colorist.busy());
+    let before = colors_on(&reader, "fn main");
+    assert!(before.len() > 1);
+    reader
+        .app
+        .tab_mut()
+        .update("```rust\nfn main() {\n    let a = 1;\n```\n".to_string());
+    // No waiting for the highlighter here.
+    let tab = reader.app.tab_mut();
+    assert_eq!(tab.uncolored().len(), 1);
+    let blocks = tab.doc.code_blocks_mut();
+    assert!(blocks[0].1[0].len() > 1, "first line lost its colors");
+    assert_eq!(blocks[0].1[1].len(), 1, "second line has none yet");
 }

@@ -8,24 +8,29 @@
 //! coloring is driven by the silkprint theme — the same source of truth as the
 //! PDF — and a live theme switch needs no re-tokenization.
 
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use syntect::highlighting::ScopeSelectors;
 use syntect::parsing::{ParseState, ScopeStack, SyntaxSet};
 
 use crate::theme::syntax::TOKEN_SCOPE_MAP;
 
-use super::model::{Mods, Role, Span, SyntaxRole};
+use super::model::{Mods, RenderedDoc, Role, Span, SyntaxRole};
 
 fn syntax_set() -> &'static SyntaxSet {
     static SET: OnceLock<SyntaxSet> = OnceLock::new();
-    SET.get_or_init(SyntaxSet::load_defaults_newlines)
+    SET.get_or_init(two_face::syntax::extra_newlines)
 }
 
 /// Selectors for each named role, in `TOKEN_SCOPE_MAP` order. Built once.
 fn role_selectors() -> &'static [(SyntaxRole, ScopeSelectors)] {
     static SELECTORS: OnceLock<Vec<(SyntaxRole, ScopeSelectors)>> = OnceLock::new();
     SELECTORS.get_or_init(|| {
+        let diff = [
+            (SyntaxRole::Inserted, "markup.inserted"),
+            (SyntaxRole::Deleted, "markup.deleted"),
+        ];
+        let diff = diff.map(|(role, scope)| scope.parse().ok().map(|selector| (role, selector)));
         TOKEN_SCOPE_MAP
             .iter()
             .filter_map(|(name, scopes)| {
@@ -33,6 +38,7 @@ fn role_selectors() -> &'static [(SyntaxRole, ScopeSelectors)] {
                 let selector = scopes.join(", ").parse::<ScopeSelectors>().ok()?;
                 Some((role, selector))
             })
+            .chain(diff.into_iter().flatten())
             .collect()
     })
 }
@@ -75,10 +81,59 @@ fn classify(stack: &ScopeStack) -> SyntaxRole {
     best.map_or(SyntaxRole::Text, |(role, _)| role)
 }
 
+/// Code as one list of spans per source line.
+pub type CodeLines = Vec<Vec<Span>>;
+
+/// Split code into lines without highlighting it.
+pub fn plain_block(code: &str) -> CodeLines {
+    code.split_inclusive('\n')
+        .map(|line| {
+            let line = line.strip_suffix('\n').unwrap_or(line);
+            if line.is_empty() {
+                Vec::new()
+            } else {
+                vec![syntax_span(line, SyntaxRole::Text)]
+            }
+        })
+        .collect()
+}
+
+/// The text of a code block, as [`highlight_block`] takes it.
+pub fn code_text(lines: &[Vec<Span>]) -> String {
+    let mut out = String::new();
+    for line in lines {
+        out.extend(line.iter().map(|span| span.text.as_str()));
+        out.push('\n');
+    }
+    out
+}
+
+/// Highlight every code block in a document. Languages differ a lot in how
+/// long their grammars take to compile, so blocks are spread over threads.
+pub fn highlight_document(doc: &mut RenderedDoc) {
+    let blocks = doc.code_blocks_mut();
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    let threads = threads.min(blocks.len());
+    let blocks = Mutex::new(blocks.into_iter());
+    let work = || {
+        loop {
+            let next = blocks.lock().unwrap_or_else(PoisonError::into_inner).next();
+            let Some((lang, lines)) = next else { break };
+            *lines = highlight_block(&code_text(lines), Some(lang));
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..threads {
+            scope.spawn(work);
+        }
+        work();
+    });
+}
+
 /// Highlight a code block into per-line spans tagged with [`SyntaxRole`].
 ///
 /// Unknown languages (or plain text) yield a single `Text` span per line.
-pub fn highlight_block(code: &str, lang: Option<&str>) -> Vec<Vec<Span>> {
+pub fn highlight_block(code: &str, lang: Option<&str>) -> CodeLines {
     let ss = syntax_set();
     let syntax = lang
         .and_then(|l| ss.find_syntax_by_token(l))
@@ -134,6 +189,41 @@ fn syntax_span(text: &str, role: SyntaxRole) -> Span {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn roles(code: &str, lang: &str) -> Vec<SyntaxRole> {
+        highlight_block(code, Some(lang))
+            .iter()
+            .flatten()
+            .filter_map(|span| match span.role {
+                Role::Syntax(role) => Some(role),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn knows_languages_beyond_the_syntect_defaults() {
+        for (lang, code) in [
+            ("toml", "name = \"silk\""),
+            ("typescript", "const a: string = 'b';"),
+            ("dockerfile", "FROM rust:1"),
+            ("kotlin", "val a = \"b\""),
+            ("nix", "{ a = \"b\"; }"),
+        ] {
+            let roles = roles(code, lang);
+            assert!(
+                roles.iter().any(|role| *role != SyntaxRole::Text),
+                "{lang}: {roles:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn diffs_show_what_came_and_went() {
+        let roles = roles("-old\n+new\n", "diff");
+        assert!(roles.contains(&SyntaxRole::Deleted), "{roles:?}");
+        assert!(roles.contains(&SyntaxRole::Inserted), "{roles:?}");
+    }
 
     fn flatten(lines: &[Vec<Span>]) -> String {
         lines

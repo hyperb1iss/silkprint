@@ -14,7 +14,7 @@ use crate::render::origin::DocumentOrigin;
 use crate::render::semantics::{code_fence_language, wikilink_target};
 use crate::warnings::{SilkprintWarning, WarningCollector};
 
-use super::highlight::highlight_block;
+use super::highlight::plain_block;
 use super::model::{
     AlertKind, Align, Block, DescriptionItem, ItemMarker, LinkTarget, ListBlock, ListItem, Mods,
     OutlineItem, RenderedDoc, Role, Span,
@@ -125,7 +125,7 @@ impl<'a> Walker<'a, '_> {
                     out.push(csv_table_block(rows));
                 } else {
                     let lang = (!lang_token.is_empty()).then(|| lang_token.to_string());
-                    let lines = highlight_block(&cb.literal, lang.as_deref());
+                    let lines = plain_block(&cb.literal);
                     out.push(Block::CodeBlock { lang, lines });
                 }
             }
