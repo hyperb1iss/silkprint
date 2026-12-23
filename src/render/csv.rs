@@ -1,21 +1,58 @@
-pub fn parse_rows(source: &str) -> Option<Vec<Vec<String>>> {
-    let rows: Vec<Vec<String>> = source
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(parse_line)
-        .collect::<Option<_>>()?;
+//! Delimited tables: CSV, TSV, and the semicolon and pipe dialects.
 
-    (!rows.is_empty()
-        && rows
-            .iter()
-            .any(|row| row.iter().any(|cell| !cell.trim().is_empty())))
-    .then_some(rows)
+/// Delimiters worth trying, most distinctive first.
+const DELIMITERS: [char; 4] = ['\t', ',', ';', '|'];
+
+/// Records examined when guessing the delimiter.
+const SNIFF_RECORDS: usize = 10;
+
+/// Parse delimited text into rows of trimmed cells, detecting the delimiter.
+///
+/// Returns `None` when the quoting is broken or no cell holds any text, so the
+/// caller can show the source instead of a wrong table. Line breaks inside a
+/// quoted cell become spaces because both renderers lay a cell out inline.
+pub fn parse_rows(source: &str) -> Option<Vec<Vec<String>>> {
+    let source = source.trim_start_matches('\u{feff}');
+    let (delimiter, source) = match declared_delimiter(source) {
+        Some(declared) => declared,
+        None => (sniff_delimiter(source), source),
+    };
+    let rows = records(source, delimiter, usize::MAX)?;
+    rows.iter()
+        .any(|row| row.iter().any(|cell| !cell.is_empty()))
+        .then_some(rows)
 }
 
-fn parse_line(line: &str) -> Option<Vec<String>> {
+/// Excel's `sep=;` first line, which names the delimiter outright.
+fn declared_delimiter(source: &str) -> Option<(char, &str)> {
+    let rest = source.strip_prefix("sep=")?;
+    let delimiter = rest
+        .chars()
+        .next()
+        .filter(|ch| !ch.is_control() || *ch == '\t')?;
+    let (_, body) = rest.split_once('\n')?;
+    Some((delimiter, body))
+}
+
+/// Pick the delimiter that splits the opening records into the same number of
+/// cells, falling back to a comma.
+fn sniff_delimiter(source: &str) -> char {
+    DELIMITERS
+        .into_iter()
+        .find(|delimiter| {
+            records(source, *delimiter, SNIFF_RECORDS).is_some_and(|rows| {
+                let width = rows.first().map_or(0, Vec::len);
+                width > 1 && rows.iter().all(|row| row.len() == width)
+            })
+        })
+        .unwrap_or(',')
+}
+
+fn records(source: &str, delimiter: char, limit: usize) -> Option<Vec<Vec<String>>> {
+    let mut rows = Vec::new();
     let mut row = Vec::new();
     let mut cell = String::new();
-    let mut chars = line.chars().peekable();
+    let mut chars = source.chars().peekable();
     let mut quoted = false;
     let mut after_quote = false;
 
@@ -25,18 +62,28 @@ fn parse_line(line: &str) -> Option<Vec<String>> {
                 chars.next();
                 cell.push('"');
             }
-            '"' if !quoted && cell.trim().is_empty() => {
-                quoted = true;
-                after_quote = false;
-            }
             '"' if quoted => {
                 quoted = false;
                 after_quote = true;
             }
-            ',' if !quoted => {
-                row.push(cell.trim().to_string());
+            '\r' if quoted => {}
+            '\n' if quoted => cell.push(' '),
+            _ if quoted => cell.push(ch),
+            '"' if !after_quote && cell.trim().is_empty() => {
                 cell.clear();
+                quoted = true;
+            }
+            _ if ch == delimiter => {
+                row.push(take_cell(&mut cell));
                 after_quote = false;
+            }
+            '\n' => {
+                row.push(take_cell(&mut cell));
+                after_quote = false;
+                push_record(&mut rows, &mut row);
+                if rows.len() == limit {
+                    return Some(rows);
+                }
             }
             _ if after_quote && !ch.is_whitespace() => return None,
             _ => cell.push(ch),
@@ -46,8 +93,23 @@ fn parse_line(line: &str) -> Option<Vec<String>> {
     if quoted {
         return None;
     }
-    row.push(cell.trim().to_string());
-    Some(row)
+    row.push(take_cell(&mut cell));
+    push_record(&mut rows, &mut row);
+    Some(rows)
+}
+
+fn take_cell(cell: &mut String) -> String {
+    let text = cell.trim().to_string();
+    cell.clear();
+    text
+}
+
+/// Keep a finished record unless it came from a blank line.
+fn push_record(rows: &mut Vec<Vec<String>>, row: &mut Vec<String>) {
+    let row = std::mem::take(row);
+    if row.len() > 1 || row.iter().any(|cell| !cell.is_empty()) {
+        rows.push(row);
+    }
 }
 
 #[cfg(test)]
@@ -70,7 +132,39 @@ mod tests {
     }
 
     #[test]
+    fn quoted_cells_may_span_lines() {
+        let rows = parse_rows("name,note\r\nalpha,\"one\r\ntwo\"\r\nbeta,x\r\n").expect("rows");
+
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1], ["alpha", "one two"]);
+        assert_eq!(rows[2], ["beta", "x"]);
+    }
+
+    #[test]
+    fn detects_the_delimiter() {
+        let tabs = parse_rows("name\tplace\nann\tParis, France\n").expect("tabs");
+        assert_eq!(tabs[1], ["ann", "Paris, France"]);
+
+        let semicolons = parse_rows("name;price\nann;1,50\n").expect("semicolons");
+        assert_eq!(semicolons[1], ["ann", "1,50"]);
+
+        let declared = parse_rows("sep=|\na|b\n").expect("declared");
+        assert_eq!(declared, [["a", "b"]]);
+    }
+
+    #[test]
+    fn ragged_rows_and_blank_lines_survive() {
+        let rows = parse_rows("a,b,c\n\n1,2\n,,\n").expect("rows");
+
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1], ["1", "2"]);
+        assert_eq!(rows[2], ["", "", ""]);
+    }
+
+    #[test]
     fn rejects_unbalanced_quotes() {
         assert!(parse_rows("a,b\n\"oops,b\n").is_none());
+        assert!(parse_rows("a,b\n\"oops\" x,b\n").is_none());
+        assert!(parse_rows("\n \n").is_none());
     }
 }
