@@ -113,7 +113,7 @@ fn a_formula_that_runs_code_is_shown_as_source() {
     let (text, warnings) = render_text("before $#read(\"x\")$ after $x^2$", dir.path())
         .expect("one bad formula should not stop the document");
 
-    assert!(text.contains("before #read(\"x\") after"), "{text}");
+    assert!(text.contains("before $#read(“x”)$ after"), "{text}");
     assert!(
         matches!(
             warnings.as_slice(),
@@ -143,6 +143,42 @@ const ODD_ELEMENTS: &[(&str, &str)] = &[
     ),
     ("<table><td>a<table><td>b</td></table></td></table>", "ab"),
     ("<a href='u'><h2>title</h2></a>", "title"),
+    ("Press :hash: or :asterisk: now", "now"),
+    ("PATH=$HOME/bin:$PATH here", "PATH=$HOME/bin:$PATH here"),
+    ("| `a` | `b` |\n| --- | --- |\n| c | d |", "abcd"),
+    (
+        "<h1>say #linebreak(); <br> twice</h1>",
+        "say #linebreak(); twice",
+    ),
+    ("---\n# Title\n---\n\ntext", "Titletext"),
+    // Lists and formulas that split the paragraph around a link.
+    (
+        "<a href='u'><ul><li>x</li></ul>Docs</a> or ask",
+        "xDocsorask",
+    ),
+    (
+        "<a href='u'><ul><li>x</li></ul><b>Docs</b></a> or ask",
+        "xDocsorask",
+    ),
+    (
+        "<div><a href='u'><table><tr><td>x</td></tr></table>y</a> z</div>",
+        "xyz",
+    ),
+    (
+        "<p><a href='u'><details><summary>s</summary>d</details></a> z</p>",
+        "sdz",
+    ),
+    ("[a $$x$$ b](u) c", "c"),
+    ("- [$$x$$ y](u) z", "z"),
+    // The color ends up in the picture as it is, quotes and all.
+    (
+        "```mermaid\ngraph TD\n  A-->B\n  style A fill:\"#f9f\"\n```",
+        "graph TD",
+    ),
+    (
+        "```mermaid\ngraph TD\n  A[a\u{1}b]-->B\n```\n\nafter",
+        "after",
+    ),
 ];
 
 #[test]

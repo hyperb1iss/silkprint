@@ -15,6 +15,8 @@ use crate::theme::ResolvedTheme;
 use crate::theme::contrast::{contrast_ratio, distinct, mix};
 use crate::warnings::{SilkprintWarning, WarningCollector};
 
+use super::typst::{Fonts, check_snippet};
+
 /// Virtual path prefix for mermaid SVGs served through the Typst World.
 pub const MERMAID_VPATH_PREFIX: &str = "/__mermaid_";
 
@@ -39,12 +41,23 @@ impl Diagrams {
 
     /// Render the next diagram and return its virtual path.
     ///
-    /// Returns `None`, with a warning, when the source is not valid Mermaid.
-    pub fn render(&mut self, source: &str, warnings: &mut WarningCollector) -> Option<String> {
+    /// Returns `None`, with a warning, when the source is not valid Mermaid or
+    /// Typst can't draw what it says.
+    pub fn render(
+        &mut self,
+        source: &str,
+        fonts: &Fonts,
+        warnings: &mut WarningCollector,
+    ) -> Option<String> {
         self.seen += 1;
-        match render(source, &self.options) {
+        let vpath = format!("{MERMAID_VPATH_PREFIX}{}.svg", self.seen);
+        let drawn = render(source, &self.options).and_then(|svg| {
+            let markup = format!("#image(\"{vpath}\")");
+            check_snippet(&markup, fonts, Some((&vpath, &svg)))?;
+            Ok(svg)
+        });
+        match drawn {
             Ok(svg) => {
-                let vpath = format!("{MERMAID_VPATH_PREFIX}{}.svg", self.seen);
                 self.svgs.insert(vpath.clone(), svg);
                 Some(vpath)
             }

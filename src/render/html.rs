@@ -368,11 +368,19 @@ fn collect_text(node: NodeRef<'_, Node>, out: &mut String) {
 /// headers like `<h1><br>Title<br></h1>`). These produce explicit line breaks that
 /// look terrible inside Typst headings. We strip them and collapse runs of whitespace.
 fn clean_heading_content(s: &str) -> String {
-    s.replace("#linebreak();", " ")
-        .replace('\n', " ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut out = String::with_capacity(s.len());
+    for part in s.split_inclusive("#linebreak();") {
+        // Written out in the title, it has a backslash in front.
+        let text = part.strip_suffix("#linebreak();").filter(|text| {
+            let slashes = text.len() - text.trim_end_matches('\\').len();
+            slashes % 2 == 0
+        });
+        out.push_str(text.unwrap_or(part));
+        if text.is_some() {
+            out.push(' ');
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Parse the `align` attribute into a Typst alignment keyword.

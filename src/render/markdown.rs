@@ -751,7 +751,7 @@ fn emit_extracted<'a>(node: &'a AstNode<'a>, extracted: ExtractedNode, ctx: &mut
             {
                 emit_csv_table(ctx, &rows);
             } else if lang == "mermaid"
-                && let Some(vpath) = ctx.diagrams.render(&literal, ctx.warnings)
+                && let Some(vpath) = ctx.diagrams.render(&literal, ctx.fonts, ctx.warnings)
             {
                 ctx.newline();
                 let _ = writeln!(ctx.out, "#align(center)[#image(\"{vpath}\")]");
@@ -877,7 +877,8 @@ fn emit_extracted<'a>(node: &'a AstNode<'a>, extracted: ExtractedNode, ctx: &mut
 
         // ─── Emoji shortcode (resolved to unicode by comrak) ─────
         ExtractedNode::ShortCode { emoji } => {
-            ctx.push(&emoji);
+            // Two of them are a plain `#` and `*` with a frame around it.
+            ctx.push(&escape_typst_content(&emoji));
         }
 
         // ─── Raw output node (programmatic only) ─────────────────
@@ -920,7 +921,8 @@ fn emit_math(ctx: &mut EmitContext<'_>, formula: &str, display: bool) {
                 ctx.newline();
                 emit_code_block(ctx, "", formula);
             } else {
-                ctx.push(&typst_inline_code(formula));
+                // More likely `$HOME/bin:$PATH` than a formula.
+                ctx.push(&escape_typst_content(&format!("${formula}$")));
             }
         }
     }
@@ -950,6 +952,13 @@ fn emit_link<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>, url: &str) {
         None => typst_link_target(url),
     };
     match target {
+        // See the same for HTML: a link can't be tagged when something in it
+        // splits the paragraph.
+        Ok(target) if has_display_math(node) => {
+            let _ = write!(ctx.out, "#link({target}, block[");
+            emit_children(node, ctx);
+            ctx.push("]);");
+        }
         Ok(target) => emit_call(node, ctx, &format!("link({target})")),
         Err(message) => {
             let mut text = String::new();
@@ -961,6 +970,12 @@ fn emit_link<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>, url: &str) {
             emit_children(node, ctx);
         }
     }
+}
+
+fn has_display_math<'a>(node: &'a AstNode<'a>) -> bool {
+    node.descendants().any(
+        |child| matches!(&child.data.borrow().value, NodeValue::Math(math) if math.display_math),
+    )
 }
 
 /// Emit a node's children as the content of a Typst function.
@@ -1514,9 +1529,13 @@ fn has_empty_header<'a>(table_node: &'a AstNode<'a>) -> bool {
     drop(data);
 
     first_row.children().all(|cell| {
-        let mut text = String::new();
-        collect_text(cell, &mut text);
-        text.trim().is_empty()
+        cell.descendants()
+            .skip(1)
+            .all(|node| match &node.data.borrow().value {
+                NodeValue::Text(text) => text.trim().is_empty(),
+                NodeValue::SoftBreak | NodeValue::LineBreak => true,
+                _ => false,
+            })
     })
 }
 
