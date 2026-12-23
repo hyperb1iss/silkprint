@@ -133,7 +133,7 @@ fn handle_read_stdin(cli: &Cli, asked: bool) -> miette::Result<()> {
 fn handle_read_directory(cli: &Cli, dir: &Path) -> miette::Result<()> {
     if !is_interactive(cli) {
         return Err(silkprint::error::SilkprintError::InputRead {
-            path: dir.display().to_string(),
+            path: silkprint::error::printable(dir.display()),
             source: io::Error::new(
                 io::ErrorKind::IsADirectory,
                 "browsing a directory needs an interactive terminal",

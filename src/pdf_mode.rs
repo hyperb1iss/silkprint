@@ -210,7 +210,7 @@ fn handle_render(
         debug!("writing PDF to: {}", path.display());
         std::fs::write(path, &pdf.bytes).map_err(|e| {
             silkprint::error::SilkprintError::OutputWrite {
-                path: path.display().to_string(),
+                path: silkprint::error::printable(path.display()),
                 source: e,
             }
         })?;

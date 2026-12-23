@@ -25,7 +25,7 @@ fn require_input(input: Option<PathBuf>) -> miette::Result<PathBuf> {
     })?;
     if !path.exists() {
         return Err(silkprint::error::SilkprintError::InputRead {
-            path: path.display().to_string(),
+            path: silkprint::error::printable(path.display()),
             source: io::Error::new(io::ErrorKind::NotFound, "file not found"),
         }
         .into());

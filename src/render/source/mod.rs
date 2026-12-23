@@ -29,7 +29,7 @@ pub use detect::{Pace, SourceKind, by_name, detect, pace};
 pub use language::syntax_set;
 
 pub use super::assets::Assets;
-use crate::error::SilkprintError;
+use crate::error::{SilkprintError, printable};
 use markup::{Block, to_markdown};
 
 /// Bytes enough to recognise any format that is recognisable from its start.
@@ -99,9 +99,11 @@ impl Metadata {
             ("date", &self.date),
             ("lang", &lang),
         ] {
-            // Every JSON string is a YAML string.
-            if let Some(value) = value.as_ref().filter(|value| !value.is_empty())
-                && let Ok(value) = serde_json::to_string(value)
+            // Every JSON string is a YAML string, as long as it has no odd
+            // control characters.
+            if let Some(value) = value.as_ref().map(|value| one_line(value))
+                && !value.is_empty()
+                && let Ok(value) = serde_json::to_string(&value)
             {
                 let _ = writeln!(out, "{name}: {value}");
             }
@@ -111,6 +113,23 @@ impl Metadata {
         }
         format!("---\n{out}---\n\n")
     }
+}
+
+/// Metadata as text on one line. Old software wrote curly quotes and dashes in
+/// the numbers that Windows has them at, where Unicode has control characters.
+fn one_line(value: &str) -> String {
+    let readable = |ch: char| match u32::from(ch) {
+        code @ 0x80..=0x9f => {
+            let byte = [u8::try_from(code).ok()?];
+            let (text, _) = encoding_rs::WINDOWS_1252.decode_without_bom_handling(&byte);
+            text.chars().next().filter(|ch| !ch.is_control())
+        }
+        0xfffe | 0xffff => None,
+        _ if ch.is_whitespace() => Some(' '),
+        _ => Some(ch).filter(|ch| !ch.is_control()),
+    };
+    let text: String = value.chars().filter_map(readable).collect();
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 impl From<String> for Converted {
@@ -132,7 +151,7 @@ pub fn load(path: &Path) -> Result<SourceDocument, SilkprintError> {
 /// is missing for a pipe such as `/dev/fd/63`.
 pub fn read(path: &Path) -> Result<(Option<String>, Vec<u8>), SilkprintError> {
     let unreadable = |source| SilkprintError::InputRead {
-        path: path.display().to_string(),
+        path: printable(path.display()),
         source,
     };
     let mut file = File::open(path).map_err(unreadable)?;
@@ -186,13 +205,13 @@ pub fn from_bytes(name: Option<&str>, bytes: Vec<u8>) -> Result<SourceDocument, 
         |Malformed { format, message }| SilkprintError::MalformedInput {
             name: display_name(name),
             format,
-            message,
+            message: printable(message),
         },
     )?;
     Ok(SourceDocument {
         kind,
         body: metadata.front_matter() + &body,
-        title: metadata.title,
+        title: metadata.title.as_deref().map(one_line),
         assets,
     })
 }
@@ -221,7 +240,7 @@ fn document_name(path: &Path) -> Option<String> {
 }
 
 fn display_name(name: Option<&str>) -> String {
-    name.unwrap_or("The input").to_string()
+    printable(name.unwrap_or("The input"))
 }
 
 fn unsupported(name: &str, kind: &SourceKind) -> SilkprintError {
@@ -233,5 +252,31 @@ fn unsupported(name: &str, kind: &SourceKind) -> SilkprintError {
         name: name.to_string(),
         what: what.to_string(),
         hint: detect::hint(what).to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn odd_characters_in_metadata_do_not_break_the_front_matter() {
+        let metadata = Metadata {
+            title: Some("It\u{92}s \u{96} a\u{1b}[31m\ttest\u{85}\u{fffe}\u{7f}\n\"x\"".into()),
+            ..Metadata::default()
+        };
+        assert_eq!(
+            metadata.front_matter(),
+            "---\ntitle: \"It\u{2019}s \u{2013} a[31m test\u{2026} \\\"x\\\"\"\n---\n\n"
+        );
+    }
+
+    #[test]
+    fn errors_name_files_without_their_escape_sequences() {
+        let error = from_bytes(Some("\u{1b}]0;x\u{7}a.zip"), b"PK\x03\x04".to_vec())
+            .expect_err("a ZIP archive");
+        assert!(!error.to_string().contains(char::is_control), "{error:?}");
     }
 }

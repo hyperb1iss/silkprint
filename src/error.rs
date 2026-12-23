@@ -4,6 +4,13 @@
 
 use std::io;
 
+/// Text from outside, safe to print: an escape sequence in the name of a file
+/// could rewrite what is on the screen.
+pub fn printable(text: impl std::fmt::Display) -> String {
+    let text = text.to_string();
+    text.chars().filter(|ch| !ch.is_control()).collect()
+}
+
 /// All errors that can occur during `SilkPrint` operation.
 #[derive(Debug, thiserror::Error, miette::Diagnostic)]
 pub enum SilkprintError {

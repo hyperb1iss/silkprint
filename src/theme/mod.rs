@@ -92,7 +92,7 @@ fn load_toml_source(source: &ThemeSource) -> Result<String, SilkprintError> {
             }),
         ThemeSource::Custom(path) => {
             std::fs::read_to_string(path).map_err(|e| SilkprintError::InputRead {
-                path: path.display().to_string(),
+                path: crate::error::printable(path.display()),
                 source: e,
             })
         }
