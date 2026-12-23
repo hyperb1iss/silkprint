@@ -70,7 +70,10 @@ fn role_from_name(name: &str) -> Option<SyntaxRole> {
 
 /// Classify a scope stack into a [`SyntaxRole`], picking the highest-power match.
 fn classify(stack: &ScopeStack) -> SyntaxRole {
+    // What decides is close by. Data nested thousands of levels deep would
+    // otherwise take forever.
     let scopes = stack.as_slice();
+    let scopes = &scopes[scopes.len().saturating_sub(64)..];
     let mut best: Option<(SyntaxRole, f64)> = None;
     for (role, selector) in role_selectors() {
         if let Some(power) = selector.does_match(scopes) {

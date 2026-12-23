@@ -161,7 +161,8 @@ fn indent_json(text: &str) -> String {
     let mut rest = text;
     let new_line = |out: &mut String, depth: usize| {
         out.push('\n');
-        out.push_str(&"  ".repeat(depth));
+        // Deeper than this, the code is off the page either way.
+        out.push_str(&"  ".repeat(depth.min(40)));
     };
     while let Some(ch) = rest.chars().next() {
         let mut taken = ch.len_utf8();
