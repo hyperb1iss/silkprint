@@ -1,24 +1,28 @@
 //! Drawing: the page, and the chrome around it.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
+use std::sync::Arc;
 
 use ratatui::Frame;
 use ratatui::buffer::{Buffer, CellDiffOption};
 use ratatui::layout::{Position as Cell, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Clear, Widget as _};
-use ratatui_image::sliced::{SignedPosition, SlicedImage};
 
-use crate::render::terminal::layout::display_width;
+use crate::render::pages::{Highlight, Paper, Rect as PageRect};
+use crate::render::terminal::layout::{display_width, sanitize};
 use crate::render::terminal::lines::{FigureSource, Line, Tag};
-use crate::render::terminal::model::{LinkTarget, Rgb};
+use crate::render::terminal::model::{AlertKind, LinkTarget, Rgb};
+use crate::render::terminal::palette::readable;
 
 use super::actions::{ACTIONS, key_label};
-use super::figures::Slot;
+use super::figures::{Part, Sheet, Slot};
 use super::find::Stretch;
 use super::finder::{Finder, Item, Kind, Row};
 use super::select::Selection;
-use super::tab::View;
+use super::sheets::Placed;
+use super::tab::{Destination, LinkRef, View};
 use super::text::truncate_plain;
 use super::{App, Side};
 
@@ -83,6 +87,7 @@ impl App {
             self.finder = Some(finder);
         }
         skip_emoji_tails(frame.buffer_mut());
+        self.placeholders.finish(frame.buffer_mut());
         if let Some(cursor) = cursor {
             frame.set_cursor_position(cursor);
         }
@@ -95,8 +100,18 @@ impl App {
         let tab = &self.tabs[self.active];
         let base = self.chrome.style("page");
         let top = tab.scroll;
+        if tab.view == View::Pages && self.figures.shows_pages() {
+            self.draw_sheets(buf);
+            return;
+        }
         if tab.source.trim().is_empty() && !self.is_streaming() && page.height > 2 {
-            let hint = "nothing to read yet. ^p opens a file";
+            let hint = if tab.is_making() {
+                "reading\u{2026}"
+            } else if tab.came_as_pages() {
+                "this PDF has no text, only pictures of it"
+            } else {
+                "nothing to read yet. ^p opens a file"
+            };
             let width = small(display_width(hint)).min(page.width);
             let at = centered(page, width, 1);
             buf.set_stringn(
@@ -152,7 +167,7 @@ impl App {
     /// A bar beside every block the last reload changed.
     fn draw_changed(&self, buf: &mut Buffer) {
         let tab = self.tab();
-        if tab.changed.is_empty() || tab.view == View::Source {
+        if tab.changed.is_empty() || tab.view != View::Rendered {
             return;
         }
         let page = self.areas.page;
@@ -184,7 +199,7 @@ impl App {
         let mut col = 0;
         for run in &line.runs {
             let end = col + run.width();
-            if run.link == Some(hover.link) {
+            if run.link.map(LinkRef::Text) == Some(hover.link) {
                 let stretch = Stretch {
                     line: hover.line,
                     start: col,
@@ -205,7 +220,7 @@ impl App {
         // its images ready.
         let screen = tab.scroll..tab.scroll + tab.height;
         let near = screen.start.saturating_sub(tab.height)..screen.end + tab.height;
-        let mut placed = Vec::new();
+        let mut placed: Vec<(Slot, usize, Rect, u16)> = Vec::new();
         let mut upcoming = Vec::new();
         let mut unloaded = Vec::new();
         for idx in near {
@@ -221,6 +236,7 @@ impl App {
                 cols: figure.cols,
                 rows: figure.rows,
                 page: self.skin.palette.page,
+                part: Part::Whole,
             };
             if matches!(figure.source, FigureSource::Heading { .. }) {
                 let top = idx - usize::from(row);
@@ -233,14 +249,16 @@ impl App {
             }
             if !screen.contains(&idx) {
                 upcoming.push(slot);
-            } else if placed.last().is_none_or(|(_, last, _)| *last != id) {
+            } else if placed.last().is_none_or(|(_, last, ..)| *last != id) {
                 self.figures.want(slot);
-                let x = i16::try_from(line.indent()).unwrap_or(i16::MAX);
-                // Lines from the figure's top down to the top of the screen
-                // are above it, hence negative.
-                let down = i16::try_from(idx - tab.scroll).unwrap_or(i16::MAX);
-                let up = i16::try_from(row).unwrap_or(i16::MAX);
-                placed.push((slot, id, SignedPosition::from((x, down - up))));
+                let left = small(line.indent()).min(page.width);
+                let area = Rect {
+                    x: page.x + left,
+                    y: page.y + small(idx - tab.scroll),
+                    width: page.width - left,
+                    ..page
+                };
+                placed.push((slot, id, area, row));
             }
         }
         for slot in upcoming {
@@ -251,12 +269,177 @@ impl App {
             self.figures.load(unloaded, &context);
         }
         self.figures.end_frame();
-        for (slot, _, at) in placed {
-            let fits = u16::try_from(at.x).is_ok_and(|x| x < page.width);
-            if let Some(protocol) = self.figures.protocol(slot).filter(|_| fits) {
-                SlicedImage::new(protocol, at).render(page, buf);
+        for (slot, _, area, above) in placed {
+            if let Some(picture) = self.figures.protocol(slot) {
+                let area = area.intersection(page);
+                self.placeholders.draw(picture, area, above, buf);
             }
         }
+    }
+
+    /// Draw the pages on screen, and get the ones around them ready.
+    fn draw_sheets(&mut self, buf: &mut Buffer) {
+        let page = self.areas.page;
+        let tab = &self.tabs[self.active];
+        let Some(sheets) = &tab.sheets else { return };
+        self.figures.begin_frame();
+        let palette = &self.skin.palette;
+        // A preview is in the theme's colors already.
+        let night = sheets.made_from.is_none() && !self.original_colors;
+        let paper = if night {
+            Paper::Night {
+                background: to_image(palette.page),
+                foreground: to_image(palette.text),
+            }
+        } else {
+            Paper::Original
+        };
+        let blank = if tab.came_as_pages() && !night {
+            Rgb(255, 255, 255)
+        } else {
+            palette.page
+        };
+
+        let screen = tab.scroll..tab.scroll + tab.height;
+        let near = screen.start.saturating_sub(tab.height)..screen.end + tab.height;
+        let mut here = Vec::new();
+        let mut upcoming = Vec::new();
+        for idx in sheets.pages_in(&near) {
+            let Some(placed) = sheets.placed(idx) else {
+                continue;
+            };
+            let sheet = Sheet {
+                doc: sheets.doc.clone(),
+                id: sheets.id,
+                page: idx,
+                width: placed.width,
+                paper,
+            };
+            let marks = self.marks_on(idx, placed);
+            for rows in placed.bands(&near) {
+                let top = placed.lines.start + rows.start;
+                let lines = top..top + rows.len();
+                let (marks, marks_key) = marks_within(&marks, &rows, self.figures.cell().1);
+                let slot = Slot {
+                    key: sheet.key(),
+                    cols: placed.cols,
+                    rows: small(rows.len()),
+                    page: palette.page,
+                    part: Part::Band {
+                        row: small(rows.start),
+                        marks: marks_key,
+                    },
+                };
+                let shown = lines.start < screen.end && lines.end > screen.start;
+                let at = (small(placed.left), top);
+                let list = if shown { &mut here } else { &mut upcoming };
+                list.push((slot, sheet.clone(), marks, at));
+            }
+        }
+        let keys: Vec<_> = here.iter().map(|(slot, ..)| slot.key).collect();
+        let mut placed = Vec::new();
+        for (slot, sheet, marks, at) in here.into_iter().chain(upcoming) {
+            if keys.contains(&slot.key) {
+                placed.push((slot, at));
+            }
+            self.figures.want_band(slot, sheet, marks);
+        }
+        self.figures.retain_used(&keys);
+        self.figures.end_frame();
+
+        if blank == palette.page {
+            self.draw_page_edges(&screen, buf);
+        }
+        let mut explained = None;
+        for (slot, (left, top)) in placed {
+            let from = top.max(screen.start);
+            let to = (top + usize::from(slot.rows)).min(screen.end);
+            if from >= to || left >= page.width {
+                continue;
+            }
+            let area = Rect::new(
+                page.x + left,
+                page.y + small(from - screen.start),
+                slot.cols.min(page.width - left),
+                small(to - from),
+            );
+            if let Some(picture) = self.figures.protocol(slot) {
+                let above = small(from - top);
+                self.placeholders.draw(picture, area, above, buf);
+                continue;
+            }
+            buf.set_style(area, Style::new().bg(to_color(blank)));
+            if let Some(reason) = self.figures.failure(slot.key)
+                && explained.replace(slot.key) != Some(slot.key)
+            {
+                let style = Style::new()
+                    .fg(to_color(readable(palette.muted, blank)))
+                    .bg(to_color(blank));
+                let text = truncate_plain(reason, usize::from(area.width.saturating_sub(4)));
+                buf.set_string(area.x + 2, area.y, text, style);
+            }
+        }
+    }
+
+    /// Where the paper is the color of the screen, only this shows where a page
+    /// ends.
+    fn draw_page_edges(&self, screen: &Range<usize>, buf: &mut Buffer) {
+        let page = self.areas.page;
+        let Some(sheets) = &self.tab().sheets else {
+            return;
+        };
+        for idx in sheets.pages_in(screen).filter(|idx| *idx > 0) {
+            let Some(placed) = sheets.placed(idx) else {
+                continue;
+            };
+            if let Some(y) = row_of(placed.lines.start - 1, screen.start, page) {
+                let edge = "\u{2500}".repeat(usize::from(placed.cols));
+                let x = page.x + small(placed.left);
+                buf.set_string(x, y, edge, self.chrome.style("bar.track"));
+            }
+        }
+    }
+
+    /// Everything to highlight on a page, in pixels.
+    fn marks_on(&self, page: usize, placed: &Placed) -> Vec<Highlight> {
+        const FAINT: u8 = 90;
+        const STRONG: u8 = 215;
+        let tab = self.tab();
+        let Some(sheets) = &tab.sheets else {
+            return Vec::new();
+        };
+        let palette = &self.skin.palette;
+        let found = palette.alert(AlertKind::Warning);
+        let mut marks = Vec::new();
+        let mut mark = |rect: &PageRect, Rgb(r, g, b): Rgb, alpha: u8| {
+            let scale = placed.scale;
+            marks.push(Highlight {
+                rect: PageRect::new(
+                    rect.x0 * scale,
+                    rect.y0 * scale,
+                    rect.x1 * scale,
+                    rect.y1 * scale,
+                ),
+                color: image::Rgba([r, g, b, alpha]),
+            });
+        };
+        let (first, hits) = sheets.hits_on(page);
+        for (idx, hit) in (first..).zip(hits) {
+            let current = idx == tab.search.current;
+            for rect in &hit.rects {
+                mark(rect, found, if current { STRONG } else { FAINT });
+            }
+        }
+        for rect in sheets.marked_areas(page) {
+            mark(&rect, palette.accent, FAINT);
+        }
+        if let Some(LinkRef::Page { page: on, index }) = self.hover.as_ref().map(|h| h.link)
+            && on == page
+            && let Some(link) = sheets.link(page, index)
+        {
+            mark(&link.rect, palette.accent, FAINT);
+        }
+        marks
     }
 
     /// Whether the text under a title is in use, so the picture must not cover
@@ -283,11 +466,12 @@ impl App {
         let start = tab.scroll * (rows - thumb) / tab.max_scroll();
         let row_of = |line: usize| line * rows / lines;
         let mut marks = vec![("bar.track", "\u{2595}"); rows];
-        for item in tab.doc.outline.iter().filter(|item| item.level <= 2) {
-            if tab.view == View::Rendered
-                && let Some(range) = tab.layout.blocks.get(item.block_index)
+        let entries = tab.outline().iter().enumerate();
+        for (idx, _) in entries.filter(|(_, item)| item.level <= 2) {
+            if tab.view != View::Source
+                && let Some(line) = tab.outline_line(idx)
             {
-                marks[row_of(range.start).min(rows - 1)] = ("bar.heading", "\u{2590}");
+                marks[row_of(line).min(rows - 1)] = ("bar.heading", "\u{2590}");
             }
         }
         for mark in &mut marks[start..(start + thumb).min(rows)] {
@@ -350,7 +534,7 @@ impl App {
         }
         let widest = match side {
             Side::Contents => {
-                let outline = &self.tab().doc.outline;
+                let outline = self.tab().outline();
                 if outline.is_empty() && !self.side_focused {
                     return None;
                 }
@@ -408,7 +592,7 @@ impl App {
         let tab = &self.tabs[self.active];
         let current = tab.current_heading();
         let focus = self.side_focused.then_some(tab.outline_cursor);
-        let outline = &tab.doc.outline;
+        let outline = tab.outline();
         self.outline_offset = keep_visible(
             self.outline_offset,
             focus.or(current).filter(|_| !self.side_scrolled),
@@ -526,11 +710,12 @@ impl App {
         if let Some(link) = self
             .hover
             .as_ref()
-            .and_then(|h| self.tab().doc.links.get(h.link))
+            .and_then(|hover| self.tab().destination(hover.link))
         {
             let target = match link {
-                LinkTarget::Url(url) => url.clone(),
-                LinkTarget::Anchor(anchor) => format!("#{anchor}"),
+                Destination::Link(LinkTarget::Url(url)) => sanitize(&url).into_owned(),
+                Destination::Link(LinkTarget::Anchor(anchor)) => format!("#{anchor}"),
+                Destination::Page { page, .. } => format!("page {}", page + 1),
             };
             let accent = self.chrome.style("panel.accent");
             buf.set_string(x, row.y, truncate_plain(&target, room), accent);
@@ -578,6 +763,7 @@ impl App {
         if !tab.search.query.is_empty() {
             let count = tab.search.matches.len();
             parts.push(match count {
+                0 if tab.is_searching() => "searching".to_string(),
                 0 => "no matches".to_string(),
                 _ => format!("{} of {count}", tab.search.current + 1),
             });
@@ -587,8 +773,14 @@ impl App {
         } else if tab.origin.is_none() && self.is_streaming() {
             parts.push("streaming".to_string());
         }
+        if tab.is_making() {
+            parts.push("typesetting".to_string());
+        }
         if tab.view == View::Source {
             parts.push(format!("line {}", tab.source_line()));
+        }
+        if let (Some(page), Some(sheets)) = (tab.current_page(), &tab.sheets) {
+            parts.push(format!("page {} of {}", page + 1, sheets.page_count()));
         }
         let max = tab.max_scroll();
         if let Some(percent) = (tab.scroll * 100).checked_div(max) {
@@ -644,13 +836,20 @@ impl App {
         let widest = hover.note.iter().map(Line::width).max().unwrap_or(0);
         let width = (small(widest) + 4).min(page.width);
         let height = (small(hover.note.len()) + 2).min(page.height);
-        let col = self.tab().layout.lines.get(hover.line).map_or(0, |line| {
-            let before = line
-                .runs
-                .iter()
-                .take_while(|run| run.link != Some(hover.link));
-            before.map(super::super::lines::Run::width).sum::<usize>()
-        });
+        let col = match (hover.link, &self.tab().sheets) {
+            (LinkRef::Page { page, index }, Some(sheets)) => {
+                let area = sheets.link(page, index);
+                area.and_then(|link| sheets.cells(page, &link.rect))
+                    .map_or(0, |cells| cells.start)
+            }
+            _ => self.tab().layout.lines.get(hover.line).map_or(0, |line| {
+                let before = line
+                    .runs
+                    .iter()
+                    .take_while(|run| run.link.map(LinkRef::Text) != Some(hover.link));
+                before.map(super::super::lines::Run::width).sum::<usize>()
+            }),
+        };
         let x = (page.x + small(col)).min(page.right() - width);
         let below = y + 1 + height <= page.bottom();
         let top = if below {
@@ -925,6 +1124,31 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
         width,
         height,
     )
+}
+
+/// The marks that touch these rows of a page, and something to tell them from
+/// others by.
+fn marks_within(marks: &[Highlight], rows: &Range<usize>, row: u32) -> (Arc<[Highlight]>, u64) {
+    let row = f32::from(u16::try_from(row).unwrap_or(u16::MAX));
+    let edge = |rows: usize| f32::from(small(rows)) * row;
+    let (top, bottom) = (edge(rows.start), edge(rows.end));
+    let marks: Arc<[Highlight]> = marks
+        .iter()
+        .filter(|mark| mark.rect.y0 < bottom && mark.rect.y1 > top)
+        .copied()
+        .collect();
+    let mut hasher = DefaultHasher::new();
+    for Highlight { rect, color } in &*marks {
+        [rect.x0, rect.y0, rect.x1, rect.y1]
+            .map(f32::to_bits)
+            .hash(&mut hasher);
+        color.0.hash(&mut hasher);
+    }
+    (marks, hasher.finish())
+}
+
+fn to_image(Rgb(r, g, b): Rgb) -> image::Rgb<u8> {
+    image::Rgb([r, g, b])
 }
 
 fn small(value: usize) -> u16 {

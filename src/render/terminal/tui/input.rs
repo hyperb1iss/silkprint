@@ -8,12 +8,12 @@ use ratatui::layout::{Position as Cell, Rect};
 use crate::render::terminal::caps::ColorTier;
 use crate::render::terminal::compose::{Column, ComposeOptions, compose};
 use crate::render::terminal::lines::{NoFigures, Tag};
-use crate::render::terminal::model::{Block, LinkId, LinkTarget, RenderedDoc};
+use crate::render::terminal::model::{Block, LinkTarget, RenderedDoc, Span};
 
 use super::actions::{Action, Chord, Lookup};
 use super::finder::{Choice, Finder, Kind};
 use super::select::{Point, Selection, paragraph_at, word_at};
-use super::tab::{Jump, View};
+use super::tab::{Destination, Jump, LinkRef, View};
 use super::text::truncate_plain;
 use super::{App, Drag, Hints, Hover, MEASURES, Mark, Side, Skin, Target};
 
@@ -22,6 +22,7 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// Letters for hints, easiest to reach first.
 const HINT_KEYS: &[u8] = b"asdfjklghqwertyuiopzxcvbnm";
 const NOTE_WIDTH: usize = 56;
+const MIN_MEASURE: usize = 40;
 
 impl App {
     // ─── Keys ────────────────────────────────────────────────────
@@ -80,13 +81,20 @@ impl App {
     fn dismiss(&mut self) {
         if !self.pending.is_empty() {
             self.pending.clear();
-        } else if self.selection.take().is_some() || self.toast.take().is_some() {
+        } else if self.unselect() || self.toast.take().is_some() {
         } else if self.side_focused {
             self.side_focused = false;
         } else {
-            self.tab_mut().search = super::tab::Search::default();
+            self.tab_mut().clear_search();
             self.tab_mut().changed.clear();
         }
+    }
+
+    /// Returns whether anything was selected.
+    pub(super) fn unselect(&mut self) -> bool {
+        let sheets = self.tab_mut().sheets.as_mut();
+        let marked = sheets.and_then(|sheets| sheets.marked.take()).is_some();
+        self.selection.take().is_some() || marked
     }
 
     pub(super) fn run(&mut self, action: Action) {
@@ -101,12 +109,17 @@ impl App {
             Action::PageUp => self.glide_by(-page),
             Action::Top => self.glide_to(0),
             Action::Bottom => self.glide_to(usize::MAX),
+            Action::HeadingNext | Action::HeadingPrev if self.tab().outline().is_empty() => {
+                self.step_page(action == Action::HeadingNext, page);
+            }
             Action::HeadingNext => self.move_with(|tab| tab.step_heading(true)),
             Action::HeadingPrev => self.move_with(|tab| tab.step_heading(false)),
+            Action::NextPage => self.step_page(true, page),
+            Action::PrevPage => self.step_page(false, page),
 
             Action::Search => {
                 self.searching = Some(self.tab().scroll);
-                self.tab_mut().search = super::tab::Search::default();
+                self.tab_mut().clear_search();
             }
             Action::NextMatch => self.move_with(|tab| tab.step_match(true)),
             Action::PrevMatch => self.move_with(|tab| tab.step_match(false)),
@@ -129,6 +142,10 @@ impl App {
             Action::ToggleFocus => self.toggle_focus(),
             Action::Theme => self.find_theme(),
             Action::Measure => self.step_measure(),
+            Action::Wider => self.change_measure(true),
+            Action::Narrower => self.change_measure(false),
+            Action::TogglePages => self.toggle_pages(),
+            Action::OriginalColors => self.toggle_original_colors(),
             Action::ToggleFold => {
                 if self.tab().view == View::Rendered && self.tab_mut().toggle_fold().is_none() {
                     self.say("nothing to fold here");
@@ -139,7 +156,10 @@ impl App {
                     self.tab_mut().toggle_all_folds();
                 }
             }
-            Action::ToggleSource => self.tab_mut().toggle_source(),
+            Action::ToggleSource => {
+                let source = self.tab().view == View::Source;
+                self.show_as(if source { View::Rendered } else { View::Source });
+            }
 
             Action::Edit => self.edit(),
             Action::TabNext => self.step_tab(true),
@@ -155,10 +175,67 @@ impl App {
             .iter()
             .find(|cols| **cols > self.measure)
             .unwrap_or(&MEASURES[0]);
-        self.measure = *next;
-        self.say(match *next {
+        self.set_measure(*next);
+    }
+
+    fn set_measure(&mut self, measure: usize) {
+        self.measure = measure;
+        self.say(match measure {
             usize::MAX => "full width".to_string(),
             cols => format!("{cols} columns wide"),
+        });
+    }
+
+    /// Change the width a little, from what it comes to in this window.
+    fn change_measure(&mut self, wider: bool) {
+        const STEP: usize = 10;
+        let room = usize::from(self.areas.page.width);
+        let now = self.measure.min(room);
+        if wider && now == room {
+            self.set_measure(usize::MAX);
+        } else if wider {
+            self.set_measure((now / STEP + 1) * STEP);
+        } else {
+            self.set_measure((now.div_ceil(STEP) - 1).max(MIN_MEASURE / STEP) * STEP);
+        }
+    }
+
+    /// Next or previous page. Text has none, so there it's a screenful.
+    fn step_page(&mut self, forward: bool, screenful: isize) {
+        if self.tab().view == View::Pages {
+            self.move_with(|tab| tab.step_page(forward));
+        } else {
+            self.glide_by(if forward { screenful } else { -screenful });
+        }
+    }
+
+    fn show_as(&mut self, view: View) {
+        self.unselect();
+        self.glide = None;
+        let context = self.figure_context();
+        self.tab_mut().show_as(view, &context);
+    }
+
+    fn toggle_pages(&mut self) {
+        if self.tab().view == View::Pages {
+            self.show_as(View::Rendered);
+        } else if !self.figures.shows_pages() {
+            self.say("pages need a terminal that shows pictures");
+        } else {
+            self.show_as(View::Pages);
+        }
+    }
+
+    fn toggle_original_colors(&mut self) {
+        if !self.tab().came_as_pages() {
+            self.say("only PDFs have colors of their own");
+            return;
+        }
+        self.original_colors = !self.original_colors;
+        self.say(if self.original_colors {
+            "original colors"
+        } else {
+            "theme colors"
         });
     }
 
@@ -225,7 +302,7 @@ impl App {
             }
             Some(Side::Contents) => {
                 let tab = self.tab_mut();
-                tab.outline_cursor = step(tab.outline_cursor, tab.doc.outline.len());
+                tab.outline_cursor = step(tab.outline_cursor, tab.outline().len());
             }
             None => {}
         }
@@ -240,9 +317,8 @@ impl App {
             }
             Some(Side::Contents) => {
                 let cursor = self.tab().outline_cursor;
-                if let Some(item) = self.tab().doc.outline.get(cursor) {
-                    let block = item.block_index;
-                    self.move_with(|tab| tab.go_to_block(block));
+                if cursor < self.tab().outline().len() {
+                    self.move_with(|tab| tab.go_to_entry(cursor));
                     self.side_focused = false;
                 }
             }
@@ -257,12 +333,14 @@ impl App {
         let tab = self.tab_mut();
         match code {
             KeyCode::Esc => {
-                tab.search = super::tab::Search::default();
+                tab.clear_search();
                 tab.scroll_to(from);
                 self.searching = None;
             }
             KeyCode::Enter => {
-                let missed = tab.search.matches.is_empty() && !tab.search.query.is_empty();
+                let missed = tab.search.matches.is_empty()
+                    && !tab.search.query.is_empty()
+                    && !tab.is_searching();
                 self.searching = None;
                 if missed {
                     let query = truncate_plain(&self.tab().search.query, 40);
@@ -283,10 +361,14 @@ impl App {
 
     fn find_heading(&mut self) {
         let tab = self.tab();
-        if tab.doc.outline.is_empty() {
+        let current = tab.current_heading();
+        if let (Some(sheets), View::Pages) = (&tab.sheets, tab.view) {
+            let finder = Finder::pages(tab.outline(), sheets.page_count(), current);
+            self.finder = Some(finder);
+        } else if tab.outline().is_empty() {
             self.say("no headings here");
         } else {
-            self.finder = Some(Finder::headings(&tab.doc.outline, tab.current_heading()));
+            self.finder = Some(Finder::headings(tab.outline(), current));
         }
     }
 
@@ -359,7 +441,8 @@ impl App {
                     self.tab_mut().search.query = query;
                 }
             }
-            Some(Choice::Heading(block)) => self.move_with(|tab| tab.go_to_block(block)),
+            Some(Choice::Heading(entry)) => self.move_with(|tab| tab.go_to_entry(entry)),
+            Some(Choice::Page(page)) => self.move_with(|tab| tab.go_to_page(page, None)),
             Some(Choice::Run(action)) => self.run(action),
             Some(Choice::Theme(name)) => {
                 self.previous_skin = None;
@@ -391,6 +474,13 @@ impl App {
 
     fn targets_on_screen(&self) -> Vec<(Target, Point)> {
         let tab = self.tab();
+        if let (Some(sheets), View::Pages) = (&tab.sheets, tab.view) {
+            let screen = tab.scroll..tab.scroll + tab.height;
+            let links = sheets.links_in(&screen).into_iter();
+            return links
+                .map(|((page, index), at)| (Target::Link(LinkRef::Page { page, index }), at))
+                .collect();
+        }
         let mut out: Vec<(Target, Point)> = Vec::new();
         let visible = tab.layout.lines.iter().enumerate();
         for (idx, line) in visible.skip(tab.scroll).take(tab.height) {
@@ -406,7 +496,7 @@ impl App {
                 // A link split into several runs, wrapped, or on a picture
                 // gets one hint.
                 if let Some(link) = run.link.filter(|link| previous != Some(*link)) {
-                    let target = Target::Link(link);
+                    let target = Target::Link(LinkRef::Text(link));
                     let goes_on = match line.tag {
                         Tag::Figure { row, .. } => row > 0,
                         _ => line.glue.is_some(),
@@ -447,11 +537,16 @@ impl App {
 
     fn act_on(&mut self, target: Target) {
         match target {
-            Target::Link(link) => {
-                if let Some(target) = self.tab().doc.links.get(link).cloned() {
-                    self.follow(&target);
+            Target::Link(link) => match self.tab().destination(link) {
+                Some(Destination::Link(target)) => self.follow(&target),
+                Some(Destination::Page { page, y, .. }) => {
+                    self.leap(|tab| {
+                        tab.go_to_page(page, y);
+                        true
+                    });
                 }
-            }
+                None => {}
+            },
             Target::Code(id) => {
                 if let Some(code) = self.tab().layout.codes.get(id).cloned() {
                     let what = match code.lines().count() {
@@ -491,6 +586,10 @@ impl App {
             self.say("set $EDITOR to edit from here");
             return;
         };
+        if self.tab().came_as_pages() {
+            self.say("PDFs can't be edited here");
+            return;
+        }
         let line = self.tab().source_line();
         let result = super::editor::run(&command, &path, line);
         // The editor had the screen, and leaving it dropped our images.
@@ -566,6 +665,7 @@ impl App {
 
     fn press(&mut self, at: Cell) {
         self.toast = None;
+        self.hover = None;
         if let Some((_, idx)) = self.areas.tabs.iter().find(|(area, _)| area.contains(at)) {
             self.switch_tab(*idx);
             return;
@@ -607,7 +707,7 @@ impl App {
             }
             Some(Side::Contents) => {
                 let idx = self.outline_offset + row;
-                if idx < self.tab().doc.outline.len() {
+                if idx < self.tab().outline().len() {
                     self.tab_mut().outline_cursor = idx;
                     self.side_open();
                 }
@@ -625,6 +725,17 @@ impl App {
         self.clicks.count = if again { self.clicks.count % 3 + 1 } else { 1 };
         self.clicks.at = Some((point, now));
         self.drag = Some(Drag::Text);
+        let count = self.clicks.count;
+        let tab = self.tab_mut();
+        if let (Some(sheets), View::Pages) = (&mut tab.sheets, tab.view) {
+            sheets.marked = None;
+            match count {
+                2 => sheets.mark_word(point),
+                3 => sheets.mark_paragraph(point),
+                _ => {}
+            }
+            return;
+        }
         let lines = &self.tab().layout.lines;
         self.selection = match self.clicks.count {
             2 => word_at(lines, point),
@@ -644,6 +755,14 @@ impl App {
                     self.scroll_by(1);
                 }
                 let head = self.point_at(at);
+                let start = self.clicks.at.map_or(head, |(at, _)| at);
+                let tab = self.tab_mut();
+                if let (Some(sheets), View::Pages) = (&mut tab.sheets, tab.view) {
+                    if start != head || sheets.marked.is_some() {
+                        sheets.drag(start, head);
+                    }
+                    return;
+                }
                 let anchor = match (&self.selection, self.clicks.at) {
                     (Some(selection), _) => selection.anchor,
                     (None, Some((at, _))) => at,
@@ -661,8 +780,7 @@ impl App {
         if self.drag.take() != Some(Drag::Text) {
             return;
         }
-        if let Some(selection) = self.selection {
-            let text = selection.text(&self.tab().layout.lines);
+        if let Some(text) = self.selected_text() {
             if !text.is_empty() {
                 let count = text.chars().count();
                 let unit = if count == 1 {
@@ -681,6 +799,14 @@ impl App {
             self.act_on(Target::Link(link));
         } else if let Some((point, _)) = self.clicks.at {
             self.click_fold(point);
+        }
+    }
+
+    fn selected_text(&self) -> Option<String> {
+        let tab = self.tab();
+        match (&tab.sheets, tab.view) {
+            (Some(sheets), View::Pages) => sheets.marked.map(|_| sheets.marked_text()),
+            _ => Some(self.selection?.text(&tab.layout.lines)),
         }
     }
 
@@ -714,17 +840,32 @@ impl App {
     }
 
     /// The footnote a link points at, laid out for a popover.
-    fn note_for(&self, link: LinkId) -> Vec<super::super::lines::Line> {
-        let doc = &self.tab().doc;
-        let Some(LinkTarget::Anchor(anchor)) = doc.links.get(link) else {
-            return Vec::new();
+    fn note_for(&self, link: LinkRef) -> Vec<super::super::lines::Line> {
+        let tab = self.tab();
+        let block = match tab.destination(link) {
+            Some(Destination::Link(LinkTarget::Anchor(anchor))) => {
+                let at = tab.doc.anchors.get(&anchor);
+                at.and_then(|at| tab.doc.blocks.get(*at))
+                    .filter(|block| !matches!(block, Block::Details { .. }))
+                    .cloned()
+            }
+            // Without a height it's the page that is meant, not a note on it.
+            Some(Destination::Page {
+                page,
+                x,
+                y: Some(y),
+            }) => tab
+                .sheets
+                .as_ref()
+                .and_then(|sheets| sheets.excerpt(page, x, y))
+                .map(|text| Block::Paragraph(vec![Span::body(text)])),
+            _ => None,
         };
-        let note = doc.anchors.get(anchor).and_then(|at| doc.blocks.get(*at));
-        let Some(block) = note.filter(|block| !matches!(block, Block::Details { .. })) else {
+        let Some(block) = block else {
             return Vec::new();
         };
         let note = RenderedDoc {
-            blocks: vec![block.clone()],
+            blocks: vec![block],
             ..RenderedDoc::default()
         };
         let options = ComposeOptions {
@@ -737,9 +878,14 @@ impl App {
         compose(&note, &self.skin.theme, &options).lines
     }
 
-    fn link_at(&self, point: Point) -> Option<LinkId> {
-        let line = self.tab().layout.lines.get(point.line)?;
-        line.link_at(point.col)
+    fn link_at(&self, point: Point) -> Option<LinkRef> {
+        let tab = self.tab();
+        if let (Some(sheets), View::Pages) = (&tab.sheets, tab.view) {
+            let (page, index) = sheets.link_at(point)?;
+            return Some(LinkRef::Page { page, index });
+        }
+        let line = tab.layout.lines.get(point.line)?;
+        line.link_at(point.col).map(LinkRef::Text)
     }
 
     /// The document cell under a screen cell, clamped to the page. Below the

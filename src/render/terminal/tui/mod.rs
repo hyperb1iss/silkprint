@@ -18,7 +18,9 @@ mod finder;
 mod input;
 mod links;
 mod math;
+mod placeholders;
 mod select;
+mod sheets;
 mod tab;
 mod text;
 mod titles;
@@ -44,6 +46,7 @@ use ratatui_image::picker::cap_parser::QueryStdioOptions;
 
 use crate::ThemeSource;
 use crate::render::origin::DocumentOrigin;
+use crate::render::pages::{PagedDocument, shield_panic_hook};
 use crate::theme::ResolvedTheme;
 use crate::warnings::WarningCollector;
 
@@ -54,14 +57,14 @@ use self::docs::{Stream, Watch};
 use self::figures::{FigureContext, FigureStore, Progress};
 use self::files::{Bookmark, Entry, bookmarks_from_config};
 use self::finder::Finder;
+use self::placeholders::Placeholders;
 use self::select::{Point, Selection};
-use self::tab::{LayoutKey, Opened, TabState};
+use self::tab::{LayoutKey, LinkRef, Opened, TabState, View};
 use super::caps::GlyphTier;
 use super::compose::DEFAULT_MEASURE;
 use super::config::{ReaderConfig, ReaderSettings};
 use super::glyphs::Glyphs;
 use super::lines::Line;
-use super::model::LinkId;
 use super::palette::Palette;
 
 pub use self::tab::Position;
@@ -74,6 +77,8 @@ const GLIDE: Duration = Duration::from_millis(110);
 const TOAST: Duration = Duration::from_secs(4);
 /// How long opening a document waits for its images before showing it anyway.
 const FIGURE_PATIENCE: Duration = Duration::from_millis(120);
+/// The same for reading the text of a PDF where its pages can't be shown.
+const TEXT_PATIENCE: Duration = Duration::from_millis(250);
 /// The same for code colors, which can follow without moving anything.
 const COLOR_PATIENCE: Duration = Duration::from_millis(40);
 
@@ -84,6 +89,8 @@ pub struct TerminalTuiOptions {
     pub base_dir: Option<PathBuf>,
     pub watch_path: Option<PathBuf>,
     pub origin: Option<DocumentOrigin>,
+    /// The document, if it is a PDF.
+    pub pages: Option<PagedDocument>,
     pub font_dirs: Vec<PathBuf>,
     pub settings: Option<ReaderSettings>,
     /// Keep reading the document from standard input while showing it.
@@ -100,6 +107,7 @@ impl Default for TerminalTuiOptions {
             base_dir: None,
             watch_path: None,
             origin: None,
+            pages: None,
             font_dirs: Vec::new(),
             settings: None,
             stream_stdin: false,
@@ -130,6 +138,7 @@ pub fn run(
     let mut app = App::new(
         landing.unwrap_or(Opened {
             body: body.to_string(),
+            pages: options.pages,
             origin: options.origin.map(|origin| match origin {
                 DocumentOrigin::Local(path) => DocumentOrigin::Local(docs::absolute(&path)),
                 remote @ DocumentOrigin::Remote(_) => remote,
@@ -157,6 +166,7 @@ pub fn run(
     let preferences = app.reader_config();
     let mut terminal = ratatui::init();
     quiet_other_threads();
+    shield_panic_hook();
     app.signals = Signals::listen();
     let modes = InputModes::enable();
     let result = modes.and_then(|_modes| app.run_loop(&mut terminal));
@@ -412,14 +422,14 @@ struct Mark {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Target {
-    Link(LinkId),
+    Link(LinkRef),
     Code(usize),
 }
 
 /// A link under the mouse.
 struct Hover {
     line: usize,
-    link: LinkId,
+    link: LinkRef,
     /// A footnote's text, laid out to show beside it.
     note: Vec<Line>,
 }
@@ -459,9 +469,12 @@ struct App {
     saved_theme: Option<String>,
     glyphs: Glyphs,
     measure: usize,
+    /// Whether PDFs keep their own colors.
+    original_colors: bool,
     motion: bool,
     font_dirs: Arc<[PathBuf]>,
     figures: FigureStore,
+    placeholders: Placeholders,
     colorist: Colorist,
     /// Set when a document was just opened: its first frame may wait briefly
     /// for images.
@@ -520,7 +533,7 @@ impl App {
         let skin = Skin::new(look.theme, builtin.then_some(look.theme_name));
         let piped = opened.origin.is_none().then(|| Stream::ended(&opened.body));
         let tab = TabState::new(opened);
-        let contents = settings.reader.outline.unwrap_or(tab.doc.outline.len() > 1);
+        let contents = settings.reader.outline.unwrap_or(tab.outline().len() > 1);
         let measure =
             settings
                 .user
@@ -538,10 +551,12 @@ impl App {
             saved_theme: settings.reader.theme,
             glyphs: Glyphs::new(look.glyphs),
             measure,
+            original_colors: settings.reader.original_colors.unwrap_or(false),
             motion: settings.user.motion.unwrap_or(true),
             font_dirs: look.font_dirs.into(),
             colorist: Colorist::new(),
             figures: FigureStore::new(picker),
+            placeholders: Placeholders::default(),
             fresh: true,
             side: contents.then_some(Side::Contents),
             contents,
@@ -653,6 +668,10 @@ impl App {
         stale |= self.reload_changed();
         stale |= self.take_stream(now);
         stale |= self.take_fetches();
+        stale |= self.take_made(Duration::ZERO);
+        for tab in &mut self.tabs {
+            stale |= tab.poll_search();
+        }
         if self.toast.as_ref().is_some_and(|toast| toast.until <= now) {
             self.toast = None;
             stale = true;
@@ -677,6 +696,9 @@ impl App {
         if self.glide.is_some() || self.figures.busy() || self.colorist.busy() {
             return Duration::from_millis(8);
         }
+        if self.tab().is_making() || self.tab().is_searching() {
+            return Duration::from_millis(16);
+        }
         let fetching = self.tabs.iter().any(|tab| tab.fetch.is_some());
         if self.finder.is_some() || self.is_streaming() || fetching {
             return docs::STREAM_PATIENCE;
@@ -700,14 +722,41 @@ impl App {
         })
     }
 
+    /// Pick up documents that were turned into text or pages.
+    fn take_made(&mut self, patience: Duration) -> bool {
+        let context = self.figure_context();
+        let mut complaint = None;
+        let mut arrived = false;
+        for (idx, tab) in self.tabs.iter_mut().enumerate() {
+            let patience = if idx == self.active {
+                patience
+            } else {
+                Duration::ZERO
+            };
+            if let Some(result) = tab.take_made(patience, &context) {
+                arrived = true;
+                complaint = result.err().or(complaint);
+            }
+        }
+        if let Some(message) = complaint {
+            self.complain(message);
+        }
+        arrived
+    }
+
     fn ensure_layout(&mut self, width: u16, height: u16) {
+        let shows_pages = self.figures.shows_pages();
+        let context = self.figure_context();
+        self.tab_mut().keep_up(shows_pages, &context);
+        if self.fresh && self.tab().view == View::Pages && !shows_pages {
+            self.take_made(TEXT_PATIENCE);
+        }
         let key = LayoutKey {
             width: usize::from(width),
             height: usize::from(height),
             measure: self.measure,
             theme: self.skin.key,
         };
-        let context = self.figure_context();
         let glyphs = self.glyphs;
         let tab = &mut self.tabs[self.active];
         if self.fresh {
@@ -836,6 +885,7 @@ impl App {
             outline: Some(self.contents),
             glyphs: Some(glyphs.to_string()),
             measure: Some(u16::try_from(self.measure).unwrap_or(0)),
+            original_colors: Some(self.original_colors),
         }
     }
 }

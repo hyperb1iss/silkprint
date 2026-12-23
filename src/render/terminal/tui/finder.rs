@@ -41,8 +41,13 @@ impl Kind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Choice {
     Open(PathBuf),
-    OpenAt { path: PathBuf, line: usize },
+    OpenAt {
+        path: PathBuf,
+        line: usize,
+    },
+    /// An entry of the outline.
     Heading(usize),
+    Page(usize),
     Run(Action),
     Theme(String),
 }
@@ -141,11 +146,31 @@ impl Finder {
         let top = outline.iter().map(|item| item.level).min().unwrap_or(1);
         let items = outline
             .iter()
-            .map(|item| Item {
+            .enumerate()
+            .map(|(idx, item)| Item {
                 indent: usize::from(item.level - top) * 2,
-                ..Item::new(&item.title, "", Choice::Heading(item.block_index))
+                ..Item::new(&item.title, "", Choice::Heading(idx))
             })
             .collect();
+        Self::headings_from(items, current)
+    }
+
+    /// The outline of a paged document, followed by its pages.
+    pub(super) fn pages(outline: &[OutlineItem], count: usize, current: Option<usize>) -> Self {
+        let mut finder = Self::headings(outline, current);
+        let mut items = finder.items;
+        for (item, entry) in items.iter_mut().zip(outline) {
+            item.detail = format!("page {}", entry.block_index + 1);
+        }
+        items.extend((0..count).map(|page| Item {
+            rank: 1,
+            ..Item::new(format!("page {}", page + 1), "", Choice::Page(page))
+        }));
+        finder = Self::headings_from(items, current);
+        finder
+    }
+
+    fn headings_from(items: Vec<Item>, current: Option<usize>) -> Self {
         let mut finder = Self::new(Kind::Headings, items, Path::new(""), Source::Fixed);
         finder.selected = current.unwrap_or(0);
         finder

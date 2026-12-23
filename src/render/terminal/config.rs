@@ -19,6 +19,8 @@ pub struct ReaderConfig {
     pub glyphs: Option<String>,
     /// Reading column width; `0` means the full window.
     pub measure: Option<u16>,
+    /// Show PDFs in their own colors instead of the theme's.
+    pub original_colors: Option<bool>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]

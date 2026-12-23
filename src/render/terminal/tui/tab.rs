@@ -5,25 +5,32 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError, channel};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::RenderOptions;
 use crate::render::origin::DocumentOrigin;
+use crate::render::pages::{PagedDocument, Reflowed};
 use crate::render::terminal::caps::ColorTier;
 use crate::render::terminal::compose::{Column, ComposeOptions, compose, compose_source};
 use crate::render::terminal::glyphs::Glyphs;
 use crate::render::terminal::highlight::{CodeLines, code_text, plain_block};
 use crate::render::terminal::layout::sanitize;
 use crate::render::terminal::lines::LaidOut;
-use crate::render::terminal::model::{Block, RenderedDoc, Span};
+use crate::render::terminal::model::{Block, LinkId, LinkTarget, OutlineItem, RenderedDoc, Span};
 use crate::warnings::WarningCollector;
 
 use super::colors::{Colored, Job};
 use super::docs::Fetch;
 use super::figures::{FigureContext, FigureKey, FigureStore};
 use super::find::{Match, find};
+use super::sheets::Sheets;
+use super::text::truncate_plain;
 
-/// A place in a document that survives relayout: a block and how far into it.
+/// A place in a document that survives relayout: a block and how many lines
+/// into it, or a page and how many millionths of it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Position {
@@ -38,24 +45,59 @@ pub(super) struct Visit {
     /// pipe.
     pub(super) origin: Option<DocumentOrigin>,
     pub(super) base_dir: Option<PathBuf>,
-    pub(super) position: Position,
+    pub(super) place: Jump,
 }
 
 /// Where to go once the document has a layout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Jump {
+    Top,
+    /// Somewhere in the rendered text.
     Position(Position),
+    /// Somewhere in the pages.
+    Page(Position),
     Anchor(String),
     Block(usize),
     /// A 1-based line of the source file.
     SourceLine(usize),
 }
 
-/// Rendered, or as written.
+/// Rendered, as written, or as pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum View {
     Rendered,
     Source,
+    Pages,
+}
+
+/// A link in the document as it is shown right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LinkRef {
+    Text(LinkId),
+    Page { page: usize, index: usize },
+}
+
+/// Where a link leads.
+#[derive(Debug, Clone)]
+pub(super) enum Destination {
+    Link(LinkTarget),
+    Page {
+        page: usize,
+        x: Option<f32>,
+        y: Option<f32>,
+    },
+}
+
+/// The other form of a document, being made on its own thread.
+struct Making {
+    result: Receiver<Result<Made, String>>,
+    /// Switch to it once it's there.
+    then: Option<View>,
+}
+
+enum Made {
+    Text(Reflowed),
+    Pages(PagedDocument, u64),
 }
 
 /// Everything layout depends on besides the document itself.
@@ -72,11 +114,16 @@ pub(super) struct Search {
     pub(super) query: String,
     pub(super) matches: Vec<Match>,
     pub(super) current: usize,
+    /// The line a search in pages started from, until it has found the first
+    /// match after that.
+    seeking: Option<usize>,
 }
 
 /// A document as opened, before layout.
 pub(super) struct Opened {
+    /// Empty when `pages` is there.
     pub(super) body: String,
+    pub(super) pages: Option<PagedDocument>,
     pub(super) origin: Option<DocumentOrigin>,
     pub(super) path: Option<PathBuf>,
     pub(super) base_dir: Option<PathBuf>,
@@ -85,6 +132,14 @@ pub(super) struct Opened {
 pub(super) struct TabState {
     pub(super) doc: RenderedDoc,
     pub(super) source: String,
+    source_key: u64,
+    /// The document as pages: what it is, or a preview of it in print.
+    pub(super) sheets: Option<Sheets>,
+    /// The text of these pages has not been read into `source`.
+    unread: bool,
+    making: Option<Making>,
+    /// What a preview could not be made from, so as not to keep trying.
+    unprintable: Option<u64>,
     /// `source` with syntax roles, once it has been shown.
     highlighted: Option<CodeLines>,
     /// Each block as parsed, to tell what a reload changed.
@@ -129,6 +184,11 @@ impl TabState {
         let mut tab = Self {
             doc: RenderedDoc::default(),
             source: String::new(),
+            source_key: 0,
+            sheets: None,
+            unread: false,
+            making: None,
+            unprintable: None,
             highlighted: None,
             fingerprints: Vec::new(),
             colors: HashMap::new(),
@@ -165,7 +225,15 @@ impl TabState {
             .or_else(|| opened.path.clone().map(DocumentOrigin::local));
         self.path = opened.path;
         self.base_dir = opened.base_dir;
-        self.view = View::Rendered;
+        self.sheets = opened.pages.map(|doc| Sheets::new(doc, None));
+        self.unread = self.sheets.is_some();
+        self.making = None;
+        self.unprintable = None;
+        self.view = if self.sheets.is_some() {
+            View::Pages
+        } else {
+            View::Rendered
+        };
         self.folds.clear();
         self.search = Search::default();
         self.changed.clear();
@@ -180,7 +248,7 @@ impl TabState {
         Visit {
             origin: self.origin.clone(),
             base_dir: self.base_dir.clone(),
-            position: self.position(),
+            place: self.place(),
         }
     }
 
@@ -203,6 +271,24 @@ impl TabState {
         to.push(here);
         self.fetch = None;
         Some(visit)
+    }
+
+    /// Take a new version of the document, keeping the reader's place.
+    pub(super) fn refresh(&mut self, opened: Opened) {
+        match (opened.pages, self.came_as_pages()) {
+            (Some(doc), true) => {
+                let place = self.place();
+                let mut sheets = Sheets::new(doc, None);
+                sheets.search(&self.search.query, 0);
+                self.sheets = Some(sheets);
+                self.unread = true;
+                self.making = None;
+                self.jump = Some(place);
+                self.invalidate();
+            }
+            (None, false) => self.update(opened.body),
+            (pages, _) => self.show(Opened { pages, ..opened }),
+        }
     }
 
     /// Take new content for the same document, keeping the reader's place and
@@ -244,8 +330,13 @@ impl TabState {
                 || "untitled".to_string(),
                 |name| name.to_string_lossy().into_owned(),
             );
-        self.title = sanitize(self.doc.title.as_deref().unwrap_or(&fallback)).into_owned();
+        // What looks like the title of a PDF often isn't.
+        let title = self.doc.title.as_deref().filter(|_| !self.came_as_pages());
+        self.title = sanitize(title.unwrap_or(&fallback)).into_owned();
         self.words = body.split_whitespace().count();
+        let mut hasher = DefaultHasher::new();
+        body.hash(&mut hasher);
+        self.source_key = hasher.finish();
         self.source = body;
         self.highlighted = None;
         self.invalidate();
@@ -253,6 +344,277 @@ impl TabState {
 
     pub(super) fn invalidate(&mut self) {
         self.laid_out_for = None;
+    }
+
+    // ─── Text and pages ──────────────────────────────────────────
+
+    /// Whether this is a PDF rather than text that could be printed as one.
+    pub(super) fn came_as_pages(&self) -> bool {
+        self.sheets
+            .as_ref()
+            .is_some_and(|sheets| sheets.made_from.is_none())
+    }
+
+    pub(super) fn is_making(&self) -> bool {
+        self.making.is_some()
+    }
+
+    /// Show the document another way, at the same place. A form that isn't
+    /// there yet gets made first.
+    pub(super) fn show_as(&mut self, view: View, context: &Arc<FigureContext>) {
+        if view == self.view {
+            if let Some(making) = &mut self.making {
+                making.then = None;
+            }
+            return;
+        }
+        let there = match view {
+            View::Pages => self.sheets.is_some(),
+            View::Rendered | View::Source => !self.unread,
+        };
+        if there {
+            self.switch_to(view);
+        } else {
+            self.make(Some(view), context);
+        }
+    }
+
+    fn switch_to(&mut self, view: View) {
+        if view == self.view {
+            return;
+        }
+        // Keep a jump that hasn't happened yet; it knows better.
+        if self.jump.is_none() && !self.layout.lines.is_empty() {
+            self.jump = Some(match view {
+                // A title page has no counterpart in the text.
+                _ if self.scroll == 0 => Jump::Top,
+                View::Pages => {
+                    let (block, offset) = self
+                        .sheets
+                        .as_ref()
+                        .map_or((0, 0), |sheets| sheets.place_of_line(self.source_line()));
+                    Jump::Page(Position { block, offset })
+                }
+                View::Rendered | View::Source => Jump::SourceLine(self.source_line()),
+            });
+        }
+        self.landed = None;
+        self.view = view;
+        self.invalidate();
+    }
+
+    /// Make whatever the current view needs and doesn't have: up to date pages
+    /// for a preview, or text if pages can't be shown.
+    pub(super) fn keep_up(&mut self, shows_pages: bool, context: &Arc<FigureContext>) {
+        if self.making.is_some() {
+            return;
+        }
+        if self.view == View::Pages && !shows_pages {
+            self.show_as(View::Rendered, context);
+        } else if self.view == View::Pages {
+            let print = self.print_key(context);
+            let stale = self
+                .sheets
+                .as_ref()
+                .is_none_or(|sheets| sheets.made_from.is_some_and(|key| key != print));
+            if self.wants_headings() || (stale && self.unprintable != Some(print)) {
+                self.make(None, context);
+            }
+        } else if self.unread {
+            self.make(None, context);
+        }
+    }
+
+    /// Whether the headings in the text of a PDF are wanted, for lack of a
+    /// table of contents.
+    fn wants_headings(&self) -> bool {
+        self.unread
+            && self
+                .sheets
+                .as_ref()
+                .is_some_and(|sheets| sheets.outline.is_empty())
+    }
+
+    /// Identifies what a preview is made from.
+    fn print_key(&self, context: &FigureContext) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        (self.source_key, context.theme_key).hash(&mut hasher);
+        hasher.finish()
+    }
+
+    fn make(&mut self, then: Option<View>, context: &Arc<FigureContext>) {
+        let (tx, result) = channel();
+        let builder = std::thread::Builder::new()
+            .name("silkprint-pages".to_string())
+            .stack_size(MAKER_STACK);
+        let started = if let Some(sheets) = self.sheets.as_ref().filter(|_| self.unread) {
+            let doc = sheets.doc.clone();
+            builder.spawn(move || {
+                let text = doc.reflow().map(Made::Text);
+                let _ = tx.send(text.map_err(|error| error.to_string()));
+            })
+        } else {
+            let (source, path) = (self.source.clone(), self.path.clone());
+            let (key, context) = (self.print_key(context), Arc::clone(context));
+            builder.spawn(move || {
+                let printed = print(&source, path.as_deref(), &context);
+                let _ = tx.send(printed.map(|doc| Made::Pages(doc, key)));
+            })
+        };
+        if started.is_ok() {
+            self.making = Some(Making { result, then });
+        }
+    }
+
+    /// Take the other form once it's made, waiting up to `patience` for it.
+    /// `Some` if it arrived, with what went wrong if it did.
+    pub(super) fn take_made(
+        &mut self,
+        patience: Duration,
+        context: &FigureContext,
+    ) -> Option<Result<(), String>> {
+        let making = self.making.as_ref()?;
+        let result = if patience.is_zero() {
+            match making.result.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => Err("this document broke the PDF engine".into()),
+            }
+        } else {
+            match making.result.recv_timeout(patience) {
+                Ok(result) => result,
+                Err(RecvTimeoutError::Timeout) => return None,
+                Err(RecvTimeoutError::Disconnected) => {
+                    Err("this document broke the PDF engine".into())
+                }
+            }
+        };
+        let then = self.making.take().and_then(|making| making.then);
+        let outcome = match result {
+            Ok(Made::Text(text)) => {
+                self.unread = false;
+                let lines = text.markdown.lines().count();
+                if let Some(sheets) = &mut self.sheets {
+                    sheets.align_with_lines(&text.page_lines, lines);
+                }
+                self.update(text.markdown);
+                // All of it is new, which is not worth pointing out.
+                self.changed.clear();
+                if let Some(sheets) = &mut self.sheets {
+                    sheets.borrow_outline(&self.doc);
+                }
+                Ok(())
+            }
+            Ok(Made::Pages(doc, key)) => {
+                let mut sheets = Sheets::new(doc, Some(key));
+                sheets.align_with_headings(&self.doc, self.source.lines().count());
+                if self.view == View::Pages {
+                    let place = self.place();
+                    sheets.search(&self.search.query, 0);
+                    self.jump.get_or_insert(place);
+                }
+                self.sheets = Some(sheets);
+                self.invalidate();
+                Ok(())
+            }
+            Err(message) => {
+                if self.unread {
+                    self.unread = false;
+                } else {
+                    self.unprintable = Some(self.print_key(context));
+                }
+                if self.sheets.is_none() || !matches!(then, Some(View::Rendered)) {
+                    return Some(Err(message));
+                }
+                Err(message)
+            }
+        };
+        if let Some(view) = then {
+            self.switch_to(view);
+        }
+        Some(outcome)
+    }
+
+    /// Where the reader is, in terms that hold in any view.
+    pub(super) fn place(&self) -> Jump {
+        match self.view {
+            View::Rendered => Jump::Position(self.position()),
+            View::Source => Jump::SourceLine(self.source_line()),
+            View::Pages => Jump::Page(self.position()),
+        }
+    }
+
+    /// The place to come back to in a later session. Pages for a PDF, since
+    /// its text may not have been read by then.
+    pub(super) fn saved_position(&self) -> Position {
+        let as_pages = self.came_as_pages();
+        match (&self.sheets, self.view) {
+            (_, View::Pages) if as_pages => self.position(),
+            (Some(sheets), _) if as_pages => {
+                let (block, offset) = sheets.place_of_line(self.source_line());
+                Position { block, offset }
+            }
+            (_, View::Rendered) => self.position(),
+            _ => Position {
+                block: self.current_block(),
+                offset: 0,
+            },
+        }
+    }
+
+    /// The table of contents of what's on show.
+    pub(super) fn outline(&self) -> &[OutlineItem] {
+        match (&self.sheets, self.view) {
+            (Some(sheets), View::Pages) => &sheets.outline,
+            _ => &self.doc.outline,
+        }
+    }
+
+    pub(super) fn destination(&self, link: LinkRef) -> Option<Destination> {
+        match link {
+            LinkRef::Text(id) => self.doc.links.get(id).cloned().map(Destination::Link),
+            LinkRef::Page { page, index } => {
+                use crate::render::pages::LinkTarget as Target;
+                Some(match self.sheets.as_ref()?.link(page, index)?.target {
+                    Target::Url(url) => Destination::Link(LinkTarget::Url(url)),
+                    Target::Page { page, x, y } => Destination::Page { page, x, y },
+                })
+            }
+        }
+    }
+
+    /// The page being read, counted from 0.
+    pub(super) fn current_page(&self) -> Option<usize> {
+        let sheets = self.sheets.as_ref().filter(|_| self.view == View::Pages)?;
+        // Whichever takes up the middle of the screen.
+        Some(sheets.page_at(self.scroll + self.height / 2))
+    }
+
+    /// Go to the next page, or back to the top of this one and then the ones
+    /// before.
+    pub(super) fn step_page(&mut self, forward: bool) {
+        let Some(sheets) = &self.sheets else { return };
+        let (page, share) = sheets.share_of(self.scroll + 1);
+        let next = match (forward, share) {
+            (true, _) => page + 1,
+            (false, 0..=100_000) => page.saturating_sub(1),
+            (false, _) => page,
+        };
+        self.go_to_page(next.min(sheets.page_count() - 1), None);
+    }
+
+    /// Bring a page to the top, or a place on it.
+    pub(super) fn go_to_page(&mut self, page: usize, y: Option<f32>) {
+        let Some(sheets) = &self.sheets else { return };
+        let line = match y {
+            // Some room above, for the reader to see it begins there.
+            Some(y) => sheets.line_at(page, y).map(|line| line.saturating_sub(2)),
+            None => sheets.line_of_share(page, 0),
+        };
+        if let Some(line) = line {
+            self.scroll_to(line);
+        }
+        self.landed = None;
     }
 
     // ─── Code colors ─────────────────────────────────────────────
@@ -299,6 +661,7 @@ impl TabState {
                 Vec::new()
             }
             View::Source => vec![Job::new("markdown", self.source.clone())],
+            View::Pages => Vec::new(),
         }
     }
 
@@ -365,6 +728,12 @@ impl TabState {
             split_words: true,
         };
         self.layout = match self.view {
+            View::Pages => self
+                .sheets
+                .as_mut()
+                .map_or_else(LaidOut::default, |sheets| {
+                    sheets.lay_out(key.width, key.height, key.measure, context.cell)
+                }),
             View::Rendered => compose(&self.doc, &context.theme, &options),
             View::Source => match &self.highlighted {
                 Some(code) => compose_source(code, &context.theme, &options),
@@ -400,6 +769,10 @@ impl TabState {
     }
 
     pub(super) fn position(&self) -> Position {
+        if let (Some(sheets), View::Pages) = (&self.sheets, self.view) {
+            let (block, offset) = sheets.share_of(self.scroll);
+            return Position { block, offset };
+        }
         let Some(block) = self.layout.block_at(self.scroll) else {
             return Position::default();
         };
@@ -409,7 +782,14 @@ impl TabState {
         }
     }
 
+    /// Go to a position in the current view.
     pub(super) fn go_to(&mut self, position: Position) {
+        if let (Some(sheets), View::Pages) = (&self.sheets, self.view) {
+            if let Some(line) = sheets.line_of_share(position.block, position.offset) {
+                self.scroll_to(line);
+            }
+            return;
+        }
         let line = self
             .layout
             .blocks
@@ -426,25 +806,59 @@ impl TabState {
     /// Resolve a jump against the current layout. `false` if it leads nowhere.
     pub(super) fn jump_to(&mut self, jump: &Jump) -> bool {
         match jump {
-            Jump::Position(position) => self.go_to(*position),
-            Jump::Block(block) => self.go_to_block(*block),
+            Jump::Top => self.scroll_to(0),
+            Jump::Position(position) if self.view == View::Rendered => self.go_to(*position),
+            Jump::Position(Position { block, .. }) | Jump::Block(block) => self.go_to_block(*block),
+            Jump::Page(position) if self.view == View::Pages => self.go_to(*position),
+            Jump::Page(Position { block, offset }) => {
+                let line = self
+                    .sheets
+                    .as_ref()
+                    .map_or(1, |sheets| sheets.text_line(*block, *offset));
+                self.go_to_line(line);
+            }
             Jump::Anchor(anchor) => {
-                let Some(block) = self.doc.anchor_block(anchor.trim_start_matches('#')) else {
+                let anchor = anchor.trim_start_matches('#');
+                if let Some(page) = page_anchor(anchor).filter(|_| self.came_as_pages()) {
+                    return self.jump_to(&Jump::Page(Position {
+                        block: page,
+                        offset: 0,
+                    }));
+                }
+                let Some(block) = self.doc.anchor_block(anchor) else {
                     return false;
                 };
                 self.go_to_block(block);
             }
-            Jump::SourceLine(line) => {
-                let block = self.block_at_source_line(*line);
-                self.go_to_block(block);
-            }
+            Jump::SourceLine(line) => self.go_to_line(*line),
         }
         true
+    }
+
+    /// Go to a 1-based line of the source.
+    fn go_to_line(&mut self, line: usize) {
+        match self.view {
+            View::Rendered => self.go_to_block(self.block_at_source_line(line)),
+            View::Source => self.go_to(Position {
+                block: line.saturating_sub(1),
+                offset: 0,
+            }),
+            View::Pages => {
+                if let Some(sheets) = &self.sheets {
+                    let (block, offset) = sheets.place_of_line(line);
+                    self.go_to(Position { block, offset });
+                }
+            }
+        }
     }
 
     /// Bring a block of the rendered document to the top, unfolding whatever
     /// hides it.
     pub(super) fn go_to_block(&mut self, block: usize) {
+        if self.view == View::Pages {
+            self.go_to_line(self.source_line_of(block) + 1);
+            return;
+        }
         if self.view == View::Source {
             let line = self.source_line_of(block);
             self.scroll_to(self.layout.blocks.get(line).map_or(0, |range| range.start));
@@ -488,27 +902,12 @@ impl TabState {
         match self.view {
             View::Source => self.position().block + 1,
             View::Rendered => self.source_line_of(self.current_block()) + 1,
+            View::Pages => self.sheets.as_ref().map_or(1, |sheets| {
+                // What the reader sees first is a little below the edge.
+                let (page, share) = sheets.share_of(self.scroll);
+                sheets.text_line(page, share)
+            }),
         }
-    }
-
-    /// Switch between rendered and source, staying at the same content.
-    pub(super) fn toggle_source(&mut self) {
-        let line = self.source_line();
-        self.landed = None;
-        self.jump = Some(match self.view {
-            View::Rendered => {
-                self.view = View::Source;
-                Jump::Position(Position {
-                    block: line - 1,
-                    offset: 0,
-                })
-            }
-            View::Source => {
-                self.view = View::Rendered;
-                Jump::SourceLine(line)
-            }
-        });
-        self.invalidate();
     }
 
     // ─── Outline and folds ───────────────────────────────────────
@@ -524,12 +923,18 @@ impl TabState {
                 let probe = (self.scroll + 2).min(self.layout.lines.len().saturating_sub(1));
                 self.layout.block_at(probe).unwrap_or(0)
             }
-            View::Source => self.block_at_source_line(self.source_line()),
+            View::Source | View::Pages => self.block_at_source_line(self.source_line()),
         }
     }
 
     /// Index into the outline of the section being read.
     pub(super) fn current_heading(&self) -> Option<usize> {
+        if let (Some(sheets), View::Pages) = (&self.sheets, self.view) {
+            // Landing on a page remembers the entry itself.
+            return self
+                .landed_block()
+                .or_else(|| sheets.entry_near(self.scroll, self.height / 4));
+        }
         let block = self.current_block();
         self.doc
             .outline
@@ -554,15 +959,28 @@ impl TabState {
                 }
             }
         };
-        if let Some(item) = next.and_then(|idx| self.doc.outline.get(idx)) {
+        if let Some(idx) = next.filter(|idx| *idx < self.outline().len()) {
+            self.go_to_entry(idx);
+        }
+    }
+
+    /// Go to an entry of the outline.
+    pub(super) fn go_to_entry(&mut self, idx: usize) {
+        if self.view == View::Pages {
+            if let Some(line) = self.outline_line(idx) {
+                self.scroll_to(line.saturating_sub(1));
+                self.landed = Some((idx, self.scroll));
+            }
+        } else if let Some(item) = self.doc.outline.get(idx) {
             self.go_to_block(item.block_index);
         }
     }
 
     /// The line an outline entry is drawn on.
-    fn outline_line(&self, idx: usize) -> Option<usize> {
-        let block = self.doc.outline.get(idx)?.block_index;
+    pub(super) fn outline_line(&self, idx: usize) -> Option<usize> {
+        let block = self.outline().get(idx)?.block_index;
         let row = match self.view {
+            View::Pages => return self.sheets.as_ref()?.entry_line(idx),
             View::Rendered => block,
             View::Source => self.source_line_of(block),
         };
@@ -576,7 +994,7 @@ impl TabState {
         };
         let mut level = u8::MAX;
         let mut out: Vec<&str> = Vec::new();
-        for item in self.doc.outline[..=current].iter().rev() {
+        for item in self.outline()[..=current].iter().rev() {
             if item.level < level {
                 level = item.level;
                 out.push(&item.title);
@@ -700,7 +1118,23 @@ impl TabState {
     // ─── Search ──────────────────────────────────────────────────
 
     /// Search as typed: jump to the first match at or after `from`.
+    pub(super) fn clear_search(&mut self) {
+        self.search = Search::default();
+        if let Some(sheets) = &mut self.sheets {
+            sheets.search("", 0);
+        }
+    }
+
     pub(super) fn search_from(&mut self, from: usize) {
+        if let (Some(sheets), View::Pages) = (&mut self.sheets, self.view) {
+            sheets.search(&self.search.query, from);
+            self.search.seeking = Some(from);
+            self.search.current = 0;
+            self.refresh_matches();
+            self.scroll_to(from);
+            self.seek();
+            return;
+        }
         self.refresh_matches();
         let search = &mut self.search;
         search.current = search
@@ -715,12 +1149,62 @@ impl TabState {
         }
     }
 
+    pub(super) fn is_searching(&self) -> bool {
+        self.view == View::Pages && self.sheets.as_ref().is_some_and(Sheets::searching)
+    }
+
+    /// Take in what a search through pages found since. Returns whether that
+    /// was anything.
+    pub(super) fn poll_search(&mut self) -> bool {
+        let current = self
+            .search
+            .matches
+            .get(self.search.current)
+            .map(Match::line);
+        let Some(sheets) = &mut self.sheets else {
+            return false;
+        };
+        let Some(arrived) = sheets.poll_search() else {
+            return false;
+        };
+        if self.view != View::Pages {
+            return false;
+        }
+        // Hits on earlier pages push the current one back.
+        if let Some(line) = current.filter(|_| self.search.seeking.is_none()) {
+            let page = sheets.page_at(line);
+            let before = arrived.iter().filter(|(other, _)| *other < page);
+            self.search.current += before.map(|(_, hits)| hits).sum::<usize>();
+        }
+        self.refresh_matches();
+        self.seek();
+        true
+    }
+
+    /// Go to the first match after where the search started, once it's found.
+    fn seek(&mut self) {
+        let Some(from) = self.search.seeking else {
+            return;
+        };
+        let ahead = self
+            .search
+            .matches
+            .iter()
+            .position(|hit| hit.line() >= from);
+        if ahead.is_some() || !self.is_searching() {
+            self.search.seeking = None;
+            self.search.current = ahead.unwrap_or(0);
+            self.show_match();
+        }
+    }
+
     pub(super) fn step_match(&mut self, forward: bool) {
         let len = self.search.matches.len();
         if len == 0 {
             return;
         }
         let step = if forward { 1 } else { len - 1 };
+        self.search.seeking = None;
         self.search.current = (self.search.current + step) % len;
         self.show_match();
     }
@@ -743,12 +1227,57 @@ impl TabState {
     }
 
     fn refresh_matches(&mut self) {
-        self.search.matches = find(&self.layout.lines, &self.search.query);
+        self.search.matches = match (&mut self.sheets, self.view) {
+            (Some(sheets), View::Pages) => {
+                sheets.search(&self.search.query, self.scroll);
+                sheets.matches()
+            }
+            _ => find(&self.layout.lines, &self.search.query),
+        };
         self.search.current = self
             .search
             .current
             .min(self.search.matches.len().saturating_sub(1));
     }
+}
+
+/// Typesetting recurses with the document's nesting.
+const MAKER_STACK: usize = 64 * 1024 * 1024;
+
+/// Typeset a document as it would be printed.
+fn print(
+    source: &str,
+    path: Option<&std::path::Path>,
+    context: &FigureContext,
+) -> Result<PagedDocument, String> {
+    let options = RenderOptions {
+        font_dirs: context.font_dirs.to_vec(),
+        ..RenderOptions::default()
+    };
+    let mut warnings = WarningCollector::new();
+    crate::render::frontmatter::extract(source)
+        .and_then(|(front_matter, body)| {
+            crate::render::render_pipeline(
+                &body,
+                front_matter.as_ref(),
+                path,
+                &options,
+                &context.theme,
+                &mut warnings,
+            )
+        })
+        .and_then(|pdf| PagedDocument::open(pdf.bytes, None))
+        .map_err(|error| {
+            let reason = error.to_string();
+            format!("can't print this: {}", truncate_plain(&reason, 120))
+        })
+}
+
+/// `page=12`, the way browsers and PDF viewers link to a page. Counts from 0.
+fn page_anchor(anchor: &str) -> Option<usize> {
+    let mut parts = anchor.split('&');
+    let page = parts.find_map(|part| part.strip_prefix("page="))?;
+    page.parse::<usize>().ok()?.checked_sub(1)
 }
 
 /// Highlighting is a pleasure up to a point; a huge file should just open.

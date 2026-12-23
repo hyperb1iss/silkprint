@@ -21,6 +21,8 @@ use crate::render::terminal::config::{ReaderSession, SavedPosition, UserConfig};
 use crate::render::terminal::lines::FigureSource;
 use crate::render::terminal::model::Rgb;
 
+mod pages;
+
 struct Reader {
     app: App,
     terminal: Terminal<TestBackend>,
@@ -29,6 +31,7 @@ struct Reader {
 fn opened(body: &str) -> Opened {
     Opened {
         body: body.to_string(),
+        pages: None,
         origin: None,
         path: None,
         base_dir: None,

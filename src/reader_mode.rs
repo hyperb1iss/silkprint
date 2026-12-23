@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use silkprint::cli::Cli;
 use silkprint::render::input::read_document_input;
+use silkprint::render::pages::PagedDocument;
 
 use crate::cli_ui::display_warnings;
 use crate::pdf_mode::{build_render_options, resolve_theme_source};
@@ -167,6 +168,9 @@ fn is_interactive(cli: &Cli) -> bool {
 }
 
 fn handle_read(cli: &Cli, input_path: &Path) -> miette::Result<()> {
+    if let Some(pages) = PagedDocument::read(input_path)? {
+        return handle_read_pdf(cli, input_path, pages);
+    }
     let document = read_document_input(input_path)?;
     let base_dir = silkprint::render::origin::local_base_dir(input_path);
     handle_read_source(
@@ -178,6 +182,29 @@ fn handle_read(cli: &Cli, input_path: &Path) -> miette::Result<()> {
             origin: document
                 .watch_path
                 .map(silkprint::render::origin::DocumentOrigin::local),
+            ..ReadSource::default()
+        },
+    )
+}
+
+fn handle_read_pdf(cli: &Cli, path: &Path, pages: PagedDocument) -> miette::Result<()> {
+    // The interactive reader shows the pages themselves.
+    let interactive = is_interactive(cli);
+    let input = if interactive {
+        String::new()
+    } else {
+        pages.reflow()?.markdown
+    };
+    handle_read_source(
+        cli,
+        ReadSource {
+            input,
+            pages: interactive.then_some(pages),
+            base_dir: silkprint::render::origin::local_base_dir(path),
+            watch_path: Some(path.to_path_buf()),
+            origin: Some(silkprint::render::origin::DocumentOrigin::local(
+                path.to_path_buf(),
+            )),
             ..ReadSource::default()
         },
     )
@@ -209,6 +236,7 @@ fn handle_read_remote(
 #[derive(Default)]
 struct ReadSource {
     input: String,
+    pages: Option<PagedDocument>,
     base_dir: Option<PathBuf>,
     watch_path: Option<PathBuf>,
     origin: Option<silkprint::render::origin::DocumentOrigin>,
@@ -262,6 +290,7 @@ fn handle_read_source(cli: &Cli, source: ReadSource) -> miette::Result<()> {
             silkprint::TerminalTuiOptions {
                 glyph_override: glyph_tier,
                 images: !cli.no_images,
+                pages: source.pages,
                 base_dir: source.base_dir,
                 origin: source.origin,
                 watch_path: source.watch_path,

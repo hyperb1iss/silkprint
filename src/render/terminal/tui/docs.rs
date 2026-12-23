@@ -11,6 +11,7 @@ use url::Url;
 
 use crate::render::input::read_document_input;
 use crate::render::origin::{DocumentOrigin, is_markdown_url, local_base_dir, same_remote_origin};
+use crate::render::pages::PagedDocument;
 use crate::render::remote::{RemoteInput, fetch_remote_document};
 use crate::render::terminal::config::{ReaderSession, SavedPosition};
 use crate::render::terminal::layout::sanitize;
@@ -19,7 +20,7 @@ use crate::render::terminal::model::LinkTarget;
 use super::files::{is_markdown_path, is_readable, list_dir};
 use super::finder::Finder;
 use super::links::{open_target, resolve_link};
-use super::tab::{Jump, Opened, Position, TabState, View};
+use super::tab::{Jump, Opened, Position, TabState};
 use super::text::truncate_plain;
 use super::{App, Clicks, FileList, Side};
 
@@ -53,12 +54,21 @@ pub(super) fn landing_document(dir: &Path) -> Option<PathBuf> {
 /// Read a local document. The error is ready to show.
 pub(super) fn read_local(path: &Path) -> Result<Opened, String> {
     let path = absolute(path);
-    let document = read_document_input(&path).map_err(|_| {
-        let name = path.file_name().unwrap_or(path.as_os_str());
-        format!("can't open {}", name.to_string_lossy())
-    })?;
+    let name = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy();
+    let pages =
+        PagedDocument::read(&path).map_err(|error| format!("can't open {name}: {error}"))?;
+    let body = if pages.is_some() {
+        String::new()
+    } else {
+        let document = read_document_input(&path).map_err(|_| format!("can't open {name}"))?;
+        document.body
+    };
     Ok(Opened {
-        body: document.body,
+        body,
+        pages,
         origin: Some(DocumentOrigin::local(path.clone())),
         base_dir: local_base_dir(&path),
         path: Some(path),
@@ -107,6 +117,7 @@ fn fetch(url: Url, then: Arrival) -> Fetch {
             let opened = fetch_remote_document(&RemoteInput::Url(url))
                 .map(|remote| Opened {
                     body: remote.body,
+                    pages: None,
                     origin: Some(remote.origin),
                     path: None,
                     base_dir: None,
@@ -285,6 +296,9 @@ impl App {
         self.fresh = true;
         self.glide = None;
         self.selection = None;
+        if let Some(sheets) = &mut self.tab_mut().sheets {
+            sheets.marked = None;
+        }
         self.hover = None;
         self.hints = None;
         self.searching = None;
@@ -339,13 +353,20 @@ impl App {
     }
 
     fn follow_anchor(&mut self, anchor: &str) {
-        let here = self.tab().here();
         let jump = Jump::Anchor(anchor.to_string());
-        if self.move_with(|tab| tab.jump_to(&jump)) {
-            self.tab_mut().leave(here);
-        } else {
+        if !self.leap(|tab| tab.jump_to(&jump)) {
             self.complain(format!("nothing here called #{anchor}"));
         }
+    }
+
+    /// Move somewhere else in the document, leaving a way back.
+    pub(super) fn leap(&mut self, action: impl FnOnce(&mut TabState) -> bool) -> bool {
+        let here = self.tab().here();
+        let moved = self.move_with(action);
+        if moved {
+            self.tab_mut().leave(here);
+        }
+        moved
     }
 
     /// A link to a file the reader can show, with where to land in it.
@@ -404,10 +425,10 @@ impl App {
             });
             return;
         };
-        let (position, origin) = (visit.position, visit.origin.clone());
+        let (place, origin) = (visit.place.clone(), visit.origin.clone());
         if tab.origin == origin {
             self.tab_mut().turn(back);
-            self.move_with(|tab| tab.go_to(position));
+            self.move_with(|tab| tab.jump_to(&place));
             return;
         }
         match origin {
@@ -415,6 +436,7 @@ impl App {
             None => {
                 let opened = Opened {
                     body: self.stream.as_ref().map(Stream::text).unwrap_or_default(),
+                    pages: None,
                     origin: None,
                     path: None,
                     base_dir: visit.base_dir.clone(),
@@ -437,7 +459,7 @@ impl App {
         let tab = &mut self.tabs[idx];
         let Some(visit) = tab.turn(back) else { return };
         tab.show(opened);
-        tab.jump = Some(Jump::Position(visit.position));
+        tab.jump = Some(visit.place);
         self.changed_document(idx);
     }
 
@@ -516,7 +538,7 @@ impl App {
         };
         // Mid-save the file can be briefly missing; the next event follows.
         if let Ok(opened) = read_local(&path) {
-            self.tabs[idx].update(opened.body);
+            self.tabs[idx].refresh(opened);
         }
     }
 
@@ -691,13 +713,13 @@ impl App {
     /// Note how far a tab's document was read, most recent first.
     pub(super) fn remember_position(&mut self, idx: usize) {
         let tab = &self.tabs[idx];
-        if tab.view == View::Source || tab.layout.lines.is_empty() {
+        if tab.layout.lines.is_empty() {
             return;
         }
         let Some(path) = tab.path.as_deref().map(absolute) else {
             return;
         };
-        let position = tab.position();
+        let position = tab.saved_position();
         self.positions.retain(|saved| saved.path != path);
         self.positions.insert(0, SavedPosition { path, position });
     }
@@ -714,7 +736,11 @@ impl App {
             .map(|saved| saved.position);
         let tab = self.tab_mut();
         if tab.jump.is_none() {
-            tab.jump = saved.map(Jump::Position);
+            tab.jump = saved.map(if tab.came_as_pages() {
+                Jump::Page
+            } else {
+                Jump::Position
+            });
         }
     }
 

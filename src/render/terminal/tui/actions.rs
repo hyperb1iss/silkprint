@@ -47,12 +47,14 @@ actions! {
         HeadingNext ["heading_next", "next_heading"], ["] ]", "}"], "next heading";
         HeadingPrev ["heading_prev", "heading_previous", "prev_heading", "previous_heading"],
             ["[ [", "{"], "previous heading";
+        NextPage ["next_page"], ["J"], "next page of a PDF";
+        PrevPage ["prev_page", "previous_page"], ["K"], "previous page of a PDF";
     }
     "find" {
         Search ["search"], ["/"], "search this document";
         NextMatch ["next_match"], ["n"], "next match";
         PrevMatch ["prev_match", "previous_match"], ["N"], "previous match";
-        FindHeading ["find_heading"], ["@"], "go to heading";
+        FindHeading ["find_heading"], ["@"], "go to a heading or page";
         FindFile ["find_file"], ["ctrl-p"], "open a file";
         GlobalSearch ["global_search", "workspace_search", "search_all"], ["S"],
             "search every file here";
@@ -70,6 +72,10 @@ actions! {
         ToggleFocus ["focus", "toggle_focus"], ["tab"], "switch between sidebar and page";
         Theme ["theme", "theme_picker"], ["t"], "theme";
         Measure ["width", "measure"], ["w"], "column width";
+        Wider ["wider", "zoom_in"], ["+", "="], "wider, or a larger page";
+        Narrower ["narrower", "zoom_out"], ["-"], "narrower, or a smaller page";
+        TogglePages ["pages", "print_preview"], ["p"], "pages or text";
+        OriginalColors ["original_colors"], ["i"], "a PDF's own colors";
         ToggleFold ["fold", "details", "toggle_details", "fold_details"], ["z"],
             "fold or unfold this section";
         FoldAll ["fold_all"], ["Z"], "fold or unfold everything";

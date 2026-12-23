@@ -1,10 +1,14 @@
-//! Rasters in the text flow: images, diagrams, and math.
+//! Rasters: images, diagrams and math in the text flow, and whole pages.
 //!
 //! Worker threads do the slow parts in two steps. *Loading* turns a source
 //! into pixels, whose size layout needs. *Encoding* turns pixels at a cell
 //! size into a terminal protocol, once; scrolling afterwards only moves cells.
 //! Each frame states what it wants to draw and that replaces the encode queue,
 //! so figures that scrolled away are never worked on.
+//!
+//! Pages are drawn on demand too, since their size is known up front. They are
+//! encoded in bands of a few rows: marking a word sends one band to the
+//! terminal again, not the page.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -21,6 +25,7 @@ use ratatui_image::Resize;
 use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::sliced::SlicedProtocol;
 
+use crate::render::pages::{Highlight, PageStyle, PagedDocument, Paper, Rect as PageRect};
 use crate::render::terminal::lines::{FigureSizes, FigureSource};
 use crate::render::terminal::model::Rgb;
 use crate::render::terminal::palette::Palette;
@@ -45,13 +50,62 @@ const ENCODED_BUDGET: u64 = 192 * 1024 * 1024;
 /// Identifies loaded pixels: the source plus everything that shaped them.
 pub(super) type FigureKey = u64;
 
-/// One figure at one size: the unit of encoding.
+/// One figure at one size, or a band of a page: the unit of encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct Slot {
     pub(super) key: FigureKey,
     pub(super) cols: u16,
     pub(super) rows: u16,
+    /// What surrounds the figure.
     pub(super) page: Rgb,
+    pub(super) part: Part,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Part {
+    Whole,
+    /// The rows of a page from `row` on, with the marks that hash to `marks`.
+    Band {
+        row: u16,
+        marks: u64,
+    },
+}
+
+/// A page to draw.
+#[derive(Clone)]
+pub(super) struct Sheet {
+    pub(super) doc: PagedDocument,
+    /// Tells `doc` from every other document.
+    pub(super) id: u64,
+    pub(super) page: usize,
+    pub(super) width: u32,
+    pub(super) paper: Paper,
+}
+
+impl Sheet {
+    pub(super) fn key(&self) -> FigureKey {
+        let mut hasher = DefaultHasher::new();
+        (self.id, self.page, self.width).hash(&mut hasher);
+        if let Paper::Night {
+            background,
+            foreground,
+        } = self.paper
+        {
+            (background.0, foreground.0).hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
+    fn draw(&self) -> Result<DynamicImage, Option<String>> {
+        let style = PageStyle {
+            paper: self.paper,
+            highlights: Vec::new(),
+        };
+        self.doc
+            .render(self.page, self.width, &style)
+            .map(DynamicImage::from)
+            .map_err(|error| Some(error.to_string()))
+    }
 }
 
 /// What a figure's pixels depend on besides its source.
@@ -104,34 +158,54 @@ impl FigureContext {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Layout waits to hear how large it is.
+    Flow,
+    /// Measured in advance, and so cheap to draw again that the pixels go once
+    /// encoded.
+    Title,
+    /// Measured in advance.
+    Sheet,
+}
+
 enum Pixels {
     Loading,
     Failed(Option<String>),
     Ready {
         image: Arc<DynamicImage>,
         used: u64,
-        /// Titles are cheap to draw again, so their pixels go once encoded.
-        keep: bool,
+        kind: Kind,
     },
 }
 
 enum Job {
     Load(FigureKey, FigureSource, Arc<FigureContext>),
-    Encode(Slot, Arc<DynamicImage>),
+    Draw(FigureKey, Sheet),
+    Encode(Slot, Arc<DynamicImage>, Arc<[Highlight]>),
 }
 
 enum Done {
-    Loaded(FigureKey, Result<DynamicImage, Option<String>>, bool),
+    Loaded(FigureKey, Result<DynamicImage, Option<String>>, Kind),
     Encoded(Slot, Option<SlicedProtocol>),
 }
 
 #[derive(Default)]
 struct Queue {
     loads: VecDeque<Job>,
+    draws: VecDeque<Job>,
     encodes: VecDeque<Job>,
-    /// Slots a worker is on right now, so frames don't queue them again.
+    /// What workers are on right now, so frames don't queue it again.
+    drawing: HashSet<FigureKey>,
     encoding: HashSet<Slot>,
     closed: bool,
+}
+
+/// Something a frame wants to draw.
+struct Want {
+    slot: Slot,
+    sheet: Option<Sheet>,
+    marks: Arc<[Highlight]>,
 }
 
 #[derive(Default)]
@@ -152,8 +226,14 @@ impl Shared {
                 return None;
             }
             if let Some(job) = queue.encodes.pop_front() {
-                if let Job::Encode(slot, _) = &job {
+                if let Job::Encode(slot, ..) = &job {
                     queue.encoding.insert(*slot);
+                }
+                return Some(job);
+            }
+            if let Some(job) = queue.draws.pop_front() {
+                if let Job::Draw(key, _) = &job {
+                    queue.drawing.insert(*key);
                 }
                 return Some(job);
             }
@@ -186,7 +266,10 @@ pub(super) struct FigureStore {
     encoded: HashMap<Slot, Option<SlicedProtocol>>,
     /// Encoded slots, least recently drawn first.
     recency: VecDeque<Slot>,
-    wanted: Vec<Slot>,
+    /// The last encoded version of each band, to show until a newer one with
+    /// other marks is ready.
+    latest: HashMap<(FigureKey, u16), Slot>,
+    wanted: Vec<Want>,
     tick: u64,
 }
 
@@ -204,9 +287,17 @@ impl FigureStore {
             pixels: HashMap::new(),
             encoded: HashMap::new(),
             recency: VecDeque::new(),
+            latest: HashMap::new(),
             wanted: Vec::new(),
             tick: 0,
         }
+    }
+
+    /// Whether pictures come out sharp enough to read a page.
+    pub(super) fn shows_pages(&self) -> bool {
+        self.picker
+            .as_ref()
+            .is_some_and(|picker| picker.protocol_type() != ProtocolType::Halfblocks)
     }
 
     /// Terminal cell size in pixels.
@@ -296,15 +387,17 @@ impl FigureStore {
 
     fn accept(&mut self, done: Done, progress: &mut Progress) {
         match done {
-            Done::Loaded(key, image, keep) => {
-                // Layout already knows how large titles are.
-                progress.layout |= keep && !matches!(image, Err(None));
-                progress.paint |= image.is_ok();
+            Done::Loaded(key, image, kind) => {
+                progress.layout |= kind == Kind::Flow && !matches!(image, Err(None));
+                progress.paint |= kind == Kind::Sheet || image.is_ok();
+                if kind == Kind::Sheet {
+                    self.shared.with(|queue| queue.drawing.remove(&key));
+                }
                 let pixels = match image {
                     Ok(image) => Pixels::Ready {
                         image: Arc::new(image),
                         used: self.tick,
-                        keep,
+                        kind,
                     },
                     Err(reason) => Pixels::Failed(reason),
                 };
@@ -312,9 +405,15 @@ impl FigureStore {
             }
             Done::Encoded(slot, protocol) => {
                 self.shared.with(|queue| queue.encoding.remove(&slot));
-                progress.paint |= self.wanted.contains(&slot);
+                progress.paint |= self.wants(slot);
+                if let Part::Band { row, .. } = slot.part {
+                    self.latest.insert((slot.key, row), slot);
+                }
                 self.encoded.insert(slot, protocol);
-                if let Some(Pixels::Ready { keep: false, .. }) = self.pixels.get(&slot.key) {
+                if let Some(Pixels::Ready {
+                    kind: Kind::Title, ..
+                }) = self.pixels.get(&slot.key)
+                {
                     self.pixels.remove(&slot.key);
                 }
                 self.recency.push_back(slot);
@@ -331,15 +430,12 @@ impl FigureStore {
             .map(|slot| slot_bytes(*slot, cell))
             .sum();
         while total > ENCODED_BUDGET {
-            let Some(at) = self
-                .recency
-                .iter()
-                .position(|slot| !self.wanted.contains(slot))
-            else {
+            let Some(at) = self.recency.iter().position(|slot| !self.wants(*slot)) else {
                 break;
             };
             if let Some(slot) = self.recency.remove(at) {
                 self.encoded.remove(&slot);
+                self.latest.retain(|_, latest| *latest != slot);
                 total -= slot_bytes(slot, cell);
             }
         }
@@ -349,6 +445,7 @@ impl FigureStore {
     pub(super) fn forget_encoded(&mut self) {
         self.encoded.clear();
         self.recency.clear();
+        self.latest.clear();
     }
 
     pub(super) fn loading(&self) -> bool {
@@ -360,9 +457,12 @@ impl FigureStore {
     /// Whether any worker still owes a result.
     pub(super) fn busy(&self) -> bool {
         self.loading()
-            || self
-                .shared
-                .with(|queue| !queue.encodes.is_empty() || !queue.encoding.is_empty())
+            || self.shared.with(|queue| {
+                !queue.encodes.is_empty()
+                    || !queue.encoding.is_empty()
+                    || !queue.draws.is_empty()
+                    || !queue.drawing.is_empty()
+            })
     }
 
     // ─── Per frame ───────────────────────────────────────────────
@@ -371,12 +471,34 @@ impl FigureStore {
         self.wanted.clear();
     }
 
+    fn wants(&self, slot: Slot) -> bool {
+        self.wanted.iter().any(|want| want.slot == slot)
+    }
+
     /// Ask for a slot. Call in order of urgency.
     pub(super) fn want(&mut self, slot: Slot) {
-        if self.wanted.contains(&slot) {
+        self.ask(Want {
+            slot,
+            sheet: None,
+            marks: Arc::default(),
+        });
+    }
+
+    /// Ask for a band of a page, with these marks on it.
+    pub(super) fn want_band(&mut self, slot: Slot, sheet: Sheet, marks: Arc<[Highlight]>) {
+        self.ask(Want {
+            slot,
+            sheet: Some(sheet),
+            marks,
+        });
+    }
+
+    fn ask(&mut self, want: Want) {
+        let slot = want.slot;
+        if self.wants(slot) {
             return;
         }
-        self.wanted.push(slot);
+        self.wanted.push(want);
         if self.encoded.contains_key(&slot) {
             self.recency.retain(|other| *other != slot);
             self.recency.push_back(slot);
@@ -389,24 +511,51 @@ impl FigureStore {
     }
 
     pub(super) fn protocol(&self, slot: Slot) -> Option<&SlicedProtocol> {
-        self.encoded.get(&slot).and_then(Option::as_ref)
+        let drawn = self.encoded.get(&slot).or_else(|| {
+            let Part::Band { row, .. } = slot.part else {
+                return None;
+            };
+            self.encoded.get(self.latest.get(&(slot.key, row))?)
+        });
+        drawn.and_then(Option::as_ref)
+    }
+
+    /// Why a page can't be drawn.
+    pub(super) fn failure(&self, key: FigureKey) -> Option<&str> {
+        match self.pixels.get(&key) {
+            Some(Pixels::Failed(reason)) => reason.as_deref(),
+            _ => None,
+        }
     }
 
     pub(super) fn end_frame(&mut self) {
-        let jobs: Vec<(Slot, Arc<DynamicImage>)> = self
-            .wanted
-            .iter()
-            .filter(|slot| !self.encoded.contains_key(slot))
-            .filter_map(|slot| match self.pixels.get(&slot.key) {
-                Some(Pixels::Ready { image, .. }) => Some((*slot, Arc::clone(image))),
-                _ => None,
-            })
-            .collect();
+        let mut encodes = Vec::new();
+        let mut draws: Vec<(FigureKey, Sheet)> = Vec::new();
+        for want in &self.wanted {
+            let slot = want.slot;
+            if self.encoded.contains_key(&slot) {
+                continue;
+            }
+            match (self.pixels.get(&slot.key), &want.sheet) {
+                (Some(Pixels::Ready { image, .. }), _) => {
+                    encodes.push((slot, Arc::clone(image), Arc::clone(&want.marks)));
+                }
+                (None, Some(sheet)) if draws.iter().all(|(key, _)| *key != slot.key) => {
+                    draws.push((slot.key, sheet.clone()));
+                }
+                _ => {}
+            }
+        }
         self.shared.with(|queue| {
-            queue.encodes = jobs
+            queue.encodes = encodes
                 .into_iter()
-                .filter(|(slot, _)| !queue.encoding.contains(slot))
-                .map(|(slot, image)| Job::Encode(slot, image))
+                .filter(|(slot, ..)| !queue.encoding.contains(slot))
+                .map(|(slot, image, marks)| Job::Encode(slot, image, marks))
+                .collect();
+            queue.draws = draws
+                .into_iter()
+                .filter(|(key, _)| !queue.drawing.contains(key))
+                .map(|(key, sheet)| Job::Draw(key, sheet))
                 .collect();
         });
         self.shared.wake.notify_all();
@@ -535,11 +684,21 @@ fn run(picker: &Picker, job: Job) -> Done {
     match job {
         Job::Load(key, source, context) => {
             let image = catch_unwind(AssertUnwindSafe(|| context.load(&source)));
-            let keep = !matches!(source, FigureSource::Heading { .. });
-            Done::Loaded(key, image.unwrap_or(Err(None)), keep)
+            let kind = match source {
+                FigureSource::Heading { .. } => Kind::Title,
+                _ => Kind::Flow,
+            };
+            Done::Loaded(key, image.unwrap_or(Err(None)), kind)
         }
-        Job::Encode(slot, image) => {
-            let protocol = catch_unwind(AssertUnwindSafe(|| encode(picker, slot, &image)));
+        Job::Draw(key, sheet) => {
+            let image = catch_unwind(AssertUnwindSafe(|| sheet.draw()));
+            Done::Loaded(key, image.unwrap_or(Err(None)), Kind::Sheet)
+        }
+        Job::Encode(slot, image, marks) => {
+            let protocol = catch_unwind(AssertUnwindSafe(|| match slot.part {
+                Part::Whole => encode(picker, slot, &image),
+                Part::Band { row, .. } => encode_band(picker, slot, row, &image, &marks),
+            }));
             Done::Encoded(slot, protocol.ok().flatten())
         }
     }
@@ -575,6 +734,82 @@ fn encode(picker: &Picker, slot: Slot, image: &DynamicImage) -> Option<SlicedPro
         Resize::Fit(None),
     )
     .ok()
+}
+
+/// The same for a band of a page, painting its marks on the way. Marks are in
+/// pixels of the page as it is shown.
+fn encode_band(
+    picker: &Picker,
+    slot: Slot,
+    row: u16,
+    image: &DynamicImage,
+    marks: &[Highlight],
+) -> Option<SlicedProtocol> {
+    let font = picker.font_size();
+    let cell = (u32::from(font.width.max(1)), u32::from(font.height.max(1)));
+    let width = u32::from(slot.cols) * cell.0;
+    // Huge pages come smaller than asked for, so rows are counted at the size
+    // shown and looked up at the size drawn.
+    let convert = |value: u32, from: u32, to: u32| {
+        let value = u64::from(value) * u64::from(to) / u64::from(from.max(1));
+        u32::try_from(value).unwrap_or(u32::MAX)
+    };
+    let height = convert(image.height(), image.width(), width);
+    let top = u32::from(row) * cell.1;
+    let bottom = (top + u32::from(slot.rows) * cell.1).min(height);
+
+    // Marks that cross into a neighboring band are painted whole, so both
+    // halves judge the colors under them alike.
+    let (from, to) = marks.iter().fold((top, bottom), |(from, to), mark| {
+        (
+            from.min(whole_pixel(mark.rect.y0.floor())),
+            to.max(whole_pixel(mark.rect.y1.ceil())).min(height),
+        )
+    });
+    let rows = to.checked_sub(from).filter(|rows| *rows > 0)?;
+    let source = |row: u32| convert(row, width, image.width());
+    let strip = image.crop_imm(0, source(from), image.width(), source(to) - source(from));
+    let mut strip = if image.width() == width {
+        strip.to_rgba8()
+    } else {
+        strip
+            .resize_exact(width, rows, imageops::FilterType::Triangle)
+            .to_rgba8()
+    };
+    for mark in marks {
+        let rect = PageRect {
+            y0: mark.rect.y0 - fraction(from),
+            y1: mark.rect.y1 - fraction(from),
+            ..mark.rect
+        };
+        Highlight { rect, ..*mark }.paint(&mut strip, 1.0);
+    }
+
+    let Rgb(r, g, b) = slot.page;
+    let size = (width, u32::from(slot.rows) * cell.1);
+    let mut canvas = RgbaImage::from_pixel(size.0, size.1, Rgba([r, g, b, 255]));
+    imageops::overlay(&mut canvas, &strip, 0, i64::from(from) - i64::from(top));
+    SlicedProtocol::new_with_resize(
+        picker,
+        canvas.into(),
+        Size::new(slot.cols, slot.rows),
+        Resize::Fit(None),
+    )
+    .ok()
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::as_conversions
+)]
+fn whole_pixel(value: f32) -> u32 {
+    value.max(0.0) as u32
+}
+
+#[allow(clippy::cast_precision_loss, clippy::as_conversions)]
+fn fraction(value: u32) -> f32 {
+    value as f32
 }
 
 // ─── Image files ─────────────────────────────────────────────────
@@ -687,6 +922,7 @@ mod tests {
             cols,
             rows,
             page: context.page,
+            part: Part::Whole,
         };
         store.begin_frame();
         store.want(slot);
@@ -707,6 +943,7 @@ mod tests {
                 cols: 1,
                 rows: 1,
                 page: Rgb(0, 0, 0),
+                part: Part::Whole,
             })
             .collect();
         for slot in &slots {
@@ -715,7 +952,7 @@ mod tests {
                 Pixels::Ready {
                     image: Arc::new(DynamicImage::new_rgba8(1, 1)),
                     used: 0,
-                    keep: true,
+                    kind: Kind::Flow,
                 },
             );
         }

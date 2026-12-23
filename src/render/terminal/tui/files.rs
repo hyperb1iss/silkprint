@@ -58,7 +58,7 @@ pub(super) fn list_dir(root: &Path) -> Vec<Entry> {
 pub(super) fn is_readable(path: &Path) -> bool {
     matches!(
         source::by_name(path),
-        Some(SourceKind::Markdown | SourceKind::Csv | SourceKind::Image)
+        Some(SourceKind::Markdown | SourceKind::Csv | SourceKind::Image | SourceKind::Pdf)
     )
 }
 
@@ -85,7 +85,9 @@ impl<T> Drop for Feed<T> {
     }
 }
 
-fn feed<T: Send + 'static>(job: impl FnOnce(&Sender<T>, &AtomicBool) + Send + 'static) -> Feed<T> {
+pub(super) fn feed<T: Send + 'static>(
+    job: impl FnOnce(&Sender<T>, &AtomicBool) + Send + 'static,
+) -> Feed<T> {
     let (tx, results) = channel();
     let stop = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&stop);
