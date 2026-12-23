@@ -17,7 +17,7 @@ ignore = [
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser, unmaintained: via typst → fontdb and rustybuzz" },
     { id = "RUSTSEC-2026-0206", reason = "rustybuzz, unmaintained: via typst's text shaping" },
     # Denial of service only, in the reader for CSL citation styles. Generated
-    # markup never cites; Typst code inside a math block could load a style.
+    # markup never cites, and documents can't run Typst code of their own.
     { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.38: via typst → hayagriva → citationberg" },
     { id = "RUSTSEC-2026-0195", reason = "quick-xml 0.38: via typst → hayagriva → citationberg" },
 ]

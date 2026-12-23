@@ -5,7 +5,10 @@
 //! without depending on a third-party wrapper.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+#[cfg(feature = "terminal")]
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock};
 
 use typst::diag::{FileError, FileResult};
 use typst::foundations::{Bytes, Datetime, Duration};
@@ -18,7 +21,6 @@ use typst_layout::PagedDocument;
 use crate::PdfOutput;
 use crate::error::SilkprintError;
 use crate::theme::ResolvedTheme;
-use crate::warnings::WarningCollector;
 
 /// The virtual path where the tmTheme XML is served to Typst.
 ///
@@ -26,84 +28,79 @@ use crate::warnings::WarningCollector;
 /// `#set raw(theme: "/__silkprint_theme.tmTheme")`
 const TMTHEME_VPATH: &str = "/__silkprint_theme.tmTheme";
 
+/// Files the compiler may read, keyed by rooted virtual path.
+type Files = HashMap<String, Bytes>;
+
+/// The fonts one render draws on, shared by all of its compiles.
+#[derive(Clone)]
+pub struct Fonts(Arc<FontSet>);
+
+struct FontSet {
+    book: LazyHash<FontBook>,
+    fonts: Vec<Font>,
+}
+
+impl Fonts {
+    /// Load the bundled fonts and every font file in `font_dirs`.
+    pub fn load(font_dirs: &[PathBuf]) -> Self {
+        let fonts: Vec<Font> = load_font_data(font_dirs)
+            .into_iter()
+            .flat_map(|data| Font::iter(Bytes::new(data)))
+            .collect();
+        tracing::debug!(font_count = fonts.len(), "loaded fonts");
+        Self(Arc::new(FontSet {
+            book: LazyHash::new(FontBook::from_fonts(&fonts)),
+            fonts,
+        }))
+    }
+
+    /// Whether there is nothing to draw text with, as in a WASM host that has
+    /// not registered its fonts yet.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.fonts.is_empty()
+    }
+}
+
 /// Typst world implementation for `SilkPrint`.
 ///
 /// Provides the compiler with everything it needs: standard library, fonts,
-/// source files, and file resolution rooted at the input document's directory.
+/// the main source, and the files the pipeline registered. Document text ends
+/// up in that source, so nothing here ever looks at the disk: a path that was
+/// not registered does not exist.
 pub(crate) struct SilkWorld {
-    library: LazyHash<Library>,
-    book: LazyHash<FontBook>,
-    fonts: Vec<Font>,
+    fonts: Fonts,
     main_source: Source,
-    main_id: FileId,
-    #[cfg(not(target_arch = "wasm32"))]
-    root: PathBuf,
-    tmtheme_data: Vec<u8>,
-    /// Virtual mermaid SVG files keyed by path (e.g., `/__mermaid_0.svg`).
-    mermaid_svgs: HashMap<String, Vec<u8>>,
-    /// Virtual remote image files keyed by path (e.g., `/__remote_image_0.png`).
-    remote_images: HashMap<String, Vec<u8>>,
+    files: Files,
 }
 
 impl SilkWorld {
-    /// Construct a new world from Typst source, font data, theme, and root directory.
-    fn new(
-        typst_source: &str,
-        theme: &ResolvedTheme,
-        #[cfg(not(target_arch = "wasm32"))] root_dir: &Path,
-        #[cfg(target_arch = "wasm32")] _root_dir: &Path,
-        font_data: Vec<Vec<u8>>,
-        mermaid_svgs: HashMap<String, Vec<u8>>,
-        remote_images: HashMap<String, Vec<u8>>,
-    ) -> Self {
-        // Build the main source — detached (no package, virtual path "main.typ")
-        let main_source = Source::detached(typst_source);
-        let main_id = main_source.id();
-
-        // Build the font book and font collection from raw font bytes
-        let mut book = FontBook::new();
-        let mut fonts = Vec::new();
-
-        for data in font_data {
-            let bytes = Bytes::new(data);
-            for font in Font::iter(bytes) {
-                book.push(font.info().clone());
-                fonts.push(font);
-            }
-        }
-
-        tracing::debug!(font_count = fonts.len(), "loaded fonts into SilkWorld");
-
+    fn new(typst_source: &str, fonts: Fonts, files: Files) -> Self {
         Self {
-            library: LazyHash::new(Library::default()),
-            book: LazyHash::new(book),
             fonts,
-            main_source,
-            main_id,
-            #[cfg(not(target_arch = "wasm32"))]
-            root: root_dir.to_path_buf(),
-            tmtheme_data: theme.tmtheme_xml.as_bytes().to_vec(),
-            mermaid_svgs,
-            remote_images,
+            // Detached: no package, virtual path "main.typ"
+            main_source: Source::detached(typst_source),
+            files,
         }
     }
 }
 
 impl World for SilkWorld {
     fn library(&self) -> &LazyHash<Library> {
-        &self.library
+        static LIBRARY: LazyLock<LazyHash<Library>> =
+            LazyLock::new(|| LazyHash::new(Library::default()));
+        &LIBRARY
     }
 
     fn book(&self) -> &LazyHash<FontBook> {
-        &self.book
+        &self.fonts.0.book
     }
 
     fn main(&self) -> FileId {
-        self.main_id
+        self.main_source.id()
     }
 
     fn source(&self, id: FileId) -> FileResult<Source> {
-        if id == self.main_id {
+        if id == self.main_source.id() {
             Ok(self.main_source.clone())
         } else {
             Err(not_found(id.vpath()))
@@ -112,47 +109,14 @@ impl World for SilkWorld {
 
     fn file(&self, id: FileId) -> FileResult<Bytes> {
         let vpath = id.vpath();
-        let path_str = vpath.get_with_slash();
-
-        // Serve the virtual tmTheme file for syntax highlighting
-        if path_str == TMTHEME_VPATH {
-            return Ok(Bytes::new(self.tmtheme_data.clone()));
-        }
-
-        // Serve virtual mermaid SVG files
-        if path_str.starts_with(super::mermaid::MERMAID_VPATH_PREFIX) {
-            return self
-                .mermaid_svgs
-                .get(path_str)
-                .map(|svg| Bytes::new(svg.clone()))
-                .ok_or_else(|| not_found(vpath));
-        }
-
-        if path_str.starts_with(super::image::REMOTE_IMAGE_VPATH_PREFIX) {
-            return self
-                .remote_images
-                .get(path_str)
-                .map(|image| Bytes::new(image.clone()))
-                .ok_or_else(|| not_found(vpath));
-        }
-
-        // Resolve relative to the document root directory (input file's parent).
-        // On WASM there is no local filesystem, so non-virtual files are not found.
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let resolved = vpath.realize(&self.root)?;
-            let data =
-                std::fs::read(&resolved).map_err(|err| FileError::from_io(err, &resolved))?;
-
-            Ok(Bytes::new(data))
-        }
-
-        #[cfg(target_arch = "wasm32")]
-        Err(not_found(vpath))
+        self.files
+            .get(vpath.get_with_slash())
+            .cloned()
+            .ok_or_else(|| not_found(vpath))
     }
 
     fn font(&self, index: usize) -> Option<Font> {
-        self.fonts.get(index).cloned()
+        self.fonts.0.fonts.get(index).cloned()
     }
 
     fn today(&self, offset: Option<Duration>) -> Option<Datetime> {
@@ -220,32 +184,76 @@ fn unix_to_ymd_hms(secs: i64) -> (i32, u8, u8, u8, u8, u8) {
     (year as i32, m as u8, d as u8, hour, minute, second)
 }
 
-#[allow(clippy::implicit_hasher)]
-#[cfg_attr(not(target_arch = "wasm32"), allow(clippy::unnecessary_wraps))]
+/// Build a world for the terminal reader, holding the files given here and no
+/// others.
+///
+/// Nothing is read from the document's directory, so `_root_dir` has no say.
+#[cfg(feature = "terminal")]
 pub(crate) fn build_world(
     typst_source: &str,
     theme: &ResolvedTheme,
-    root_dir: &Path,
+    _root_dir: &Path,
     font_dirs: &[PathBuf],
     mermaid_svgs: &HashMap<String, Vec<u8>>,
-    remote_images: &HashMap<String, Vec<u8>>,
+    images: &HashMap<String, Vec<u8>>,
 ) -> Result<SilkWorld, SilkprintError> {
-    let font_data = load_font_data(font_dirs);
-    #[cfg(target_arch = "wasm32")]
-    if font_data.is_empty() {
+    document_world(
+        typst_source,
+        theme,
+        &Fonts::load(font_dirs),
+        mermaid_svgs,
+        images,
+    )
+}
+
+fn document_world(
+    typst_source: &str,
+    theme: &ResolvedTheme,
+    fonts: &Fonts,
+    mermaid_svgs: &HashMap<String, Vec<u8>>,
+    images: &HashMap<String, Vec<u8>>,
+) -> Result<SilkWorld, SilkprintError> {
+    if fonts.is_empty() {
         return Err(SilkprintError::RenderFailed {
             details: "no fonts registered for the WASM renderer".to_string(),
             hint: "Call register_font(...) for the active theme fonts before rendering. Built-in themes expect Inter, Source Serif 4, and JetBrains Mono.".to_string(),
         });
     }
-    Ok(SilkWorld::new(
-        typst_source,
-        theme,
-        root_dir,
-        font_data,
-        mermaid_svgs.clone(),
-        remote_images.clone(),
-    ))
+    let mut files: Files = images
+        .iter()
+        .chain(mermaid_svgs)
+        .map(|(path, data)| (path.clone(), Bytes::new(data.clone())))
+        .collect();
+    files.insert(
+        TMTHEME_VPATH.to_string(),
+        Bytes::from_string(theme.tmtheme_xml.clone()),
+    );
+    Ok(SilkWorld::new(typst_source, fonts.clone(), files))
+}
+
+/// Compile a snippet on its own, and say why if Typst won't have it.
+///
+/// Typst gives up on a whole document over one element it can't handle, so
+/// anything that might be one is tried here first.
+pub(crate) fn check_snippet(
+    markup: &str,
+    fonts: &Fonts,
+    file: Option<(&str, &[u8])>,
+) -> Result<(), String> {
+    let files = file
+        .into_iter()
+        .map(|(path, data)| (path.to_string(), Bytes::new(data.to_vec())))
+        .collect();
+    let world = SilkWorld::new(markup, fonts.clone(), files);
+    typst::compile::<PagedDocument>(&world)
+        .output
+        .map(|_| ())
+        .map_err(|errors| {
+            errors.first().map_or_else(
+                || "Typst could not compile it".to_string(),
+                |error| error.message.to_string(),
+            )
+        })
 }
 
 pub(crate) fn compile_paged(world: &SilkWorld) -> Result<PagedDocument, SilkprintError> {
@@ -313,31 +321,19 @@ fn load_font_data(font_dirs: &[PathBuf]) -> Vec<Vec<u8>> {
     font_data
 }
 
-#[allow(clippy::implicit_hasher)]
 /// Compile Typst source to PDF bytes.
 ///
-/// This is the main entry point for Wave 3F. It:
-/// 1. Loads bundled fonts
-/// 2. Constructs a `SilkWorld` with all resources
-/// 3. Compiles the Typst source to a paged document
-/// 4. Exports the document to PDF bytes
+/// `mermaid_svgs` and `images` are the only files the source can refer to,
+/// apart from the theme's own.
+#[allow(clippy::implicit_hasher)]
 pub fn compile_to_pdf(
     typst_source: &str,
     theme: &ResolvedTheme,
-    root_dir: &Path,
-    font_dirs: &[PathBuf],
+    fonts: &Fonts,
     mermaid_svgs: &HashMap<String, Vec<u8>>,
-    remote_images: &HashMap<String, Vec<u8>>,
-    _warnings: &mut WarningCollector,
+    images: &HashMap<String, Vec<u8>>,
 ) -> Result<PdfOutput, SilkprintError> {
-    let world = build_world(
-        typst_source,
-        theme,
-        root_dir,
-        font_dirs,
-        mermaid_svgs,
-        remote_images,
-    )?;
+    let world = document_world(typst_source, theme, fonts, mermaid_svgs, images)?;
     let document = compile_paged(&world)?;
 
     // Build PDF options — only set timestamp, everything else default.
@@ -383,5 +379,40 @@ fn build_utc_timestamp() -> Option<typst_pdf::Timestamp> {
         let (year, month, day, hour, minute, second) = unix_to_ymd_hms(secs_i64);
         let dt = Datetime::from_ymd_hms(year, month, day, hour, minute, second)?;
         Some(typst_pdf::Timestamp::new_utc(dt))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every world is built this way, for the PDF and for the terminal
+    /// reader's math, so this is what keeps a document from reading files.
+    #[test]
+    fn only_registered_files_exist() {
+        let fonts = Fonts::load(&[]);
+        let theme = ResolvedTheme {
+            tokens: crate::theme::tokens::ThemeTokens::default(),
+            tmtheme_xml: "<plist/>".to_string(),
+        };
+        let compile = |source: &str| {
+            let images = HashMap::from([("/__image_0.txt".to_string(), b"image".to_vec())]);
+            let world = document_world(source, &theme, &fonts, &HashMap::new(), &images);
+            compile_paged(&world.expect("world")).map(|_| ())
+        };
+
+        assert!(compile("#read(\"/__image_0.txt\")").is_ok());
+        assert!(compile(&format!("#read(\"{TMTHEME_VPATH}\")")).is_ok());
+        for path in ["Cargo.toml", "/Cargo.toml", "src/lib.rs", "main.typ"] {
+            assert!(compile(&format!("#read(\"{path}\")")).is_err(), "{path}");
+            assert!(
+                compile(&format!("$ #read(\"{path}\") $")).is_err(),
+                "{path}"
+            );
+            assert!(
+                compile(&format!("$ std.read(\"{path}\") $")).is_err(),
+                "{path}"
+            );
+        }
     }
 }

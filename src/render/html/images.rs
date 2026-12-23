@@ -4,8 +4,7 @@ use scraper::node::Element;
 use scraper::{Html, Selector};
 
 use crate::render::escape::{escape_typst_content, escape_typst_string};
-use crate::render::image::{PreparedImage, PreparedImages, is_remote_image};
-use crate::warnings::{SilkprintWarning, WarningCollector};
+use crate::render::image::PreparedImages;
 
 use super::Context;
 
@@ -20,13 +19,7 @@ pub(crate) fn collect_sources(html: &str) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn emit(
-    el: &Element,
-    out: &mut String,
-    images: &PreparedImages,
-    warnings: &mut WarningCollector,
-    ctx: Context,
-) {
+pub(super) fn emit(el: &Element, out: &mut String, images: &PreparedImages, ctx: Context) {
     let src = el.attr("src").unwrap_or("");
     let alt = el.attr("alt").unwrap_or("");
     let title = el.attr("title").unwrap_or("");
@@ -38,13 +31,7 @@ pub(super) fn emit(
         src
     };
 
-    let typst_path = match images.resolve(src) {
-        Some(PreparedImage::Available { typst_path }) => Some(typst_path.as_str()),
-        None if !is_remote_image(src) => Some(src),
-        _ => None,
-    };
-
-    if let Some(typst_path) = typst_path {
+    if let Some(typst_path) = images.typst_path(src) {
         let width_arg = parse_width(el)
             .map(|width| format!(", width: {width}"))
             .unwrap_or_default();
@@ -63,12 +50,6 @@ pub(super) fn emit(
         }
     } else {
         emit_placeholder(out, label, ctx);
-
-        if images.resolve(src).is_none() && is_remote_image(src) {
-            warnings.push(SilkprintWarning::RemoteImageSkipped {
-                url: src.to_string(),
-            });
-        }
     }
 }
 
@@ -88,25 +69,21 @@ fn emit_placeholder(out: &mut String, label: &str, ctx: Context) {
 const MAX_IMAGE_PT: f64 = 454.0;
 
 fn parse_width(el: &Element) -> Option<String> {
-    let raw = el.attr("width")?;
-    let trimmed = raw.trim();
+    let raw = el.attr("width")?.trim();
+    // Only the parsed number goes into the Typst source, never the text.
+    let number = |text: &str| {
+        let value = text.trim().parse::<f64>().ok()?;
+        (value.is_finite() && value > 0.0).then_some(value)
+    };
 
-    if trimmed.ends_with('%') {
-        return Some(trimmed.to_string());
+    if let Some(percent) = raw.strip_suffix('%') {
+        return number(percent).map(|value| format!("{value}%"));
     }
-
-    let numeric = trimmed.strip_suffix("px").unwrap_or(trimmed);
-
-    if numeric.chars().all(|c| c.is_ascii_digit() || c == '.') {
-        if let Ok(val) = numeric.parse::<f64>()
-            && val > MAX_IMAGE_PT
-        {
-            return Some("80%".to_string());
-        }
-        Some(format!("{numeric}pt"))
-    } else {
-        None
+    let value = number(raw.strip_suffix("px").unwrap_or(raw))?;
+    if value > MAX_IMAGE_PT {
+        return Some("80%".to_string());
     }
+    Some(format!("{value}pt"))
 }
 
 #[cfg(test)]

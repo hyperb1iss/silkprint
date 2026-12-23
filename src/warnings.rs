@@ -9,9 +9,9 @@ pub enum SilkprintWarning {
     ImageNotFound {
         path: String,
     },
-    ImageUnreachable {
+    ImageUnreadable {
         path: String,
-        reason: String,
+        message: String,
     },
     FontNotAvailable {
         name: String,
@@ -39,6 +39,10 @@ pub enum SilkprintWarning {
         index: usize,
         message: String,
     },
+    MathUnsupported {
+        formula: String,
+        message: String,
+    },
     UnsupportedHtmlTag {
         tag: String,
     },
@@ -57,8 +61,8 @@ impl fmt::Display for SilkprintWarning {
             Self::ImageNotFound { path } => {
                 write!(f, "image '{path}' not found, skipping")
             }
-            Self::ImageUnreachable { path, reason } => {
-                write!(f, "image '{path}' skipped: {reason}")
+            Self::ImageUnreadable { path, message } => {
+                write!(f, "image '{path}' can't be used: {message}")
             }
             Self::FontNotAvailable { name, fallback } => {
                 write!(
@@ -99,6 +103,9 @@ impl fmt::Display for SilkprintWarning {
                     f,
                     "mermaid diagram {index} is invalid, showing its source: {message}"
                 )
+            }
+            Self::MathUnsupported { formula, message } => {
+                write!(f, "formula '{formula}' shown as source: {message}")
             }
             Self::UnsupportedHtmlTag { tag } => {
                 write!(f, "unsupported HTML tag <{tag}>, content may be lost")

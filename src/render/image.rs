@@ -1,15 +1,18 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::io;
+use std::path::Path;
 
 use comrak::nodes::{AstNode, NodeValue};
-use typst::syntax::VirtualPath;
+use typst::visualize::{ExchangeFormat, ImageFormat, RasterFormat, VectorFormat};
 
 use crate::warnings::{SilkprintWarning, WarningCollector};
 
+use super::paths::{NO_SUCH_FILE, resolve_in_project};
 use super::semantics::is_http_url;
+use super::typst::{Fonts, check_snippet};
 
-/// Virtual path prefix for downloaded remote images served through the Typst world.
-pub const REMOTE_IMAGE_VPATH_PREFIX: &str = "/__remote_image_";
+/// Virtual path prefix for image bytes served through the Typst world.
+pub const IMAGE_VPATH_PREFIX: &str = "/__image_";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageMode {
@@ -24,41 +27,45 @@ pub enum PreparedImage {
     Skipped,
 }
 
+/// Every image a document refers to, resolved before Typst sees it.
+///
+/// Typst can only reach the bytes collected here, and it aborts the whole
+/// document when one image is missing or corrupt. So compiled images are read
+/// and tried first, then handed over as virtual files. Anything unusable
+/// becomes a warning and a placeholder.
 #[derive(Debug, Default)]
 pub struct PreparedImages {
     images: HashMap<String, PreparedImage>,
-    remote_assets: HashMap<String, Vec<u8>>,
+    embedded: HashMap<String, Vec<u8>>,
+}
+
+/// Where a document's images come from.
+#[derive(Clone, Copy)]
+pub struct ImageSources<'a> {
+    pub mode: ImageMode,
+    /// Directory that relative paths resolve against, and whose project limits
+    /// how far a path may reach.
+    pub root_dir: Option<&'a Path>,
+    pub fonts: &'a Fonts,
 }
 
 impl PreparedImages {
     pub fn prepare<'a>(
         root: &'a AstNode<'a>,
-        mode: ImageMode,
-        root_dir: Option<&Path>,
+        sources: ImageSources<'_>,
         warnings: &mut WarningCollector,
     ) -> Self {
         let mut prepared = Self::default();
-        let mut next_remote_index = 0_usize;
 
         for node in root.descendants() {
             let data = node.data.borrow();
             match &data.value {
-                NodeValue::Image(link) => prepared.prepare_source(
-                    &link.url,
-                    mode,
-                    root_dir,
-                    warnings,
-                    &mut next_remote_index,
-                ),
-                NodeValue::HtmlBlock(block) => prepared.prepare_html(
-                    &block.literal,
-                    mode,
-                    root_dir,
-                    warnings,
-                    &mut next_remote_index,
-                ),
-                NodeValue::HtmlInline(html) if html.contains("<img") => {
-                    prepared.prepare_html(html, mode, root_dir, warnings, &mut next_remote_index);
+                NodeValue::Image(link) => prepared.prepare_source(&link.url, sources, warnings),
+                NodeValue::HtmlBlock(block) => {
+                    prepared.prepare_html(&block.literal, sources, warnings);
+                }
+                NodeValue::HtmlInline(html) if html.to_ascii_lowercase().contains("<img") => {
+                    prepared.prepare_html(html, sources, warnings);
                 }
                 _ => {}
             }
@@ -71,176 +78,193 @@ impl PreparedImages {
         self.images.get(src)
     }
 
-    pub fn remote_assets(&self) -> &HashMap<String, Vec<u8>> {
-        &self.remote_assets
+    /// Path Typst can load `src` from, if it turned out to be usable.
+    pub(crate) fn typst_path(&self, src: &str) -> Option<&str> {
+        match self.resolve(src) {
+            Some(PreparedImage::Available { typst_path }) => Some(typst_path),
+            _ => None,
+        }
+    }
+
+    /// Image bytes keyed by the virtual path Typst loads them from.
+    pub fn embedded(&self) -> &HashMap<String, Vec<u8>> {
+        &self.embedded
+    }
+
+    /// Images that load from the path the document gives, as in dumped source.
+    #[cfg(test)]
+    pub(crate) fn as_written(sources: &[&str]) -> Self {
+        let available = |src: &&str| {
+            let typst_path = (*src).to_string();
+            (typst_path.clone(), PreparedImage::Available { typst_path })
+        };
+        Self {
+            images: sources.iter().map(available).collect(),
+            embedded: HashMap::new(),
+        }
     }
 
     fn prepare_html(
         &mut self,
         html: &str,
-        mode: ImageMode,
-        root_dir: Option<&Path>,
+        sources: ImageSources<'_>,
         warnings: &mut WarningCollector,
-        next_remote_index: &mut usize,
     ) {
         for src in super::html::collect_image_sources(html) {
-            self.prepare_source(&src, mode, root_dir, warnings, next_remote_index);
+            self.prepare_source(&src, sources, warnings);
         }
     }
 
     fn prepare_source(
         &mut self,
         src: &str,
-        mode: ImageMode,
-        root_dir: Option<&Path>,
+        sources: ImageSources<'_>,
         warnings: &mut WarningCollector,
-        next_remote_index: &mut usize,
     ) {
         if self.images.contains_key(src) {
             return;
         }
 
-        if is_remote_image(src) {
-            self.prepare_remote(src, mode, warnings, next_remote_index);
-            return;
-        }
-
-        let prepared = if let Some(root_dir) = root_dir {
-            if let Some(path) = resolve_image_path(src, root_dir) {
-                prepare_local(src, &image_typst_path(src, &path), warnings)
-            } else {
-                warnings.push(SilkprintWarning::ImageNotFound {
-                    path: src.to_string(),
-                });
-                PreparedImage::Missing
+        let prepared = if is_remote_image(src) {
+            match sources.mode {
+                ImageMode::Compile => self.fetch(src, sources, warnings),
+                ImageMode::TypstOnly => skip_remote(src, warnings),
             }
         } else {
-            #[cfg(target_arch = "wasm32")]
-            {
-                warnings.push(SilkprintWarning::ImageNotFound {
-                    path: src.to_string(),
-                });
-                PreparedImage::Missing
-            }
-
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let path = Path::new(src);
-                if path.is_absolute() && !path.exists() {
-                    warnings.push(SilkprintWarning::ImageNotFound {
-                        path: src.to_string(),
-                    });
+            match read_local(src, sources.root_dir) {
+                Ok(bytes) => match sources.mode {
+                    ImageMode::Compile => self.embed(src, bytes, sources, warnings),
+                    // Dumped source keeps the author's own path.
+                    ImageMode::TypstOnly => PreparedImage::Available {
+                        typst_path: src.to_string(),
+                    },
+                },
+                Err(warning) => {
+                    warnings.push(warning);
                     PreparedImage::Missing
-                } else {
-                    prepare_local(src, &image_typst_path(src, path), warnings)
                 }
             }
         };
-
         self.images.insert(src.to_string(), prepared);
     }
 
-    fn prepare_remote(
+    /// Register an image under a virtual path, if Typst can draw it.
+    fn embed(
         &mut self,
         src: &str,
-        mode: ImageMode,
+        bytes: Vec<u8>,
+        sources: ImageSources<'_>,
         warnings: &mut WarningCollector,
-        next_remote_index: &mut usize,
-    ) {
-        match mode {
-            ImageMode::TypstOnly => {
-                warnings.push(SilkprintWarning::RemoteImageSkipped {
-                    url: src.to_string(),
-                });
-                self.images.insert(src.to_string(), PreparedImage::Skipped);
+    ) -> PreparedImage {
+        let checked = image_extension(src, &bytes)
+            .ok_or_else(|| "unsupported image format".to_string())
+            .and_then(|ext| {
+                let path = format!("{IMAGE_VPATH_PREFIX}{}.{ext}", self.embedded.len());
+                let markup = format!("#image(\"{path}\")");
+                check_snippet(&markup, sources.fonts, Some((&path, &bytes)))?;
+                Ok(path)
+            });
+        match checked {
+            Ok(typst_path) => {
+                self.embedded.insert(typst_path.clone(), bytes);
+                PreparedImage::Available { typst_path }
             }
-            ImageMode::Compile => {
-                #[cfg(target_arch = "wasm32")]
-                {
-                    let _ = next_remote_index;
-                    warnings.push(SilkprintWarning::RemoteImageSkipped {
-                        url: src.to_string(),
-                    });
-                    self.images.insert(src.to_string(), PreparedImage::Skipped);
-                }
-
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    match fetch_remote_image(src) {
-                        Ok((bytes, ext)) => {
-                            let vpath =
-                                format!("{REMOTE_IMAGE_VPATH_PREFIX}{next_remote_index}.{ext}");
-                            *next_remote_index += 1;
-                            self.remote_assets.insert(vpath.clone(), bytes);
-                            self.images.insert(
-                                src.to_string(),
-                                PreparedImage::Available { typst_path: vpath },
-                            );
-                        }
-                        Err(message) => {
-                            warnings.push(SilkprintWarning::RemoteImageFetchFailed {
-                                url: src.to_string(),
-                                message,
-                            });
-                            self.images.insert(src.to_string(), PreparedImage::Skipped);
-                        }
-                    }
-                }
+            Err(message) => {
+                warnings.push(SilkprintWarning::ImageUnreadable {
+                    path: src.to_string(),
+                    message,
+                });
+                PreparedImage::Missing
             }
         }
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn fetch(
+        &mut self,
+        url: &str,
+        sources: ImageSources<'_>,
+        warnings: &mut WarningCollector,
+    ) -> PreparedImage {
+        match super::remote::fetch_remote_bytes(url) {
+            Ok(bytes) => self.embed(url, bytes, sources, warnings),
+            Err(message) => {
+                warnings.push(SilkprintWarning::RemoteImageFetchFailed {
+                    url: url.to_string(),
+                    message,
+                });
+                PreparedImage::Skipped
+            }
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[allow(clippy::unused_self)]
+    fn fetch(
+        &mut self,
+        url: &str,
+        _sources: ImageSources<'_>,
+        warnings: &mut WarningCollector,
+    ) -> PreparedImage {
+        skip_remote(url, warnings)
+    }
 }
 
-/// Resolve an image path relative to the input file's directory.
-pub fn resolve_image_path(image_src: &str, root_dir: &Path) -> Option<PathBuf> {
-    if is_remote_image(image_src) {
-        return None;
+fn skip_remote(url: &str, warnings: &mut WarningCollector) -> PreparedImage {
+    warnings.push(SilkprintWarning::RemoteImageSkipped {
+        url: url.to_string(),
+    });
+    PreparedImage::Skipped
+}
+
+/// Read an image file from the project the document lives in.
+fn read_local(src: &str, root_dir: Option<&Path>) -> Result<Vec<u8>, SilkprintWarning> {
+    let unreadable = |message: String| SilkprintWarning::ImageUnreadable {
+        path: src.to_string(),
+        message,
+    };
+    let path =
+        resolve_in_project(Path::new(src), root_dir.unwrap_or(Path::new(""))).map_err(|why| {
+            if why == NO_SUCH_FILE {
+                SilkprintWarning::ImageNotFound {
+                    path: src.to_string(),
+                }
+            } else {
+                unreadable(why.to_string())
+            }
+        })?;
+    // Reading a pipe or a device might never end.
+    if !path.is_file() {
+        return Err(unreadable("not a file".to_string()));
     }
+    std::fs::read(&path).map_err(|err: io::Error| unreadable(err.to_string()))
+}
 
-    let path = Path::new(image_src);
-
-    if path.is_absolute() {
-        return path.exists().then_some(path.to_path_buf());
+/// The extension that tells Typst an image's real format, whatever the file
+/// is called.
+fn image_extension(src: &str, bytes: &[u8]) -> Option<&'static str> {
+    match ImageFormat::detect(bytes) {
+        Some(ImageFormat::Raster(RasterFormat::Exchange(format))) => Some(match format {
+            ExchangeFormat::Png => "png",
+            ExchangeFormat::Jpg => "jpg",
+            ExchangeFormat::Gif => "gif",
+            ExchangeFormat::Webp => "webp",
+        }),
+        Some(ImageFormat::Vector(VectorFormat::Svg)) => Some("svg"),
+        Some(ImageFormat::Vector(VectorFormat::Pdf)) => Some("pdf"),
+        Some(ImageFormat::Raster(RasterFormat::Pixel(_))) | None => {
+            // Typst looks for the SVG namespace, which some files leave out.
+            let ext = Path::new(src).extension()?;
+            ext.eq_ignore_ascii_case("svg").then_some("svg")
+        }
     }
-
-    let resolved = root_dir.join(path);
-    resolved.exists().then_some(resolved)
 }
 
 pub fn is_remote_image(src: &str) -> bool {
     is_http_url(src)
 }
 
-fn image_typst_path(original_src: &str, resolved_path: &Path) -> String {
-    let path = if Path::new(original_src).is_absolute() {
-        resolved_path.to_string_lossy().into_owned()
-    } else {
-        original_src.to_string()
-    };
-    // Typst paths separate with `/` on every platform and reject backslashes.
-    path.replace(std::path::MAIN_SEPARATOR, "/")
-}
-
-/// Accept a local image only if Typst can address it.
-///
-/// Typst fails the whole compile on a path that climbs out of the document
-/// root or contains a backslash, so those images degrade to the placeholder.
-fn prepare_local(src: &str, typst_path: &str, warnings: &mut WarningCollector) -> PreparedImage {
-    match VirtualPath::new(typst_path) {
-        Ok(_) => PreparedImage::Available {
-            typst_path: typst_path.to_string(),
-        },
-        Err(err) => {
-            warnings.push(SilkprintWarning::ImageUnreachable {
-                path: src.to_string(),
-                reason: err.to_string(),
-            });
-            PreparedImage::Missing
-        }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "terminal"))]
 pub(crate) fn fetch_remote_image(url: &str) -> Result<(Vec<u8>, String), String> {
     let bytes = super::remote::fetch_remote_bytes(url)?;
 
@@ -250,7 +274,7 @@ pub(crate) fn fetch_remote_image(url: &str) -> Result<(Vec<u8>, String), String>
     Ok((bytes, ext.to_string()))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "terminal"))]
 fn detect_image_extension(bytes: &[u8], content_type: &str, url: &str) -> Option<&'static str> {
     let normalized_content_type = content_type
         .split(';')
@@ -287,7 +311,7 @@ fn detect_image_extension(bytes: &[u8], content_type: &str, url: &str) -> Option
     extension_from_url(url)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "terminal"))]
 fn looks_like_svg(bytes: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return false;
@@ -297,7 +321,7 @@ fn looks_like_svg(bytes: &[u8]) -> bool {
     trimmed.starts_with("<svg") || (trimmed.starts_with("<?xml") && trimmed.contains("<svg"))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "terminal"))]
 fn extension_from_url(url: &str) -> Option<&'static str> {
     let without_fragment = url.split('#').next().unwrap_or(url);
     let without_query = without_fragment
@@ -328,37 +352,7 @@ mod tests {
     use super::*;
     use crate::render::markdown;
 
-    #[test]
-    fn resolves_relative_image_path_against_input_directory() {
-        let dir = tempdir().expect("should create temp dir");
-        let image_path = dir.path().join("chart.svg");
-        std::fs::write(&image_path, "<svg xmlns=\"http://www.w3.org/2000/svg\"/>")
-            .expect("should write temp image");
-
-        let resolved = resolve_image_path("chart.svg", dir.path()).expect("should resolve image");
-        assert_eq!(resolved, image_path);
-    }
-
-    #[test]
-    fn images_typst_cannot_address_degrade_with_a_warning() {
-        let dir = tempdir().expect("should create temp dir");
-        let doc_dir = dir.path().join("doc");
-        std::fs::create_dir(&doc_dir).expect("should create document dir");
-        std::fs::write(dir.path().join("up.png"), "png").expect("should write temp image");
-
-        let arena = Arena::new();
-        let root = markdown::parse(&arena, "![up](../up.png)");
-        let mut warnings = WarningCollector::new();
-        let images =
-            PreparedImages::prepare(root, ImageMode::Compile, Some(&doc_dir), &mut warnings);
-
-        assert_eq!(images.resolve("../up.png"), Some(&PreparedImage::Missing));
-        assert!(matches!(
-            warnings.warnings(),
-            [SilkprintWarning::ImageUnreachable { .. }]
-        ));
-    }
-
+    #[cfg(feature = "terminal")]
     #[test]
     fn detects_png_extension_from_signature() {
         let bytes = b"\x89PNG\r\n\x1a\nrest";
@@ -378,7 +372,12 @@ mod tests {
         let root = markdown::parse(&arena, "![badge](https://example.com/badge.png)");
         let mut warnings = WarningCollector::new();
 
-        let images = PreparedImages::prepare(root, ImageMode::TypstOnly, None, &mut warnings);
+        let sources = ImageSources {
+            mode: ImageMode::TypstOnly,
+            root_dir: None,
+            fonts: &Fonts::load(&[]),
+        };
+        let images = PreparedImages::prepare(root, sources, &mut warnings);
 
         assert_eq!(
             images.resolve("https://example.com/badge.png"),
@@ -389,5 +388,87 @@ mod tests {
             warnings.warnings()[0],
             SilkprintWarning::RemoteImageSkipped { .. }
         ));
+    }
+
+    const PIXEL: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>";
+
+    fn prepare(body: &str, root_dir: &Path) -> (PreparedImages, Vec<SilkprintWarning>) {
+        let arena = Arena::new();
+        let root = markdown::parse(&arena, body);
+        let mut warnings = WarningCollector::new();
+        let sources = ImageSources {
+            mode: ImageMode::Compile,
+            root_dir: Some(root_dir),
+            fonts: &Fonts::load(&[]),
+        };
+        let images = PreparedImages::prepare(root, sources, &mut warnings);
+        (images, warnings.into_warnings())
+    }
+
+    #[test]
+    fn images_come_from_the_repository_and_nowhere_else() {
+        let outside = tempdir().expect("tempdir");
+        let repo = outside.path().join("repo");
+        let docs = repo.join("docs");
+        std::fs::create_dir_all(&docs).expect("mkdir");
+        std::fs::create_dir(repo.join(".git")).expect("mkdir");
+        std::fs::write(repo.join("logo.svg"), PIXEL).expect("write");
+        std::fs::write(outside.path().join("private.svg"), PIXEL).expect("write");
+        let absolute = outside.path().join("private.svg");
+        let absolute = absolute.to_string_lossy();
+
+        let body = format!("![](../logo.svg) ![](../../private.svg) ![]({absolute})");
+        let (images, warnings) = prepare(&body, &docs);
+
+        assert!(images.typst_path("../logo.svg").is_some());
+        assert_eq!(images.typst_path("../../private.svg"), None);
+        assert_eq!(images.typst_path(&absolute), None);
+        assert_eq!(images.embedded().len(), 1);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(
+            warnings.iter().all(|warning| matches!(
+                warning,
+                SilkprintWarning::ImageUnreadable { message, .. } if message == "outside this project"
+            )),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn unusable_images_are_missing_with_a_reason() {
+        let dir = tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("folder.png")).expect("mkdir");
+        std::fs::write(dir.path().join("broken.png"), b"\x89PNG\r\n\x1a\nnope").expect("write");
+        std::fs::write(dir.path().join("notes.png"), "just text").expect("write");
+        std::fs::write(dir.path().join("broken.pdf"), "%PDF-1.7 nope").expect("write");
+        let linked = PIXEL.replace("/>", "><image href=\"photo.png\"/></svg>");
+        std::fs::write(dir.path().join("linked.svg"), linked).expect("write");
+
+        let bad = [
+            "folder.png",
+            "broken.png",
+            "notes.png",
+            "broken.pdf",
+            "linked.svg",
+            "gone.png",
+        ];
+        let body: Vec<String> = bad.iter().map(|src| format!("![x]({src})")).collect();
+        let (images, warnings) = prepare(&body.join("\n\n"), dir.path());
+
+        for src in bad {
+            assert_eq!(images.resolve(src), Some(&PreparedImage::Missing), "{src}");
+        }
+        assert_eq!(warnings.len(), bad.len(), "{warnings:?}");
+        assert!(images.embedded().is_empty());
+    }
+
+    #[test]
+    fn a_misnamed_image_still_loads() {
+        let dir = tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("logo.png"), PIXEL).expect("write");
+        let (images, warnings) = prepare("![](logo.png)", dir.path());
+
+        assert_eq!(images.typst_path("logo.png"), Some("/__image_0.svg"));
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 }

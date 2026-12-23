@@ -1,0 +1,103 @@
+//! Which files on disk a document may point at.
+
+use std::path::{Path, PathBuf};
+
+/// Why [`resolve_in_project`] fails for a path that leads nowhere.
+pub(crate) const NO_SUCH_FILE: &str = "no such file";
+
+/// Resolve a path a document refers to, if it stays inside the document's
+/// project.
+///
+/// Both sides are compared as real paths, so neither `..` nor a symlink can
+/// step outside. An absolute path is fine as long as it lands inside.
+pub(crate) fn resolve_in_project(path: &Path, base_dir: &Path) -> Result<PathBuf, &'static str> {
+    // The parent of a bare file name is empty, meaning the current directory.
+    let base_dir = if base_dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        base_dir
+    };
+    let base = base_dir
+        .canonicalize()
+        .map_err(|_| "document directory unavailable")?;
+    let target = base.join(path).canonicalize().map_err(|_| NO_SUCH_FILE)?;
+    let home = std::env::home_dir().map(|home| home.canonicalize().unwrap_or(home));
+    if target.starts_with(project_root(&base, home.as_deref())) {
+        Ok(target)
+    } else {
+        Err("outside this project")
+    }
+}
+
+/// How far up a document may reach: the repository it lives in, or only its
+/// own directory when it isn't in one. A repository at the home directory
+/// (dotfiles, usually) doesn't count, because that would open up everything
+/// the user owns.
+pub(crate) fn project_root<'a>(base: &'a Path, home: Option<&Path>) -> &'a Path {
+    base.ancestors()
+        .take_while(|dir| home.is_none_or(|home| !home.starts_with(dir)))
+        .find(|dir| dir.join(".git").exists())
+        .unwrap_or(base)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn documents_reach_the_repository_root_but_no_further() {
+        let outside = tempfile::tempdir().expect("tempdir");
+        let repo = outside.path().join("repo");
+        let docs = repo.join("docs");
+        std::fs::create_dir_all(&docs).expect("mkdir");
+        std::fs::write(repo.join("logo.svg"), "").expect("write");
+        std::fs::write(outside.path().join("secret.svg"), "").expect("write");
+        let reach = |path: &Path| resolve_in_project(path, &docs);
+
+        std::fs::create_dir(repo.join(".git")).expect("mkdir");
+        assert!(reach(Path::new("../logo.svg")).is_ok());
+        assert!(reach(&repo.join("logo.svg")).is_ok(), "absolute, inside");
+        for secret in [
+            PathBuf::from("../../secret.svg"),
+            outside.path().join("secret.svg"),
+        ] {
+            assert_eq!(reach(&secret), Err("outside this project"), "{secret:?}");
+        }
+    }
+
+    #[test]
+    fn without_a_repository_the_directory_is_the_limit() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let docs = home.path().join("notes/docs");
+        std::fs::create_dir_all(&docs).expect("mkdir");
+        assert_eq!(project_root(&docs, Some(home.path())), docs);
+    }
+
+    #[test]
+    fn a_repository_at_home_does_not_open_up_everything() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let home = home.path();
+        let docs = home.join("dev/project/docs");
+        std::fs::create_dir_all(&docs).expect("mkdir");
+        std::fs::create_dir(home.join(".git")).expect("mkdir");
+        assert_eq!(project_root(&docs, Some(home)), docs);
+        assert_eq!(project_root(home, Some(home)), home);
+        std::fs::create_dir(home.join("dev/project/.git")).expect("mkdir");
+        assert_eq!(project_root(&docs, Some(home)), home.join("dev/project"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_cannot_leave_the_project() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let docs = root.path().join("docs");
+        std::fs::create_dir_all(docs.join(".git")).expect("mkdir");
+        std::fs::write(root.path().join("secret.svg"), "").expect("write");
+        std::os::unix::fs::symlink(root.path().join("secret.svg"), docs.join("link.svg"))
+            .expect("symlink");
+        assert_eq!(
+            resolve_in_project(Path::new("link.svg"), &docs),
+            Err("outside this project")
+        );
+    }
+}

@@ -15,7 +15,7 @@ use scraper::node::{Element, Node};
 
 use crate::warnings::{SilkprintWarning, WarningCollector};
 
-use super::escape::escape_typst_content;
+use super::escape::{escape_typst_content, typst_inline_code};
 use super::image::PreparedImages;
 
 mod images;
@@ -142,7 +142,7 @@ fn emit_element(
         }
 
         // ─── Images ──────────────────────────────────────────────
-        "img" => images::emit(el, out, images, warnings, ctx),
+        "img" => images::emit(el, out, images, ctx),
 
         // ─── Links ───────────────────────────────────────────────
         "a" => links::emit(node, el, out, images, warnings),
@@ -161,10 +161,9 @@ fn emit_element(
         }
 
         "code" => {
-            out.push('`');
-            // Code content: collect raw text, no escaping inside backticks
-            collect_text(node, out);
-            out.push('`');
+            let mut literal = String::new();
+            collect_text(node, &mut literal);
+            out.push_str(&typst_inline_code(&literal));
         }
 
         "sub" => {
@@ -317,7 +316,7 @@ fn emit_children(
 }
 
 /// Collect raw text from all descendant text nodes (no escaping).
-/// Used for `<code>` content where Typst backtick-delimited text is literal.
+/// Used for `<code>`, whose content is literal.
 fn collect_text(node: NodeRef<'_, Node>, out: &mut String) {
     for child in node.children() {
         match *child.value() {
@@ -368,7 +367,7 @@ mod tests {
     use crate::warnings::WarningCollector;
 
     fn images() -> PreparedImages {
-        PreparedImages::default()
+        PreparedImages::as_written(&["logo.png", "wide.png", "photo.jpg", "icon.png"])
     }
 
     #[test]
@@ -446,7 +445,6 @@ mod tests {
         );
         assert!(result.contains("Badge"), "got: {result}");
         assert!(!result.contains("image("), "got: {result}");
-        assert_eq!(w.warnings().len(), 1);
     }
 
     #[test]
@@ -610,5 +608,22 @@ mod tests {
         );
         assert!(result.contains("#align(right)"), "got: {result}");
         assert!(result.contains("[L]"), "got: {result}");
+    }
+
+    #[test]
+    fn test_code_cannot_escape_its_backticks() {
+        let mut w = WarningCollector::new();
+        let result = emit_html_inline("<code>`#read(\"x\")`</code>", &images(), &mut w);
+        assert_eq!(result, "#raw(\"`#read(\\\"x\\\")`\");");
+    }
+
+    #[test]
+    fn test_image_width_is_only_ever_a_number() {
+        let mut w = WarningCollector::new();
+        for width in ["read(1)%", "1.2.3", "", "%", "px", "-5", "auto", "0", "nan"] {
+            let html = format!("<img src=\"logo.png\" width=\"{width}\">");
+            let result = emit_html_block(&html, &images(), &mut w);
+            assert!(!result.contains("width"), "{width}: {result}");
+        }
     }
 }

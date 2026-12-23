@@ -7,8 +7,10 @@ pub mod image;
 pub mod input;
 pub mod linkcheck;
 pub mod markdown;
+mod math;
 pub mod mermaid;
 pub mod origin;
+mod paths;
 pub mod preamble;
 pub mod remote;
 mod semantics;
@@ -42,33 +44,32 @@ pub fn render_pipeline(
     let root = markdown::parse(&arena, body);
 
     // 1b. Resolve image assets and run content checks.
-    let root_dir = input_path.and_then(Path::parent);
-    let prepared_images =
-        image::PreparedImages::prepare(root, image::ImageMode::Compile, root_dir, warnings);
+    let fonts = typst::Fonts::load(&options.font_dirs);
+    let sources = image::ImageSources {
+        mode: image::ImageMode::Compile,
+        root_dir: input_path.and_then(Path::parent),
+        fonts: &fonts,
+    };
+    let prepared_images = image::PreparedImages::prepare(root, sources, warnings);
     markdown::check_content(root, warnings);
 
     // 2. Generate Typst preamble from theme + front matter + options
     let preamble = preamble::generate(theme, front_matter, options);
 
     // 3. Emit Typst content from AST (mermaid blocks become image refs)
-    let (content, mermaid_svgs) = markdown::emit_typst(root, theme, &prepared_images, warnings);
+    let (content, mermaid_svgs) =
+        markdown::emit_typst(root, theme, &prepared_images, &fonts, warnings);
 
     // 4. Combine preamble + content
     let typst_source = format!("{preamble}\n\n{content}");
 
     // 5. Compile to PDF
-    let root_dir = input_path
-        .and_then(Path::parent)
-        .unwrap_or_else(|| Path::new("."));
-
     typst::compile_to_pdf(
         &typst_source,
         theme,
-        root_dir,
-        &options.font_dirs,
+        &fonts,
         &mermaid_svgs,
-        prepared_images.remote_assets(),
-        warnings,
+        prepared_images.embedded(),
     )
 }
 
@@ -83,16 +84,18 @@ pub fn render_to_typst_source(
 ) -> Result<String, SilkprintError> {
     let arena = comrak::Arena::new();
     let root = markdown::parse(&arena, body);
-    let prepared_images = image::PreparedImages::prepare(
-        root,
-        image::ImageMode::TypstOnly,
-        input_path.and_then(Path::parent),
-        warnings,
-    );
+    let fonts = typst::Fonts::load(&options.font_dirs);
+    let sources = image::ImageSources {
+        mode: image::ImageMode::TypstOnly,
+        root_dir: input_path.and_then(Path::parent),
+        fonts: &fonts,
+    };
+    let prepared_images = image::PreparedImages::prepare(root, sources, warnings);
     markdown::check_content(root, warnings);
 
     let preamble = preamble::generate(theme, front_matter, options);
-    let (content, _mermaid_svgs) = markdown::emit_typst(root, theme, &prepared_images, warnings);
+    let (content, _mermaid_svgs) =
+        markdown::emit_typst(root, theme, &prepared_images, &fonts, warnings);
     Ok(format!("{preamble}\n\n{content}"))
 }
 

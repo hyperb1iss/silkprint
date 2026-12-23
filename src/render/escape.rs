@@ -37,6 +37,19 @@ pub(crate) fn escape_typst_string(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
+/// Emit inline code.
+///
+/// Typst reads two backticks as empty raw text and three as a block with a
+/// language tag, so only a single pair is safe, and only around text without
+/// backticks of its own.
+pub(crate) fn typst_inline_code(literal: &str) -> String {
+    if literal.is_empty() || literal.contains('`') {
+        format!("#raw(\"{}\");", escape_typst_string(literal))
+    } else {
+        format!("`{literal}`")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,5 +96,16 @@ mod tests {
         let result = escape_typst_string(r#"path\to\"file""#);
         assert!(result.contains("\\\\"));
         assert!(result.contains("\\\""));
+    }
+
+    #[test]
+    fn inline_code_cannot_close_itself() {
+        assert_eq!(typst_inline_code("plain"), "`plain`");
+        assert_eq!(typst_inline_code("a`b"), "#raw(\"a`b\");");
+        assert_eq!(
+            typst_inline_code("`#x(\"y\")`"),
+            "#raw(\"`#x(\\\"y\\\")`\");"
+        );
+        assert_eq!(typst_inline_code(""), "#raw(\"\");");
     }
 }

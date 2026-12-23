@@ -3,16 +3,18 @@ use std::fmt::Write;
 
 use comrak::Options;
 use comrak::nodes::{AstNode, ListType, NodeValue, TableAlignment};
+use typst::syntax::is_ident;
 
 use crate::theme::ResolvedTheme;
 use crate::warnings::{SilkprintWarning, WarningCollector};
 
-use super::escape::{escape_typst_content, escape_typst_string};
-use super::image::{PreparedImage, PreparedImages};
+use super::escape::{escape_typst_content, escape_typst_string, typst_inline_code};
+use super::image::PreparedImages;
 use super::mermaid::Diagrams;
 use super::semantics::{
     AnchorCounter, code_fence_language, heading_slug, is_known_code_fence_language, wikilink_target,
 };
+use super::typst::{Fonts, check_snippet};
 
 /// Configure comrak with all extensions enabled per SPEC Section 8.2.
 pub fn comrak_options() -> Options<'static> {
@@ -209,6 +211,7 @@ pub fn emit_typst<'a>(
     root: &'a AstNode<'a>,
     theme: &ResolvedTheme,
     images: &'a PreparedImages,
+    fonts: &Fonts,
     warnings: &mut WarningCollector,
 ) -> (String, HashMap<String, Vec<u8>>) {
     let mut diagrams = Diagrams::new(theme);
@@ -216,7 +219,8 @@ pub fn emit_typst<'a>(
     // First pass: collect footnote definitions by name so we can inline them
     // at the reference site (Typst's #footnote[...] model).
     let anchors = HeadingAnchors::collect(root);
-    let footnotes = collect_footnote_definitions(root, images, &anchors, &mut diagrams, warnings);
+    let footnotes =
+        collect_footnote_definitions(root, images, fonts, &anchors, &mut diagrams, warnings);
 
     let mut ctx = EmitContext {
         out: String::with_capacity(8192),
@@ -228,6 +232,7 @@ pub fn emit_typst<'a>(
         in_table_header: false,
         in_tight_list: false,
         images,
+        fonts,
         diagrams: &mut diagrams,
         warnings,
     };
@@ -253,6 +258,7 @@ struct EmitContext<'w> {
     in_table_header: bool,
     in_tight_list: bool,
     images: &'w PreparedImages,
+    fonts: &'w Fonts,
     diagrams: &'w mut Diagrams,
     warnings: &'w mut WarningCollector,
 }
@@ -353,7 +359,6 @@ enum ExtractedNode {
     Highlight,
     Code {
         literal: String,
-        num_backticks: usize,
     },
     Link {
         url: String,
@@ -446,7 +451,6 @@ fn extract_node(node: &AstNode<'_>) -> ExtractedNode {
         NodeValue::Highlight => ExtractedNode::Highlight,
         NodeValue::Code(c) => ExtractedNode::Code {
             literal: c.literal.clone(),
-            num_backticks: c.num_backticks,
         },
         NodeValue::Link(l) => ExtractedNode::Link { url: l.url.clone() },
         NodeValue::Image(l) => ExtractedNode::Image {
@@ -625,17 +629,8 @@ fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
         }
 
         // ─── Inline code ─────────────────────────────────────────
-        ExtractedNode::Code {
-            literal,
-            num_backticks,
-        } => {
-            // Typst reads two backticks as empty raw text and three as a
-            // block with a language tag, so only a single pair is safe.
-            if num_backticks > 1 || literal.is_empty() || literal.contains('`') {
-                let _ = write!(ctx.out, "#raw(\"{}\")", escape_typst_string(&literal));
-            } else {
-                let _ = write!(ctx.out, "`{literal}`");
-            }
+        ExtractedNode::Code { literal } => {
+            ctx.push(&typst_inline_code(&literal));
         }
 
         // ─── Link / wikilink ────────────────────────────────────────
@@ -655,13 +650,7 @@ fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
 
             let standalone = is_standalone_image(node);
 
-            let typst_path = match ctx.images.resolve(&url) {
-                Some(PreparedImage::Available { typst_path }) => Some(typst_path.as_str()),
-                None if !super::image::is_remote_image(&url) => Some(url.as_str()),
-                _ => None,
-            };
-
-            if let Some(typst_path) = typst_path {
+            if let Some(typst_path) = ctx.images.typst_path(&url) {
                 let escaped_path = escape_typst_string(typst_path);
                 if standalone {
                     ctx.push("\n#figure(\n");
@@ -715,8 +704,8 @@ fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
 
             if lang == "math" {
                 ctx.newline();
-                let content = literal.trim();
-                let _ = writeln!(ctx.out, "$ {content} $");
+                emit_math(ctx, &literal, true);
+                ctx.newline();
             } else if lang == "csv"
                 && let Some(rows) = super::csv::parse_rows(&literal)
             {
@@ -727,20 +716,8 @@ fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
                 ctx.newline();
                 let _ = writeln!(ctx.out, "#align(center)[#image(\"{vpath}\")]");
             } else {
-                // Use enough backticks to avoid collision with content
-                let fence = backtick_fence(&literal);
-
                 ctx.newline();
-                if lang.is_empty() {
-                    let _ = writeln!(ctx.out, "{fence}");
-                } else {
-                    let _ = writeln!(ctx.out, "{fence}{lang}");
-                }
-
-                let content = literal.strip_suffix('\n').unwrap_or(&literal);
-                ctx.push(content);
-                ctx.newline();
-                let _ = writeln!(ctx.out, "{fence}");
+                emit_code_block(ctx, lang, &literal);
             }
         }
 
@@ -840,12 +817,7 @@ fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
 
         // ─── Math ────────────────────────────────────────────────
         ExtractedNode::Math { literal, display } => {
-            let trimmed = literal.trim();
-            if display {
-                let _ = write!(ctx.out, "$ {trimmed} $");
-            } else {
-                let _ = write!(ctx.out, "${trimmed}$");
-            }
+            emit_math(ctx, &literal, display);
         }
 
         // ─── Alert (GitHub-style) ────────────────────────────────
@@ -885,6 +857,51 @@ fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
             );
             emit_children(node, ctx);
         }
+    }
+}
+
+/// Emit a formula, or its source when Typst can't set it.
+fn emit_math(ctx: &mut EmitContext<'_>, formula: &str, display: bool) {
+    let equation = super::math::equation(formula, display).and_then(|markup| {
+        // Without fonts nothing can be set, so there is no telling yet.
+        if !ctx.fonts.is_empty() {
+            check_snippet(&markup, ctx.fonts, None)?;
+        }
+        Ok(markup)
+    });
+    match equation {
+        Ok(markup) => ctx.push(&markup),
+        Err(message) => {
+            let formula = formula.trim();
+            ctx.warnings.push(SilkprintWarning::MathUnsupported {
+                formula: formula.split_whitespace().collect::<Vec<_>>().join(" "),
+                message,
+            });
+            if display {
+                ctx.newline();
+                emit_code_block(ctx, "", formula);
+            } else {
+                ctx.push(&typst_inline_code(formula));
+            }
+        }
+    }
+}
+
+/// Emit a fenced code block.
+fn emit_code_block(ctx: &mut EmitContext<'_>, lang: &str, literal: &str) {
+    // Use enough backticks to avoid collision with content
+    let fence = backtick_fence(literal);
+    let content = literal.strip_suffix('\n').unwrap_or(literal);
+    if lang.is_empty() || is_ident(lang) {
+        let _ = writeln!(ctx.out, "{fence}{lang}\n{content}\n{fence}");
+    } else {
+        // Typst reads only an identifier after the fence as the language and
+        // takes the rest as code.
+        let lang = escape_typst_string(lang);
+        let _ = writeln!(
+            ctx.out,
+            "#[#set raw(lang: \"{lang}\")\n{fence}\n{content}\n{fence}]"
+        );
     }
 }
 
@@ -1320,6 +1337,7 @@ fn render_fragment(ctx: &mut EmitContext<'_>, render: impl FnOnce(&mut EmitConte
 fn collect_footnote_definitions<'a>(
     root: &'a AstNode<'a>,
     images: &'a PreparedImages,
+    fonts: &Fonts,
     anchors: &HeadingAnchors,
     diagrams: &mut Diagrams,
     warnings: &mut WarningCollector,
@@ -1336,6 +1354,7 @@ fn collect_footnote_definitions<'a>(
         started: HashSet::new(),
         rendered: HashMap::new(),
         images,
+        fonts,
         anchors,
         diagrams,
         warnings,
@@ -1353,6 +1372,7 @@ struct Footnotes<'a, 'w> {
     started: HashSet<String>,
     rendered: HashMap<String, String>,
     images: &'w PreparedImages,
+    fonts: &'w Fonts,
     anchors: &'w HeadingAnchors,
     diagrams: &'w mut Diagrams,
     warnings: &'w mut WarningCollector,
@@ -1386,6 +1406,7 @@ impl Footnotes<'_, '_> {
             in_table_header: false,
             in_tight_list: false,
             images: self.images,
+            fonts: self.fonts,
             diagrams: self.diagrams,
             warnings: self.warnings,
         };
@@ -1640,14 +1661,7 @@ mod tests {
     }
 
     fn typst(input: &str) -> String {
-        let arena = comrak::Arena::new();
-        let root = parse(&arena, input);
-        let theme = ResolvedTheme {
-            tokens: crate::theme::tokens::ThemeTokens::default(),
-            tmtheme_xml: String::new(),
-        };
-        let mut warnings = WarningCollector::new();
-        emit_typst(root, &theme, &PreparedImages::default(), &mut warnings).0
+        emit(input)
     }
 
     #[test]
@@ -1777,9 +1791,9 @@ mod tests {
         let arena = comrak::Arena::new();
         let root = parse(&arena, markdown);
         let theme = test_theme();
-        let images = PreparedImages::default();
+        let images = PreparedImages::as_written(&["pic.png"]);
         let mut warnings = WarningCollector::new();
-        emit_typst(root, &theme, &images, &mut warnings).0
+        emit_typst(root, &theme, &images, &Fonts::load(&[]), &mut warnings).0
     }
 
     #[test]
@@ -1927,8 +1941,8 @@ mod tests {
 
     #[test]
     fn emit_display_math() {
-        let result = emit("$$\nE = mc^2\n$$");
-        assert!(result.contains("$ E = mc^2 $"));
+        let result = emit("$$\nE = m c^2\n$$");
+        assert!(result.contains("$ E = m c^2 $"));
     }
 
     #[test]
