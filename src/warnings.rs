@@ -9,6 +9,10 @@ pub enum SilkprintWarning {
     ImageNotFound {
         path: String,
     },
+    ImageUnreachable {
+        path: String,
+        reason: String,
+    },
     FontNotAvailable {
         name: String,
         fallback: String,
@@ -52,6 +56,9 @@ impl fmt::Display for SilkprintWarning {
         match self {
             Self::ImageNotFound { path } => {
                 write!(f, "image '{path}' not found, skipping")
+            }
+            Self::ImageUnreachable { path, reason } => {
+                write!(f, "image '{path}' skipped: {reason}")
             }
             Self::FontNotAvailable { name, fallback } => {
                 write!(

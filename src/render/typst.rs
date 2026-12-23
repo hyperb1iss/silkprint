@@ -1,18 +1,19 @@
 //! Typst compilation engine — World trait implementation and PDF export.
 //!
-//! Implements SPEC Section 10.1: direct `World` trait impl against typst 0.14,
+//! Implements SPEC Section 10.1: direct `World` trait impl against typst 0.15,
 //! giving full control over font loading, file resolution, and compilation
 //! without depending on a third-party wrapper.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use typst::foundations::{Bytes, Datetime};
-use typst::layout::PagedDocument;
-use typst::syntax::{FileId, Source};
+use typst::diag::{FileError, FileResult};
+use typst::foundations::{Bytes, Datetime, Duration};
+use typst::syntax::{FileId, Source, VirtualPath};
 use typst::text::{Font, FontBook};
 use typst::utils::LazyHash;
 use typst::{Library, LibraryExt, World};
+use typst_layout::PagedDocument;
 
 use crate::error::SilkprintError;
 use crate::theme::ResolvedTheme;
@@ -100,19 +101,17 @@ impl World for SilkWorld {
         self.main_id
     }
 
-    fn source(&self, id: FileId) -> typst::diag::FileResult<Source> {
+    fn source(&self, id: FileId) -> FileResult<Source> {
         if id == self.main_id {
             Ok(self.main_source.clone())
         } else {
-            Err(typst::diag::FileError::NotFound(
-                id.vpath().as_rooted_path().to_path_buf(),
-            ))
+            Err(not_found(id.vpath()))
         }
     }
 
-    fn file(&self, id: FileId) -> typst::diag::FileResult<Bytes> {
+    fn file(&self, id: FileId) -> FileResult<Bytes> {
         let vpath = id.vpath();
-        let path_str = vpath.as_rooted_path().to_string_lossy();
+        let path_str = vpath.get_with_slash();
 
         // Serve the virtual tmTheme file for syntax highlighting
         if path_str == TMTHEME_VPATH {
@@ -121,48 +120,41 @@ impl World for SilkWorld {
 
         // Serve virtual mermaid SVG files
         if path_str.starts_with(super::mermaid::MERMAID_VPATH_PREFIX) {
-            if let Some(svg_data) = self.mermaid_svgs.get(path_str.as_ref()) {
-                return Ok(Bytes::new(svg_data.clone()));
-            }
-            return Err(typst::diag::FileError::NotFound(
-                vpath.as_rooted_path().to_path_buf(),
-            ));
+            return self
+                .mermaid_svgs
+                .get(path_str)
+                .map(|svg| Bytes::new(svg.clone()))
+                .ok_or_else(|| not_found(vpath));
         }
 
         if path_str.starts_with(super::image::REMOTE_IMAGE_VPATH_PREFIX) {
-            if let Some(image_data) = self.remote_images.get(path_str.as_ref()) {
-                return Ok(Bytes::new(image_data.clone()));
-            }
-            return Err(typst::diag::FileError::NotFound(
-                vpath.as_rooted_path().to_path_buf(),
-            ));
+            return self
+                .remote_images
+                .get(path_str)
+                .map(|image| Bytes::new(image.clone()))
+                .ok_or_else(|| not_found(vpath));
         }
 
         // Resolve relative to the document root directory (input file's parent).
         // On WASM there is no local filesystem, so non-virtual files are not found.
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let resolved = vpath.resolve(&self.root).ok_or_else(|| {
-                typst::diag::FileError::NotFound(vpath.as_rooted_path().to_path_buf())
-            })?;
-
-            let data = std::fs::read(&resolved)
-                .map_err(|err| typst::diag::FileError::from_io(err, &resolved))?;
+            let resolved = vpath.realize(&self.root)?;
+            let data =
+                std::fs::read(&resolved).map_err(|err| FileError::from_io(err, &resolved))?;
 
             Ok(Bytes::new(data))
         }
 
         #[cfg(target_arch = "wasm32")]
-        Err(typst::diag::FileError::NotFound(
-            vpath.as_rooted_path().to_path_buf(),
-        ))
+        Err(not_found(vpath))
     }
 
     fn font(&self, index: usize) -> Option<Font> {
         self.fonts.get(index).cloned()
     }
 
-    fn today(&self, offset: Option<i64>) -> Option<Datetime> {
+    fn today(&self, offset: Option<Duration>) -> Option<Datetime> {
         // SystemTime::now() panics on wasm32-unknown-unknown — return None gracefully.
         #[cfg(target_arch = "wasm32")]
         {
@@ -174,12 +166,22 @@ impl World for SilkWorld {
         {
             let now = std::time::SystemTime::now();
             let secs = now.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-            let offset_secs = offset.unwrap_or(0) * 3600;
+            let offset_secs = offset.map_or(0, |offset| whole_seconds(&offset));
             let adjusted = i64::try_from(secs).ok()?.checked_add(offset_secs)?;
             let (year, month, day, hour, minute, second) = unix_to_ymd_hms(adjusted);
             Datetime::from_ymd_hms(year, month, day, hour, minute, second)
         }
     }
+}
+
+fn not_found(vpath: &VirtualPath) -> FileError {
+    FileError::NotFound(PathBuf::from(vpath.get_with_slash()))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn whole_seconds(duration: &Duration) -> i64 {
+    let [weeks, days, hours, minutes, seconds] = duration.decompose();
+    (((weeks * 7 + days) * 24 + hours) * 60 + minutes) * 60 + seconds
 }
 
 /// Convert a Unix timestamp (seconds since epoch) to (year, month, day, hour, minute, second).
@@ -263,7 +265,7 @@ pub(crate) fn compile_paged(world: &SilkWorld) -> Result<PagedDocument, Silkprin
                 use std::fmt::Write;
                 let mut msg = d.message.to_string();
                 for hint in &d.hints {
-                    let _ = write!(msg, "\n  hint: {hint}");
+                    let _ = write!(msg, "\n  hint: {}", hint.v);
                 }
                 msg
             })

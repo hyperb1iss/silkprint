@@ -264,7 +264,7 @@ Markdown → comrak AST ─┤
 |:------|:----------|:-----------|
 | Parse | Markdown → AST | comrak 0.50 (GFM + extensions) |
 | Theme | TOML → tokens | serde + two-level color resolution |
-| PDF | AST → Typst → PDF | custom emitter + typst 0.14 via World trait |
+| PDF | AST → Typst → PDF | custom emitter + typst 0.15 via World trait |
 | Terminal | AST → `RenderedDoc` → ANSI | width-independent role model + ratatui TUI |
 
 The terminal renderer stores semantic style *roles* rather than colors, so a

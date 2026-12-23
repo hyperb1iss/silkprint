@@ -43,8 +43,8 @@ fn compile_svg(typst_source: &str, theme: &ResolvedTheme, font_dirs: &[PathBuf])
     )
     .ok()?;
     let document = crate::render::typst::compile_paged(&world).ok()?;
-    let page = document.pages.first()?;
-    Some(typst_svg::svg(page))
+    let page = document.pages().first()?;
+    Some(typst_svg::svg(page, &typst_svg::SvgOptions::default()))
 }
 
 fn math_typst_source(

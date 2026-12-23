@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use comrak::nodes::{AstNode, NodeValue};
+use typst::syntax::VirtualPath;
 
 use crate::warnings::{SilkprintWarning, WarningCollector};
 
@@ -106,9 +107,7 @@ impl PreparedImages {
 
         let prepared = if let Some(root_dir) = root_dir {
             if let Some(path) = resolve_image_path(src, root_dir) {
-                PreparedImage::Available {
-                    typst_path: image_typst_path(src, &path),
-                }
+                prepare_local(src, &image_typst_path(src, &path), warnings)
             } else {
                 warnings.push(SilkprintWarning::ImageNotFound {
                     path: src.to_string(),
@@ -133,9 +132,7 @@ impl PreparedImages {
                     });
                     PreparedImage::Missing
                 } else {
-                    PreparedImage::Available {
-                        typst_path: src.to_string(),
-                    }
+                    prepare_local(src, &image_typst_path(src, path), warnings)
                 }
             }
         };
@@ -215,10 +212,31 @@ pub fn is_remote_image(src: &str) -> bool {
 }
 
 fn image_typst_path(original_src: &str, resolved_path: &Path) -> String {
-    if Path::new(original_src).is_absolute() {
+    let path = if Path::new(original_src).is_absolute() {
         resolved_path.to_string_lossy().into_owned()
     } else {
         original_src.to_string()
+    };
+    // Typst paths separate with `/` on every platform and reject backslashes.
+    path.replace(std::path::MAIN_SEPARATOR, "/")
+}
+
+/// Accept a local image only if Typst can address it.
+///
+/// Typst fails the whole compile on a path that climbs out of the document
+/// root or contains a backslash, so those images degrade to the placeholder.
+fn prepare_local(src: &str, typst_path: &str, warnings: &mut WarningCollector) -> PreparedImage {
+    match VirtualPath::new(typst_path) {
+        Ok(_) => PreparedImage::Available {
+            typst_path: typst_path.to_string(),
+        },
+        Err(err) => {
+            warnings.push(SilkprintWarning::ImageUnreachable {
+                path: src.to_string(),
+                reason: err.to_string(),
+            });
+            PreparedImage::Missing
+        }
     }
 }
 
@@ -319,6 +337,26 @@ mod tests {
 
         let resolved = resolve_image_path("chart.svg", dir.path()).expect("should resolve image");
         assert_eq!(resolved, image_path);
+    }
+
+    #[test]
+    fn images_typst_cannot_address_degrade_with_a_warning() {
+        let dir = tempdir().expect("should create temp dir");
+        let doc_dir = dir.path().join("doc");
+        std::fs::create_dir(&doc_dir).expect("should create document dir");
+        std::fs::write(dir.path().join("up.png"), "png").expect("should write temp image");
+
+        let arena = Arena::new();
+        let root = markdown::parse(&arena, "![up](../up.png)");
+        let mut warnings = WarningCollector::new();
+        let images =
+            PreparedImages::prepare(root, ImageMode::Compile, Some(&doc_dir), &mut warnings);
+
+        assert_eq!(images.resolve("../up.png"), Some(&PreparedImage::Missing));
+        assert!(matches!(
+            warnings.warnings(),
+            [SilkprintWarning::ImageUnreachable { .. }]
+        ));
     }
 
     #[test]

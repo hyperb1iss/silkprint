@@ -32,7 +32,7 @@ subcommand force PDF. See `cli.rs::pdf_signaled` / `effective_input`.
 ## Key Dependencies
 
 - comrak 0.50 — Markdown parser (extensions enabled at RUNTIME, not cargo features)
-- typst 0.14 + typst-pdf 0.14 — Direct World trait impl (no typst-as-lib)
+- typst 0.15 + typst-pdf 0.15 — Direct World trait impl (no typst-as-lib)
 - thiserror + miette — Error handling (no anyhow)
 - serde_yaml_ng — YAML front matter (not serde_yml — RUSTSEC advisory)
 - rust-embed — Font bundling with compression
