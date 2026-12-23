@@ -63,6 +63,8 @@ struct Inner {
     destinations: OnceLock<Arc<Destinations>>,
     outline: OnceLock<Vec<OutlineEntry>>,
     links: Vec<OnceLock<Arc<[Link]>>>,
+    /// Pages that could not be drawn, and why.
+    undrawable: Vec<Mutex<Option<Failure>>>,
     contents: Mutex<ContentCache>,
 }
 
@@ -138,6 +140,7 @@ impl PagedDocument {
             destinations: OnceLock::new(),
             outline: OnceLock::new(),
             links: sizes.iter().map(|_| OnceLock::new()).collect(),
+            undrawable: sizes.iter().map(|_| Mutex::default()).collect(),
             contents: Mutex::default(),
             sizes,
         })))
@@ -163,18 +166,13 @@ impl PagedDocument {
 
     /// The table of contents, in document order.
     pub fn outline(&self) -> &[OutlineEntry] {
-        self.0.outline.get_or_init(|| {
-            let destinations = self.destinations();
-            self.0
-                .pool
-                .run(guard::PAGE_LIMIT, move |engine| {
-                    structure::outline(engine.pdf, &destinations)
-                })
-                .unwrap_or_else(|failure| {
-                    tracing::warn!(?failure, "could not read the outline");
-                    Vec::new()
-                })
+        remember(&self.0.outline, "the outline", || {
+            let destinations = self.destinations()?;
+            self.0.pool.run(guard::PAGE_LIMIT, move |engine| {
+                structure::outline(engine.pdf, &destinations)
+            })
         })
+        .map_or(&[], Vec::as_slice)
     }
 
     /// Clickable areas on a page. A link that wraps has one entry per line.
@@ -182,25 +180,20 @@ impl PagedDocument {
         let Some(slot) = self.0.links.get(page) else {
             return Arc::default();
         };
-        let links = slot.get_or_init(|| {
-            let destinations = self.destinations();
-            self.0
-                .pool
-                .run(guard::PAGE_LIMIT, move |engine| {
-                    engine
-                        .pdf
-                        .pages()
-                        .get(page)
-                        .map(|raw| structure::links(engine.pdf, raw, &destinations))
-                        .unwrap_or_default()
-                })
-                .unwrap_or_else(|failure| {
-                    tracing::warn!(page = page + 1, ?failure, "could not read links");
-                    Vec::new()
-                })
-                .into()
-        });
-        Arc::clone(links)
+        remember(slot, "links", || {
+            let destinations = self.destinations()?;
+            let links = self.0.pool.run(guard::PAGE_LIMIT, move |engine| {
+                engine
+                    .pdf
+                    .pages()
+                    .get(page)
+                    .map(|raw| structure::links(engine.pdf, raw, &destinations))
+                    .unwrap_or_default()
+            })?;
+            Ok(links.into())
+        })
+        .cloned()
+        .unwrap_or_default()
     }
 
     /// The words on a page. Empty for scans without a text layer, and for
@@ -250,24 +243,40 @@ impl PagedDocument {
         let page_size = self.page_size(page);
         let size = raster::raster_size(page_size, width_px);
         let mut image = self
-            .0
-            .pool
-            .run(guard::PAGE_LIMIT, move |engine| {
-                let raw = engine.pdf.pages().get(page)?;
-                raster::draw(engine, raw, size)
-            })
+            .draw(page, size)
             .map_err(|failure| page_failure(page, failure))?
             .ok_or_else(|| page_error(page, "it has no drawable area".to_owned()))?;
         raster::dress(&mut image, style, &contents.images, page_size.0);
         Ok(image)
     }
 
+    /// Draws one page, once at a time: a page that never finishes would take a
+    /// worker for every size it is asked for.
+    fn draw(&self, page: usize, size: (u32, u32)) -> Result<Option<RgbaImage>, Failure> {
+        let mut undrawable = match self.0.undrawable.get(page) {
+            Some(slot) => slot.lock().unwrap_or_else(PoisonError::into_inner),
+            None => return Ok(None),
+        };
+        if let Some(failure) = *undrawable {
+            return Err(failure);
+        }
+        let drawn = self.0.pool.run(guard::PAGE_LIMIT, move |engine| {
+            let raw = engine.pdf.pages().get(page)?;
+            raster::draw(engine, raw, size)
+        });
+        *undrawable = drawn.as_ref().err().copied().filter(Failure::is_final);
+        drawn
+    }
+
     /// The whole document as Markdown, with headings inferred from type size
     /// and columns, page breaks and running headers resolved. Empty if the
     /// document has no text. Reads every page, so call it off the UI thread.
-    pub fn reflow(&self) -> String {
+    ///
+    /// Pages too broken to read are left out. It fails only if pages could not
+    /// be read for now, because too many workers are held up by others.
+    pub fn reflow(&self) -> Result<String, SilkprintError> {
         let next = AtomicUsize::new(0);
-        let pages: Vec<OnceLock<reflow::Page>> =
+        let pages: Vec<OnceLock<Result<reflow::Page, SilkprintError>>> =
             (0..self.page_count()).map(|_| OnceLock::new()).collect();
         thread::scope(|scope| {
             for _ in 0..self.0.pool.capacity() {
@@ -278,32 +287,27 @@ impl PagedDocument {
                             break;
                         };
                         slot.get_or_init(|| {
-                            reflow::Page::new(&self.text(page), self.page_size(page))
+                            let contents = self.contents(page)?;
+                            Ok(reflow::Page::new(&contents.text, self.page_size(page)))
                         });
                     }
                 });
             }
         });
-        let pages: Vec<reflow::Page> = pages
+        let pages = pages
             .into_iter()
-            .map(|slot| slot.into_inner().unwrap_or_default())
-            .collect();
-        reflow::markdown(&pages, self.outline())
+            .filter_map(OnceLock::into_inner)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(reflow::markdown(&pages, self.outline()))
     }
 
-    fn destinations(&self) -> Arc<Destinations> {
-        let destinations = self.0.destinations.get_or_init(|| {
-            Arc::new(
-                self.0
-                    .pool
-                    .run(guard::PAGE_LIMIT, |engine| Destinations::read(engine.pdf))
-                    .unwrap_or_else(|failure| {
-                        tracing::warn!(?failure, "could not read named destinations");
-                        Destinations::default()
-                    }),
-            )
-        });
-        Arc::clone(destinations)
+    fn destinations(&self) -> Result<Arc<Destinations>, Failure> {
+        remember(&self.0.destinations, "named destinations", || {
+            let read = |engine: &worker::Engine<'_>| Destinations::read(engine.pdf);
+            self.0.pool.run(guard::PAGE_LIMIT, read).map(Arc::new)
+        })
+        .cloned()
+        .ok_or(Failure::Unresponsive)
     }
 
     fn contents(&self, page: usize) -> Result<Arc<Contents>, SilkprintError> {
@@ -347,6 +351,29 @@ impl PagedDocument {
                 .unwrap_or_else(PoisonError::into_inner),
         )
     }
+}
+
+/// Fills `slot` on first use. What cannot be read stays empty for good, except
+/// when no worker was free to try.
+fn remember<'a, T: Default>(
+    slot: &'a OnceLock<T>,
+    what: &str,
+    read: impl FnOnce() -> Result<T, Failure>,
+) -> Option<&'a T> {
+    if let Some(known) = slot.get() {
+        return Some(known);
+    }
+    let value = match read() {
+        Ok(value) => value,
+        Err(failure) => {
+            tracing::warn!(?failure, "could not read {what}");
+            if !failure.is_final() {
+                return None;
+            }
+            T::default()
+        }
+    };
+    Some(slot.get_or_init(|| value))
 }
 
 fn page_error(page: usize, reason: String) -> SilkprintError {

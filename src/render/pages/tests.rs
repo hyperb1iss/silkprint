@@ -903,7 +903,9 @@ mod reflowing {
 
     #[test]
     fn columns_become_paragraphs() {
-        let markdown = open(pages(&[two_columns()])).reflow();
+        let markdown = open(pages(&[two_columns()]))
+            .reflow()
+            .expect("pages should be readable");
         let (title, body) = markdown.split_once("\n\n").unwrap_or_default();
         assert_eq!(title, "# A Title Across Both Columns");
         assert!(
@@ -950,7 +952,8 @@ mod reflowing {
             ),
             page(3, &["Another paragraph sits alone on the third page."]),
         ]))
-        .reflow();
+        .reflow()
+        .expect("pages should be readable");
         assert_eq!(
             markdown,
             "The first page ends in the middle of a sentence that is long enough to fill its lines \
@@ -971,7 +974,9 @@ mod reflowing {
             + &show(72.0, 640.0, 10.0, "1. wake up early")
             + &show(72.0, 628.0, 10.0, "2. leave");
         assert_eq!(
-            open(pages(&[content])).reflow(),
+            open(pages(&[content]))
+                .reflow()
+                .expect("pages should be readable"),
             "Things to bring on the trip:\n\n- a tent\n    - with pegs\n- water\n1. wake up early\n2. leave\n"
         );
     }
@@ -989,7 +994,9 @@ mod reflowing {
                 "latter is.",
             ],
         );
-        let markdown = open(pages(&[content])).reflow();
+        let markdown = open(pages(&[content]))
+            .reflow()
+            .expect("pages should be readable");
         assert!(
             markdown.contains("that a well-known word keeps"),
             "{markdown}"
@@ -1008,7 +1015,9 @@ mod reflowing {
             "see https://example.com/a_b_c for more",
         ];
         for line in tricky {
-            let markdown = open(text_page(line)).reflow();
+            let markdown = open(text_page(line))
+                .reflow()
+                .expect("pages should be readable");
             let arena = comrak::Arena::new();
             let root = crate::render::markdown::parse(&arena, &markdown);
             let mut plain = String::new();
@@ -1027,7 +1036,12 @@ mod reflowing {
 
     #[test]
     fn documents_without_text_reflow_to_nothing() {
-        assert_eq!(open(pages(&[String::new(), String::new()])).reflow(), "");
+        assert_eq!(
+            open(pages(&[String::new(), String::new()]))
+                .reflow()
+                .expect("pages should be readable"),
+            ""
+        );
     }
 
     #[test]
@@ -1039,7 +1053,7 @@ mod reflowing {
         let (pdf, _) = crate::render(source, None, &crate::RenderOptions::default())
             .expect("document should render");
         let doc = open(pdf.bytes);
-        let markdown = doc.reflow();
+        let markdown = doc.reflow().expect("pages should be readable");
         for expected in [
             "# Field Notes\n",
             "wrap at least once when it is set on a page, so that joining lines",
@@ -1060,5 +1074,27 @@ mod reflowing {
                 .iter()
                 .any(|entry| entry.title == "Birds" && entry.level == 1)
         );
+    }
+}
+
+mod failures {
+    use std::sync::OnceLock;
+
+    use super::super::remember;
+    use super::super::worker::Failure;
+
+    #[test]
+    fn being_out_of_workers_is_not_remembered() {
+        let slot = OnceLock::new();
+        assert_eq!(remember(&slot, "it", || Err(Failure::Unresponsive)), None);
+        assert_eq!(remember(&slot, "it", || Ok(7)), Some(&7));
+        assert_eq!(remember(&slot, "it", || Ok(8)), Some(&7));
+    }
+
+    #[test]
+    fn a_broken_document_is_not_read_twice() {
+        let slot = OnceLock::new();
+        assert_eq!(remember(&slot, "it", || Err(Failure::TimedOut)), Some(&0));
+        assert_eq!(remember(&slot, "it", || Ok(7)), Some(&0));
     }
 }

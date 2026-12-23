@@ -56,6 +56,14 @@ pub(super) enum Failure {
     Unresponsive,
 }
 
+impl Failure {
+    /// Whether it says something about the document, so that trying again
+    /// would end the same way.
+    pub fn is_final(&self) -> bool {
+        *self != Self::Unresponsive
+    }
+}
+
 /// Runs against a worker's engine; returns `false` if it panicked.
 type Job = Box<dyn for<'e, 'a> FnOnce(&'e Engine<'a>) -> bool + Send>;
 
