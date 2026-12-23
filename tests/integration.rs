@@ -373,7 +373,11 @@ fn test_messages_never_control_the_terminal() {
         vec![&missing],
         vec!["--check", &missing],
     ] {
-        let output = silkprint().args(&args).output().expect("runs");
+        let output = silkprint()
+            .current_dir(dir.path())
+            .args(&args)
+            .output()
+            .expect("runs");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(!stderr.is_empty(), "{args:?} should say something");
         let harmful = |ch: char| ch.is_control() && !matches!(ch, '\n' | '\t');
