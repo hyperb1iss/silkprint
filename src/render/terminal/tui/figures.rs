@@ -331,6 +331,8 @@ pub(super) struct FigureStore {
     /// other marks is ready.
     latest: HashMap<(FigureKey, u16), Slot>,
     wanted: Vec<Want>,
+    /// What [`Self::hold_for`] found on the side.
+    unreported: Progress,
     tick: u64,
 }
 
@@ -350,6 +352,7 @@ impl FigureStore {
             recency: VecDeque::new(),
             latest: HashMap::new(),
             wanted: Vec::new(),
+            unreported: Progress::default(),
             tick: 0,
         }
     }
@@ -437,9 +440,37 @@ impl FigureStore {
         progress
     }
 
+    /// Where none of these bands is drawn yet, wait a moment for them. The
+    /// screen keeps what it shows until then, so a jump goes from page to page
+    /// without empty paper in between. Call after [`Self::end_frame`].
+    pub(super) fn hold_for(&mut self, bands: &[Slot], patience: Duration) {
+        if bands.iter().any(|slot| self.settled(*slot)) {
+            return;
+        }
+        let deadline = Instant::now() + patience;
+        let mut progress = std::mem::take(&mut self.unreported);
+        while !bands.iter().all(|slot| self.settled(*slot)) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Ok(done) = self.done.recv_timeout(left) else {
+                break;
+            };
+            self.accept(done, &mut progress);
+            // Pages that were just drawn can be encoded now.
+            self.end_frame();
+        }
+        self.unreported = progress;
+    }
+
+    /// Whether waiting won't change how this slot looks.
+    fn settled(&self, slot: Slot) -> bool {
+        self.encoded.contains_key(&slot)
+            || self.protocol(slot).is_some()
+            || matches!(self.pixels.get(&slot.key), Some(Pixels::Failed(_)))
+    }
+
     /// Take in whatever the workers finished.
     pub(super) fn poll(&mut self) -> Progress {
-        let mut progress = Progress::default();
+        let mut progress = std::mem::take(&mut self.unreported);
         while let Ok(done) = self.done.try_recv() {
             self.accept(done, &mut progress);
         }

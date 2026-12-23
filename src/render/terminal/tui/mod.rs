@@ -86,6 +86,8 @@ const FIGURE_PATIENCE: Duration = Duration::from_millis(120);
 const TEXT_PATIENCE: Duration = Duration::from_millis(250);
 /// The same for code colors, which can follow without moving anything.
 const COLOR_PATIENCE: Duration = Duration::from_millis(40);
+/// How long a jump to other pages waits for them before showing empty paper.
+const PAGE_PATIENCE: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone)]
 pub struct TerminalTuiOptions {
@@ -482,6 +484,7 @@ struct App {
     /// Set when a document was just opened: its first frame may wait briefly
     /// for images.
     fresh: bool,
+    page_patience: Duration,
 
     side: Option<Side>,
     /// Whether the contents belong on screen when the files don't take their
@@ -567,6 +570,7 @@ impl App {
             figures: FigureStore::new(picker),
             placeholders: Placeholders::default(),
             fresh: true,
+            page_patience: PAGE_PATIENCE,
             side: contents.then_some(Side::Contents),
             contents,
             side_focused: false,

@@ -340,6 +340,7 @@ impl App {
             }
         }
         let keys: Vec<_> = here.iter().map(|(slot, ..)| slot.key).collect();
+        let shown: Vec<_> = here.iter().map(|(slot, ..)| *slot).collect();
         let mut placed = Vec::new();
         for (slot, sheet, marks, at) in here.into_iter().chain(upcoming) {
             if keys.contains(&slot.key) {
@@ -349,6 +350,10 @@ impl App {
         }
         self.figures.retain_used(&keys);
         self.figures.end_frame();
+        // Neither typing nor moving may falter.
+        if self.searching.is_none() && self.glide.is_none() {
+            self.figures.hold_for(&shown, self.page_patience);
+        }
 
         if blank == palette.page {
             self.draw_page_edges(&screen, buf);
