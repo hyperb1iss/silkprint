@@ -15,6 +15,7 @@ use crate::theme::ResolvedTheme;
 use crate::theme::contrast::{contrast_ratio, distinct, mix};
 use crate::warnings::{SilkprintWarning, WarningCollector};
 
+use super::panics::contain;
 use super::typst::{Fonts, check_snippet};
 
 use flowchart::Flowchart;
@@ -93,6 +94,11 @@ pub fn render_one(source: &str, theme: &ResolvedTheme) -> Result<Vec<u8>, String
 /// rejects valid diagrams: `A->>+B` activations and `<<interface>>` lines.
 /// The parser itself still reports unusable input.
 fn render(source: &str, options: &mermaid_rs_renderer::RenderOptions) -> Result<Vec<u8>, String> {
+    contain(|| draw(source, options))
+        .unwrap_or_else(|| Err("the diagram renderer gave up on it".to_string()))
+}
+
+fn draw(source: &str, options: &mermaid_rs_renderer::RenderOptions) -> Result<Vec<u8>, String> {
     let layout = compute_layout(&parse(source)?, &options.theme, &options.layout);
     let svg = render_svg(&layout, &options.theme, &options.layout);
     // Put back the quotes around the font name, which the renderer strips.

@@ -13,14 +13,17 @@ use std::fmt::Write;
 use mermaid_wasm as mermaid_rs_renderer;
 
 use mermaid_rs_renderer::Graph;
-use mermaid_rs_renderer::ir::EdgeStyleOverride;
+use mermaid_rs_renderer::ir::{EdgeStyleOverride, NodeShape};
 
 /// How far to look for the end of a label.
 const MAX_LABEL: usize = 4096;
 
 /// Lines that say something about nodes without drawing any.
-const STYLES: &[&str] = &["class", "style", "click"];
+const STYLES: &[&str] = &["class", "style"];
 const REMARKS: &[&str] = &["accTitle", "accDescr", "title"];
+
+/// Nodes that look like the end of an arrow to the renderer.
+const HEADS: &[&str] = &["x", "o"];
 
 /// What the renderer doesn't take for a node, some of it in any case.
 const KEYWORDS: &[&str] = &[
@@ -42,6 +45,8 @@ pub struct Flowchart {
     labels: Vec<String>,
     /// The real names of nodes that had to be renamed.
     names: HashMap<String, String>,
+    /// Labels in single circles, which the renderer takes for double ones.
+    circles: HashSet<usize>,
     hidden: Vec<usize>,
 }
 
@@ -59,6 +64,7 @@ impl Flowchart {
         Some(Self {
             source: out,
             labels: reader.labels,
+            circles: reader.circles,
             names: reader
                 .aliases
                 .into_iter()
@@ -71,8 +77,13 @@ impl Flowchart {
     /// Put the labels where their placeholders ended up.
     pub fn restore(&self, graph: &mut Graph) {
         for node in graph.nodes.values_mut() {
-            if let Some(label) = self.label(&node.label) {
+            if let Some(number) = placeholder_number(&node.label)
+                && let Some(label) = self.labels.get(number)
+            {
                 node.label.clone_from(label);
+                if self.circles.contains(&number) {
+                    node.shape = NodeShape::Circle;
+                }
             } else if node.label == node.id
                 && let Some(name) = self.names.get(&node.id)
             {
@@ -100,16 +111,15 @@ impl Flowchart {
     }
 
     fn label(&self, placeholder: &str) -> Option<&String> {
-        self.labels.get(
-            placeholder
-                .strip_prefix(PLACEHOLDER)?
-                .parse::<usize>()
-                .ok()?,
-        )
+        self.labels.get(placeholder_number(placeholder)?)
     }
 }
 
 const PLACEHOLDER: &str = "silkprint0label";
+
+fn placeholder_number(text: &str) -> Option<usize> {
+    text.strip_prefix(PLACEHOLDER)?.parse().ok()
+}
 
 /// Everything up to the first statement, and what follows.
 fn header(source: &str) -> Option<(String, &str)> {
@@ -162,6 +172,7 @@ struct Reader<'a> {
     labels: Vec<String>,
     aliases: HashMap<&'a str, String>,
     taken: HashSet<String>,
+    circles: HashSet<usize>,
     edges: usize,
     hidden: Vec<usize>,
     edge_names: HashSet<&'a str>,
@@ -196,6 +207,10 @@ impl<'a> Reader<'a> {
             "direction" | "classDef" | "linkStyle" if stands_alone => {
                 let line = self.line();
                 let _ = writeln!(self.out, "{line}");
+            }
+            // Nothing on paper can be clicked.
+            "click" if stands_alone => {
+                self.line();
             }
             _ if STYLES.contains(&word) && stands_alone => self.style(word),
             _ if REMARKS.contains(&word) && (stands_alone || after.starts_with(':')) => {
@@ -362,14 +377,25 @@ impl<'a> Reader<'a> {
             let (open, close) = shape_brackets(shape);
             Some((label.unwrap_or(name), open, close))
         } else if self.rest.starts_with(['[', '(', '{', '>']) {
-            Some(self.brackets()?)
+            let (label, open, close) = self.brackets()?;
+            if self.rest.starts_with("@{") {
+                let (shape, other) = self.attributes()?;
+                let (open, close) = shape_brackets(shape);
+                Some((other.unwrap_or(label), open, close))
+            } else {
+                Some((label, open, close))
+            }
         } else {
             None
         };
         let mut first = alias.clone();
         if let Some((label, open, close)) = shape {
+            // Without quotes: in `[\"`, the renderer would see an escaped one.
+            if open == "((" {
+                self.circles.insert(self.labels.len());
+            }
             let label = self.placeholder(label);
-            let _ = write!(first, "{open}\"{label}\"{close}");
+            let _ = write!(first, "{open}{label}{close}");
         }
         while let Some(rest) = self.rest.strip_prefix(":::") {
             let is_part = |ch: char| is_name_char(ch) || ch == '-';
@@ -416,7 +442,9 @@ impl<'a> Reader<'a> {
             .map(|ch| if is_name_char(ch) { ch } else { '_' })
             .collect();
         let start = plain.to_ascii_lowercase();
-        let plain = if KEYWORDS.iter().any(|word| start.starts_with(word)) {
+        let is_taken =
+            HEADS.contains(&start.as_str()) || KEYWORDS.iter().any(|word| start.starts_with(word));
+        let plain = if is_taken {
             format!("n_{plain}")
         } else {
             plain
@@ -473,11 +501,12 @@ impl<'a> Reader<'a> {
         let value = |key: &str| {
             let (_, value) = inner.split_once(key)?;
             let value = value.trim_start();
-            let end = match value.strip_prefix('"') {
-                Some(quoted) => quoted.find('"').map(|end| end + 2),
-                None => value.find([',', '\n']),
-            };
-            Some(value[..end.unwrap_or(value.len())].trim())
+            for quote in ['"', '\''] {
+                if let Some(quoted) = value.strip_prefix(quote) {
+                    return quoted.split(quote).next();
+                }
+            }
+            Some(value.split([',', '\n']).next()?.trim())
         };
         Some((value("shape:").unwrap_or("rect"), value("label:")))
     }
@@ -614,7 +643,6 @@ fn closing(text: &str, with_quotes: bool) -> Option<usize> {
         match ch {
             '"' if with_quotes => in_quotes = !in_quotes,
             _ if in_quotes => {}
-            '\n' if !text.starts_with('{') => return None,
             '>' if idx == 0 => depth += 1,
             '[' | '(' | '{' => depth += 1,
             ']' | ')' | '}' => {
@@ -631,7 +659,7 @@ fn closing(text: &str, with_quotes: bool) -> Option<usize> {
 
 /// The brackets for the names that newer versions of Mermaid give to shapes.
 fn shape_brackets(name: &str) -> (&'static str, &'static str) {
-    match name.trim_matches(['"', '\'']) {
+    match name {
         "rounded" | "event" => ("(", ")"),
         "stadium" | "pill" | "terminal" => ("([", "])"),
         "diam" | "diamond" | "decision" | "question" => ("{", "}"),
@@ -801,8 +829,42 @@ mod tests {
             ("A[\"one\n   two\"] --> B", "A=one<br/>two B A>B"),
             ("A[5\" pipe] --> B", "A=5\" pipe B A>B"),
             ("A[a < b]", "A=a < b"),
+            ("A[First\nsecond] --> B", "A=First<br/>second B A>B"),
         ] {
             assert_eq!(drawn(source), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn every_shape_works_on_either_side_of_an_arrow() {
+        for (open, close, shape) in [
+            ("[", "]", "Rectangle"),
+            ("(", ")", "RoundRect"),
+            ("([", "])", "Stadium"),
+            ("[[", "]]", "Subroutine"),
+            ("[(", ")]", "Cylinder"),
+            ("((", "))", "Circle"),
+            ("(((", ")))", "DoubleCircle"),
+            ("{", "}", "Diamond"),
+            ("{{", "}}", "Hexagon"),
+            (">", "]", "Asymmetric"),
+            ("[/", "/]", "Parallelogram"),
+            ("[\\", "\\]", "ParallelogramAlt"),
+            ("[/", "\\]", "Trapezoid"),
+            ("[\\", "/]", "TrapezoidAlt"),
+        ] {
+            let node = |name: &str, label: &str| format!("{name}{open}{label}{close}");
+            let (a, b, c) = (node("A", "x y"), node("B", "\"q\""), node("C", "z/w"));
+            let source = format!("{a} --> {b} -->|go| {c}\n{}", node("D", "d"));
+            assert_eq!(
+                drawn(&source),
+                "A=x y B=q C=z/w D=d A>B B>C[go]",
+                "{source}"
+            );
+            let graph = parse(&format!("flowchart LR\n{source}")).expect("graph");
+            for node in graph.nodes.values() {
+                assert_eq!(format!("{:?}", node.shape), shape, "{source}");
+            }
         }
     }
 
@@ -829,6 +891,15 @@ mod tests {
                 "A@{ shape: diam, label: \"Ok?\" } --> B@{ shape: cyl }",
                 "A=Ok? B A>B",
             ),
+            (
+                "A[\"x\"]@{ shape: circle } --> B@{ label: 'y, z', shape: diam }",
+                "A=x B=y, z A>B",
+            ),
+            (
+                "A --> x & o --> xylem",
+                "A n_x=x n_o=o xylem A>n_x A>n_o n_x>xylem n_o>xylem",
+            ),
+            ("A --> B\nclick B call go() \"tip\"", "A B A>B"),
         ] {
             assert_eq!(drawn(source), expected, "{source}");
         }
