@@ -3,7 +3,7 @@
 //! Works from type sizes, spacing and indentation only. When a guess would be
 //! shaky, as with tables, the text is kept in its printed arrangement instead.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use super::geometry::cast::{cell, count, index};
@@ -89,7 +89,7 @@ impl Page {
 
 /// Writes the pages out as one Markdown document.
 pub(super) fn markdown(pages: &[Page], outline: &[OutlineEntry]) -> String {
-    let skipped = running_heads(pages);
+    let skipped = running_heads(pages, outline);
     let style = Style::measure(pages, &skipped, outline);
     let mut draft = Draft::new(&style);
     for (number, page) in pages.iter().enumerate() {
@@ -653,66 +653,103 @@ fn typeset(lines: &[&Line]) -> Vec<String> {
 }
 
 /// Finds running headers, footers and page numbers, as `(page, line)`.
-fn running_heads(pages: &[Page]) -> HashSet<(usize, usize)> {
-    let candidates: Vec<Candidate> = pages
+///
+/// Losing text is worse than keeping a stray header, so a line that could be
+/// content is given the benefit of the doubt.
+fn running_heads(pages: &[Page], outline: &[OutlineEntry]) -> HashSet<(usize, usize)> {
+    let lines = || pages.iter().flat_map(|page| &page.lines);
+    let body = body_size(lines());
+    let is_large = |line: &Line| line.size > body * HEADING_SCALE;
+    let titles: HashSet<String> = lines()
+        .filter(|line| is_large(line))
+        .map(|line| letters(&line.text))
+        .collect();
+    let listed: HashSet<(usize, String)> = outline
+        .iter()
+        .map(|entry| (entry.page, letters(&entry.title)))
+        .collect();
+
+    let mut candidates: Vec<Candidate> = pages
         .iter()
         .enumerate()
         .flat_map(|(number, page)| edge_lines(number, page))
         .collect();
-    let numbering = numbering(&candidates, pages.len());
+    let content = |candidate: &Candidate| &pages[candidate.page].lines[candidate.line];
+    let numbering = Numbering::find(&candidates, pages.len());
+    numbering.apply(&mut candidates, |candidate| {
+        is_large(&pages[candidate.page].lines[candidate.line])
+    });
 
-    // A header set like the body text and standing apart from it is one even if
-    // it changes with every section, as long as it echoes a title.
-    let body = body_size(pages.iter().flat_map(|page| &page.lines));
-    let titles: HashSet<String> = pages
-        .iter()
-        .flat_map(|page| &page.lines)
-        .filter(|line| line.size > body * HEADING_SCALE)
-        .map(|line| letters(&line.text))
-        .collect();
-
-    let mut repeats: HashMap<(&str, i32), HashSet<usize>> = HashMap::new();
+    let mut repeats: HashMap<(&str, i32), BTreeSet<usize>> = HashMap::new();
     for candidate in &candidates {
         repeats
-            .entry((&candidate.pattern, candidate.band))
+            .entry((&candidate.key, candidate.band))
             .or_default()
             .insert(candidate.page);
     }
     let copies = |candidate: &Candidate| {
         (candidate.band - 1..=candidate.band + 1)
-            .filter_map(|band| repeats.get(&(candidate.pattern.as_str(), band)))
-            .map(HashSet::len)
-            .max()
-            .unwrap_or(0)
+            .filter_map(|band| repeats.get(&(candidate.key.as_str(), band)))
+            .max_by_key(|pages| pages.len())
+            .map_or((0, None), |pages| (pages.len(), pages.first().copied()))
     };
 
     let mut skipped = HashSet::new();
     let mut rows: HashSet<(usize, i32)> = HashSet::new();
+    let mut others: Vec<&Candidate> = Vec::new();
     for candidate in &candidates {
-        let copies = copies(candidate);
+        let line = content(candidate);
+        let (copies, first) = copies(candidate);
         let is_repeated = copies >= 3 || (copies == 2 && pages.len() <= 4);
+        let is_head = if is_large(line) || line.tabular || line.mono {
+            // Set like a heading, a table or code, so it stays where it comes
+            // up first. The same large title on a few pages is just a title.
+            is_repeated
+                && (candidate.numbered > 0
+                    || (first != Some(candidate.page) && copies * 2 > pages.len()))
+        } else if listed.contains(&(candidate.page, letters(&line.text)))
+            && !has_twin(&pages[candidate.page], candidate.line)
+        {
+            false
+        } else {
+            // A header set like the body text and standing apart from it is one
+            // even if it changes with every section, as long as it echoes a
+            // title or holds the page number.
+            let is_echo = candidate.is_outermost
+                && candidate.is_isolated
+                && line.size < body * 1.05
+                && (copies >= 2
+                    || candidate.numbered >= 5
+                    || titles.contains(&letters(&candidate.key)));
+            is_repeated || is_echo
+        };
         let is_page_number = candidate.is_outermost
-            && (candidate.is_page_number
-                || candidate
-                    .offsets()
-                    .any(|offset| numbering.contains(&offset)));
-        let content = &pages[candidate.page].lines[candidate.line];
-        let is_echo = candidate.is_outermost
-            && candidate.is_isolated
-            && content.size < body * 1.05
-            && (copies >= 2 || titles.contains(&letters(&content.text)));
-        if is_repeated || is_page_number || is_echo {
+            && !is_large(line)
+            && is_page_number(&line.text)
+            && (numbering.has_offset(candidate)
+                || (candidate.is_isolated && candidate.may_be_page_number(&line.text)));
+        if is_head || is_page_number {
             skipped.insert((candidate.page, candidate.line));
             rows.insert((candidate.page, candidate.base));
+        } else if candidate.is_outermost && !is_large(line) {
+            others.push(candidate);
         }
     }
     // The other half of a header, such as a chapter title that changes.
-    for candidate in &candidates {
-        if candidate.is_outermost && rows.contains(&(candidate.page, candidate.base)) {
-            skipped.insert((candidate.page, candidate.line));
-        }
-    }
+    skipped.extend(
+        others
+            .into_iter()
+            .filter(|candidate| rows.contains(&(candidate.page, candidate.base)))
+            .map(|candidate| (candidate.page, candidate.line)),
+    );
     skipped
+}
+
+/// Whether another line of the page has the same words.
+fn has_twin(page: &Page, line: usize) -> bool {
+    let text = letters(&page.lines[line].text);
+    let mut others = page.lines.iter().enumerate();
+    others.any(|(other, content)| other != line && letters(&content.text) == text)
 }
 
 /// The first and last two printed rows of a page, as far as they are in its
@@ -737,6 +774,10 @@ fn edge_lines(number: usize, page: &Page) -> Vec<Candidate> {
             if rows > 2 || (content.base - edge).abs() > zone {
                 break;
             }
+            // Dots lead from a title to its page in a table of contents.
+            if content.text.contains("....") || content.text.contains(". . . .") {
+                continue;
+            }
             let clearance = page
                 .lines
                 .iter()
@@ -744,9 +785,15 @@ fn edge_lines(number: usize, page: &Page) -> Vec<Candidate> {
                 .filter(|distance| *distance > 2.0)
                 .fold(f32::INFINITY, f32::min);
             out.push(Candidate {
+                page: number,
+                line,
                 is_outermost: rows == 1,
                 is_isolated: clearance > content.size * 1.8,
-                ..Candidate::new(number, line, (content.base - edge).abs(), content)
+                band: cell((content.base - edge) / 8.0),
+                base: cell(content.base),
+                key: content.text.to_lowercase(),
+                numbers: numbers(&content.text),
+                numbered: 0,
             });
         }
     };
@@ -755,20 +802,122 @@ fn edge_lines(number: usize, page: &Page) -> Vec<Candidate> {
     out
 }
 
-/// Printed page numbers run at a fixed distance from the page index. Returns
-/// the distances that show up often enough to be that.
-fn numbering(candidates: &[Candidate], page_count: usize) -> HashSet<i64> {
-    let mut pages: HashMap<i64, HashSet<usize>> = HashMap::new();
-    for candidate in candidates {
-        for offset in candidate.offsets() {
-            pages.entry(offset).or_default().insert(candidate.page);
+/// Where a document prints its page numbers. They run at a fixed distance from
+/// the page index, and sit in the same place on the page and in the line.
+struct Numbering {
+    /// How many pages in a row have a number with this offset, band and place.
+    pages: HashMap<(i64, i32, i32), usize>,
+}
+
+impl Numbering {
+    fn find(candidates: &[Candidate], page_count: usize) -> Self {
+        let mut pages: HashMap<(i64, i32, i32), BTreeSet<usize>> = HashMap::new();
+        for candidate in candidates {
+            for spot in candidate.spots().flatten() {
+                pages.entry(spot).or_default().insert(candidate.page);
+            }
+        }
+        let is_enough = |count: usize| count >= 3 || (count == 2 && page_count <= 4);
+        Self {
+            pages: pages
+                .into_iter()
+                .map(|(spot, on)| (spot, longest_run(&on)))
+                .filter(|(_, count)| is_enough(*count))
+                .collect(),
         }
     }
-    pages
-        .into_iter()
-        .filter(|(_, on)| on.len() >= 3 || (on.len() == 2 && page_count <= 4))
-        .map(|(offset, _)| offset)
-        .collect()
+
+    /// Whether a number of the line fits the page numbers found anywhere.
+    fn has_offset(&self, candidate: &Candidate) -> bool {
+        candidate.numbers.iter().any(|number| {
+            let offset = offset(*number, candidate.page);
+            self.pages.keys().any(|(known, ..)| *known == offset)
+        })
+    }
+
+    /// Takes the page numbers out of what the lines say, so that pages compare
+    /// equal. Any other number is a part of the text.
+    fn apply(&self, candidates: &mut [Candidate], is_large: impl Fn(&Candidate) -> bool) {
+        let readings: Vec<Vec<Reading>> = candidates
+            .iter()
+            .map(|candidate| self.readings(candidate, is_large(candidate)))
+            .collect();
+        let mut known: HashMap<&str, usize> = HashMap::new();
+        for reading in readings.iter().flatten().filter(|it| it.support > 0) {
+            *known.entry(&reading.key).or_default() += 1;
+        }
+        for (candidate, readings) in candidates.iter_mut().zip(&readings) {
+            // Once a header is known its number no longer has to add up: slides
+            // that build up over several pages share one.
+            let copies = |reading: &Reading| match known.get(reading.key.as_str()) {
+                Some(copies) if reading.support > 0 || !reading.key.is_empty() => *copies,
+                _ => 0,
+            };
+            let best = readings.iter().max_by_key(|it| (copies(it), it.support));
+            if let Some(reading) = best.filter(|reading| copies(reading) > 0) {
+                candidate.key.clone_from(&reading.key);
+                candidate.numbered = reading.support.max(copies(reading));
+            }
+        }
+    }
+
+    /// What the line would say without its page number, for every number that
+    /// could be it. In a large line only one that it calls a page.
+    fn readings(&self, candidate: &Candidate, is_large: bool) -> Vec<Reading> {
+        let text = &candidate.key;
+        let mut spots = candidate.spots();
+        let mut at = 0;
+        let mut out = Vec::new();
+        for run in digit_runs(text) {
+            let (before, after) = (&text[..at], &text[at + run.len()..]);
+            at += run.len();
+            if run.parse::<i64>().is_err() {
+                continue;
+            }
+            let support = spots.next().and_then(|spots| {
+                let counts = spots.iter().filter_map(|spot| self.pages.get(spot));
+                counts.max().copied()
+            });
+            if !is_large || before.ends_with("page ") {
+                out.push(Reading {
+                    // Left and right pages have the number at opposite ends.
+                    key: format!("{before}#{after}")
+                        .trim_matches(['#', ' '])
+                        .to_owned(),
+                    support: support.unwrap_or(0),
+                });
+            }
+        }
+        out
+    }
+}
+
+/// A line without one of its numbers.
+struct Reading {
+    key: String,
+    /// The number of pages that have their page number where this one was.
+    support: usize,
+}
+
+/// The most pages that follow each other closely. In a long document, numbers
+/// that have nothing to do with each other line up here and there; page numbers
+/// do so all along, except for the odd page that has none.
+fn longest_run(pages: &BTreeSet<usize>) -> usize {
+    let mut last = None;
+    let (mut run, mut longest) = (0, 0);
+    for page in pages {
+        run = match last {
+            Some(last) if page - last <= 4 => run + 1,
+            _ => 1,
+        };
+        longest = longest.max(run);
+        last = Some(page);
+    }
+    longest
+}
+
+fn offset(number: i64, page: usize) -> i64 {
+    number.saturating_sub(i64::try_from(page).unwrap_or(i64::MAX))
 }
 
 /// A line near the edge of a page that may be a running head.
@@ -776,59 +925,79 @@ struct Candidate {
     page: usize,
     line: usize,
     is_outermost: bool,
-    /// Distance from the page edge, in coarse steps.
-    band: i32,
-    base: i32,
-    /// The text with every number replaced, so that pages compare equal.
-    pattern: String,
-    /// Numbers at either end that could be the page number.
-    numbers: Vec<i64>,
-    is_page_number: bool,
     /// Set off from the text by more than ordinary line spacing.
     is_isolated: bool,
+    /// Distance from the page edge in coarse steps, negative at the bottom.
+    band: i32,
+    base: i32,
+    /// What it says, the same on every page it is repeated on.
+    key: String,
+    numbers: Vec<i64>,
+    /// How many pages back up that the line holds a page number, zero if it
+    /// has none.
+    numbered: usize,
 }
 
 impl Candidate {
-    fn new(page: usize, line: usize, distance: f32, content: &Line) -> Self {
-        let mut pattern = String::new();
-        for c in content.text.chars() {
-            if c.is_ascii_digit() {
-                if !pattern.ends_with('#') {
-                    pattern.push('#');
-                }
-            } else {
-                pattern.extend(c.to_lowercase());
-            }
-        }
-        let is_page_number = matches!(
-            pattern.trim_matches(|c: char| matches!(c, '-' | '\u{2013}' | '\u{2014}' | ' ' | '|')),
-            "#" | "page #" | "page # of #" | "# of #" | "# / #" | "#/#" | "p. #"
-        ) || is_roman(&content.text);
-        let words = [content.words.first(), content.words.last()];
-        let numbers = words
-            .into_iter()
-            .flatten()
-            .filter_map(|(range, ..)| content.text[range.clone()].parse().ok())
-            .collect();
-        Self {
-            page,
-            line,
-            is_outermost: false,
-            band: cell(distance / 8.0),
-            base: cell(content.base),
-            pattern,
-            numbers,
-            is_page_number,
-            is_isolated: false,
-        }
+    /// Whether a line made up of a page number is one without others to go by.
+    /// A lone number has to be that of the page.
+    fn may_be_page_number(&self, text: &str) -> bool {
+        text.parse::<usize>()
+            .is_ok_and(|number| number == self.page + 1)
+            || text.contains(|c: char| !c.is_ascii_digit())
     }
 
-    fn offsets(&self) -> impl Iterator<Item = i64> {
-        let page = i64::try_from(self.page).unwrap_or(i64::MAX);
-        self.numbers
-            .iter()
-            .map(move |number| number.saturating_sub(page))
+    /// For each number, the offsets, bands and places it could be found under.
+    fn spots(&self) -> impl Iterator<Item = [(i64, i32, i32); 4]> {
+        // Positions that differ by a hair can fall in neighboring bands.
+        let (band, next) = (self.band, self.band + 1);
+        self.numbers.iter().enumerate().map(move |(at, number)| {
+            let offset = offset(*number, self.page);
+            let place = |count: usize| i32::try_from(count).unwrap_or(i32::MAX - 1);
+            let (left, right) = (place(at), -1 - place(self.numbers.len() - 1 - at));
+            [
+                (offset, band, left),
+                (offset, band, right),
+                (offset, next, left),
+                (offset, next, right),
+            ]
+        })
     }
+}
+
+/// Every run of digits in a text, in order, between the pieces around them.
+fn digit_runs(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        let is_digit = rest.chars().next()?.is_ascii_digit();
+        let end = rest
+            .find(|c: char| c.is_ascii_digit() != is_digit)
+            .unwrap_or(rest.len());
+        let (run, tail) = rest.split_at(end);
+        rest = tail;
+        Some(run)
+    })
+}
+
+fn numbers(text: &str) -> Vec<i64> {
+    digit_runs(text)
+        .filter_map(|run| run.parse().ok())
+        .collect()
+}
+
+/// Whether a line consists of a page number and nothing else.
+fn is_page_number(text: &str) -> bool {
+    let pattern: String = digit_runs(&text.to_lowercase())
+        .map(|run| match run.as_bytes() {
+            [b'0'..=b'9', ..] => "#",
+            _ => run,
+        })
+        .collect();
+    let is_ornament = |c: char| matches!(c, '-' | '\u{2013}' | '\u{2014}' | ' ' | '|');
+    matches!(
+        pattern.trim_matches(is_ornament),
+        "#" | "#-#" | "page #" | "page # of #" | "# of #" | "# / #" | "#/#" | "p. #"
+    ) || is_roman(text)
 }
 
 /// Front matter is numbered i, ii, iii.
@@ -838,32 +1007,38 @@ fn is_roman(text: &str) -> bool {
 
 fn write(blocks: &[Block]) -> String {
     let mut out = String::new();
+    let mut list = List::default();
     let mut previous: Option<&Block> = None;
     for block in blocks {
         let is_list = matches!(
             (previous, block),
             (Some(Block::Item { .. }), Block::Item { .. })
         );
-        if previous.is_some() {
-            out.push_str(if is_list { "\n" } else { "\n\n" });
+        if !is_list {
+            list = List::default();
+            if previous.is_some() {
+                out.push_str("\n\n");
+            }
         }
         match block {
             Block::Heading { level, text } => {
                 out.extend(std::iter::repeat_n('#', usize::from(*level)));
                 out.push(' ');
-                out.push_str(&escape(text));
+                let text = escape(text);
+                // Number signs after a space would count as closing ones.
+                let words = text.trim_end_matches('#');
+                out.push_str(words);
+                if words.len() < text.len() && words.ends_with(' ') {
+                    out.push('\\');
+                }
+                out.push_str(&text[words.len()..]);
             }
             Block::Paragraph(text) => out.push_str(&escape(text)),
             Block::Item {
                 depth,
                 marker,
                 text,
-            } => {
-                out.extend(std::iter::repeat_n(' ', depth * 4));
-                out.push_str(marker);
-                out.push(' ');
-                out.push_str(&escape(text));
-            }
+            } => list.write(&mut out, *depth, marker, text),
             Block::Verbatim(lines) => {
                 let ticks = lines
                     .iter()
@@ -889,6 +1064,75 @@ fn write(blocks: &[Block]) -> String {
     out
 }
 
+/// The list being written.
+#[derive(Default)]
+struct List {
+    /// The last item on every level that is still open.
+    open: Vec<OpenItem>,
+    is_started: bool,
+    /// The last item had to be written as a paragraph.
+    is_broken: bool,
+}
+
+struct OpenItem {
+    /// Column its text starts in, where anything inside it has to start too.
+    column: usize,
+    number: Option<Number>,
+}
+
+/// What a numbered item is marked with, such as `7)`.
+#[derive(Clone, Copy, PartialEq)]
+struct Number {
+    value: u32,
+    delimiter: char,
+}
+
+impl List {
+    fn write(&mut self, out: &mut String, depth: usize, marker: &str, text: &str) {
+        let number = marker.chars().next_back().and_then(|delimiter| {
+            let value = marker.strip_suffix(delimiter)?.parse().ok()?;
+            Some(Number { value, delimiter })
+        });
+        let depth = depth.min(self.open.len());
+        let column = match depth.checked_sub(1).and_then(|above| self.open.get(above)) {
+            Some(parent) => parent.column,
+            None => 0,
+        };
+        // Markdown numbers the items after the first by itself, so one that is
+        // out of step would show up under another number.
+        let expected = self.open.get(depth).and_then(|item| item.number);
+        let is_in_step = match (expected, number) {
+            (Some(last), Some(number)) => {
+                let value = last.value.saturating_add(1);
+                number == Number { value, ..last }
+            }
+            _ => true,
+        };
+        self.open.truncate(depth);
+
+        if self.is_started {
+            // Only a list that starts at one can follow a line of text.
+            let opens_midway = expected.is_none() && number.is_some_and(|n| n.value != 1);
+            let is_apart = self.is_broken || !is_in_step || opens_midway;
+            out.push_str(if is_apart { "\n\n" } else { "\n" });
+        }
+        self.is_started = true;
+        self.is_broken = !is_in_step;
+        out.extend(std::iter::repeat_n(' ', column));
+        if is_in_step {
+            out.push_str(marker);
+            out.push(' ');
+            out.push_str(&escape(text));
+            self.open.push(OpenItem {
+                column: column + marker.len() + 1,
+                number,
+            });
+        } else {
+            out.push_str(&escape(&format!("{marker} {text}")));
+        }
+    }
+}
+
 /// Escapes one paragraph so that it reads back as the same plain text under
 /// the Markdown extensions this crate enables.
 fn escape(text: &str) -> String {
@@ -899,9 +1143,9 @@ fn escape(text: &str) -> String {
         } else {
             word = escape_start(&mut out, word);
         }
-        // Escapes inside a bare URL would end up in the link.
-        if word.contains("://") || word.starts_with("www.") {
-            out.extend(word.chars().filter(|c| !matches!(c, '<' | '>')));
+        // Escapes inside a bare address would end up in the link, or cut it.
+        if is_url(word) || is_mail(word) {
+            out.push_str(word);
             continue;
         }
         let mut before = '\0';
@@ -910,15 +1154,12 @@ fn escape(text: &str) -> String {
             let is_special = match c {
                 '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '~' | '^' | '$' | '|' => true,
                 '=' => before == c || rest.starts_with(c),
-                '&' => rest.contains(';'),
-                // An emoji shortcode such as `:heart:`.
-                ':' => rest.split(':').next().is_some_and(|name| {
-                    name.len() < rest.len()
-                        && !name.is_empty()
-                        && name
-                            .chars()
-                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-'))
-                }),
+                '&' => is_entity(rest),
+                // Half an address.
+                '.' => word[..index].ends_with("www"),
+                ':' if rest.starts_with("//") => true,
+                '@' => index > 0,
+                ':' => is_shortcode(rest),
                 _ => false,
             };
             if is_special {
@@ -929,6 +1170,54 @@ fn escape(text: &str) -> String {
         }
     }
     out
+}
+
+/// Whether a word is a web address that can stand as it is, possibly in
+/// brackets or quotes. One with other marks in it could turn into something
+/// else, such as a link that shows one address and leads to another.
+fn is_url(word: &str) -> bool {
+    let word = word.trim_start_matches(['(', '"', '\'', '\u{201C}', '\u{2018}']);
+    let address = ["http://", "https://", "www."]
+        .into_iter()
+        .find_map(|scheme| word.strip_prefix(scheme));
+    address.is_some_and(|address| {
+        let is_part =
+            |c: char| c.is_alphanumeric() || "-._~:/?#@!&'()+,;=%\"\u{201D}\u{2019}".contains(c);
+        let mut colons = address.match_indices(':');
+        let is_ambiguous = address.matches('~').count() > 1
+            || (word.starts_with("www.") && address.contains("://"))
+            || address.split('&').skip(1).any(is_entity)
+            || colons.any(|(at, _)| is_shortcode(&address[at + 1..]));
+        address.starts_with(char::is_alphanumeric) && address.chars().all(is_part) && !is_ambiguous
+    })
+}
+
+/// Whether a word is a plain mail address, possibly in brackets.
+fn is_mail(word: &str) -> bool {
+    let is_part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | '_');
+    word.trim_start_matches('(')
+        .trim_end_matches([')', '.', ',', ';'])
+        .split_once('@')
+        .is_some_and(|(name, host)| {
+            let edges = [name.chars().next(), name.chars().next_back()];
+            edges.iter().flatten().all(char::is_ascii_alphanumeric)
+                && name.chars().all(is_part)
+                && !name.contains("__")
+                && host.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && host.chars().all(|c| c != '_' && is_part(c))
+        })
+}
+
+/// Whether an ampersand followed by `rest` could be a character reference.
+fn is_entity(rest: &str) -> bool {
+    rest.contains(';')
+}
+
+/// Whether a colon followed by `rest` opens an emoji such as `:heart:`.
+fn is_shortcode(rest: &str) -> bool {
+    let is_part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-');
+    rest.split_once(':')
+        .is_some_and(|(name, _)| !name.is_empty() && name.chars().all(is_part))
 }
 
 /// Escapes a first word that would open a heading, list, rule or quote, and
@@ -948,4 +1237,214 @@ fn escape_start<'a>(out: &mut String, word: &'a str) -> &'a str {
         out.push('\\');
     }
     word
+}
+
+#[cfg(test)]
+mod tests {
+    use comrak::nodes::{AstNode, ListDelimType, ListType, NodeValue};
+
+    use super::*;
+
+    /// What a reader of the Markdown sees: one entry per paragraph or heading,
+    /// with the marks of list items in front.
+    fn read_back(markdown: &str) -> Vec<String> {
+        /// Links may only lead to an address that is written out in full.
+        fn check_link(before: &str, shown: &str, url: &str) {
+            assert!(url.ends_with(shown), "{shown:?} hides {url:?}");
+            let is_cut =
+                before.ends_with(|c: char| c.is_ascii_alphanumeric() || "._-+".contains(c));
+            assert!(!is_cut, "{shown:?} is cut off from {before:?}");
+        }
+
+        fn visit<'a>(node: &'a AstNode<'a>, out: &mut Vec<String>) {
+            for child in node.children() {
+                match &child.data.borrow().value {
+                    NodeValue::Paragraph | NodeValue::Heading(_) => out.push(mark(child)),
+                    NodeValue::Text(text) => {
+                        if let Some(last) = out.last_mut() {
+                            last.push_str(text);
+                        }
+                    }
+                    NodeValue::Link(link) => {
+                        let mut shown = vec![String::new()];
+                        visit(child, &mut shown);
+                        let before = out.last().map_or("", String::as_str);
+                        check_link(before, &shown[0], &link.url);
+                    }
+                    NodeValue::List(_) | NodeValue::Item(_) => {}
+                    other => out.push(format!("{other:?}")),
+                }
+                visit(child, out);
+            }
+        }
+        let arena = comrak::Arena::new();
+        let root = crate::render::markdown::parse(&arena, markdown);
+        let mut out = Vec::new();
+        visit(root, &mut out);
+        out
+    }
+
+    /// The mark in front of a paragraph, if it is the first in a list item.
+    fn mark<'a>(paragraph: &'a AstNode<'a>) -> String {
+        let item = paragraph.parent().filter(|item| {
+            matches!(item.data.borrow().value, NodeValue::Item(_))
+                && paragraph.previous_sibling().is_none()
+        });
+        let Some(item) = item else {
+            return String::new();
+        };
+        let list = item.parent().expect("items are in lists");
+        let NodeValue::List(list) = &list.data.borrow().value else {
+            return String::new();
+        };
+        match list.list_type {
+            ListType::Bullet => "- ".to_owned(),
+            ListType::Ordered => {
+                let earlier =
+                    std::iter::successors(item.previous_sibling(), |item| item.previous_sibling());
+                let number = list.start + earlier.count();
+                let delimiter = match list.delimiter {
+                    ListDelimType::Period => '.',
+                    ListDelimType::Paren => ')',
+                };
+                format!("{number}{delimiter} ")
+            }
+        }
+    }
+
+    /// Numbers below a limit, the same ones on every run.
+    fn dice() -> impl FnMut(usize) -> usize {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        move |limit| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state % 1_000_003).unwrap_or(0) % limit
+        }
+    }
+
+    /// Text made to be mistaken for Markdown.
+    fn hostile_texts() -> impl Iterator<Item = String> {
+        const PARTS: [&str; 66] = [
+            "me_too@x.example",
+            "a.b",
+            "@x.example",
+            "_",
+            "a",
+            "b",
+            "word",
+            "1",
+            "12",
+            " ",
+            " ",
+            " ",
+            " ",
+            "*",
+            "**",
+            "_",
+            "__",
+            "`",
+            "``",
+            "~",
+            "~~",
+            "^",
+            "$",
+            "$$",
+            "=",
+            "==",
+            "|",
+            "||",
+            "[",
+            "]",
+            "](",
+            "[[",
+            "]]",
+            "[^",
+            "(",
+            ")",
+            "<",
+            ">",
+            "<b>",
+            "</b>",
+            "!",
+            "![",
+            "#",
+            "##",
+            "-",
+            "---",
+            "+",
+            ".",
+            ")",
+            ":",
+            "::",
+            ":heart:",
+            "\\",
+            "&",
+            "&amp;",
+            "&#42;",
+            ";",
+            "/",
+            "http://",
+            "https://",
+            "www.",
+            "example.com",
+            "@",
+            "\u{201C}",
+            "\u{E9}",
+            "[x]",
+        ];
+        let mut next = dice();
+        (0..20_000).map(move |_| {
+            let length = 1 + next(12);
+            let text: String = (0..length).map(|_| PARTS[next(PARTS.len())]).collect();
+            // Pages have no runs of spaces to begin with.
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
+        })
+    }
+
+    #[test]
+    fn any_text_reads_back_unchanged() {
+        for text in hostile_texts().filter(|text| !text.is_empty()) {
+            let paragraph = write(&[Block::Paragraph(text.clone())]);
+            assert_eq!(read_back(&paragraph), [text.as_str()], "{paragraph}");
+            let heading = write(&[Block::Heading {
+                level: 2,
+                text: text.clone(),
+            }]);
+            assert_eq!(read_back(&heading), [text], "{heading}");
+        }
+    }
+
+    #[test]
+    fn list_items_show_the_marks_they_were_printed_with() {
+        const MARKS: [&str; 9] = ["-", "-", "1.", "2.", "3.", "4.", "1)", "2)", "100."];
+        let mut next = dice();
+        for _ in 0..5_000 {
+            let mut deepest = 0;
+            let items: Vec<(usize, &str, String)> = (0..=next(7))
+                .map(|index| {
+                    let depth = next(deepest + 1);
+                    deepest = depth + 1;
+                    let mark = MARKS[next(MARKS.len())];
+                    (depth, mark, format!("item {index}"))
+                })
+                .collect();
+            let printed: Vec<String> = items
+                .iter()
+                .map(|(_, mark, text)| format!("{mark} {text}"))
+                .collect();
+            let mut blocks = vec![Block::Paragraph("Before.".to_owned())];
+            blocks.extend(items.into_iter().map(|(depth, mark, text)| Block::Item {
+                depth,
+                marker: mark.to_owned(),
+                text,
+            }));
+            blocks.push(Block::Paragraph("After.".to_owned()));
+            let markdown = write(&blocks);
+            let shown = read_back(&markdown);
+            assert_eq!(shown[0], "Before.", "{markdown}");
+            assert_eq!(shown[1..=printed.len()], printed, "{markdown}");
+            assert_eq!(shown[printed.len() + 1..], ["After."], "{markdown}");
+        }
+    }
 }

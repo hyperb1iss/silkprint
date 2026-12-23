@@ -977,6 +977,7 @@ mod drawing {
 
 mod reflowing {
     use super::*;
+    use crate::render::pages::geometry::cast::count;
 
     #[test]
     fn columns_become_paragraphs() {
@@ -1039,6 +1040,151 @@ mod reflowing {
         );
     }
 
+    fn body(top: f32) -> String {
+        show_lines(
+            72.0,
+            top,
+            &[
+                "This is an ordinary paragraph of body text that is long enough",
+                "to be the main text of the page, so that the size of the body",
+                "type is known.",
+            ],
+        )
+    }
+
+    fn reflowed(contents: &[String]) -> String {
+        open(pages(contents))
+            .reflow()
+            .expect("pages should be readable")
+    }
+
+    #[test]
+    fn titles_that_count_up_with_the_pages_stay() {
+        let chapters: Vec<String> = (1..=5)
+            .map(|n| show(72.0, 700.0, 20.0, &format!("Chapter {n}")) + &body(640.0))
+            .collect();
+        let markdown = reflowed(&chapters);
+        for n in 1..=5 {
+            assert!(markdown.contains(&format!("# Chapter {n}\n")), "{markdown}");
+        }
+
+        let sections = ["1 Introduction", "2 Methods"];
+        for size in [18.0, 10.0] {
+            let markdown =
+                reflowed(&sections.map(|title| show(72.0, 700.0, size, title) + &body(640.0)));
+            for title in sections {
+                assert!(markdown.contains(title), "{markdown}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_large_title_on_several_pages_is_kept_at_least_once() {
+        let slide = |title: &str, text: &str| show(72.0, 730.0, 16.0, title) + &body(500.0) + text;
+        let slides = [
+            slide("Results", &show(72.0, 300.0, 10.0, "Alpha comes first.")),
+            slide("Results", &show(72.0, 300.0, 10.0, "Beta comes second.")),
+            slide("Results", &show(72.0, 300.0, 10.0, "Gamma comes third.")),
+            slide("Outlook", &show(72.0, 300.0, 10.0, "Delta comes last.")),
+        ];
+        let markdown = reflowed(&slides);
+        assert_eq!(markdown.matches("# Results\n").count(), 1, "{markdown}");
+        assert!(markdown.contains("# Outlook\n"), "{markdown}");
+    }
+
+    #[test]
+    fn tables_that_fill_the_page_keep_every_row() {
+        let rows = |page: usize| {
+            (0..55).fold(String::new(), |out, row| {
+                let (number, y) = (page * 55 + row, 720.0 - count(row) * 12.0);
+                out + &show(72.0, y, 10.0, &format!("{}", 1001 + number))
+                    + &show(200.0, y, 10.0, &format!("{}", 7001 + number))
+                    + &show(330.0, y, 10.0, &format!("{}", 9001 + number))
+            })
+        };
+        let markdown = reflowed(&[rows(0), rows(1), rows(2)]);
+        for number in 0..165 {
+            for column in [1001, 7001, 9001] {
+                let cell = format!("{}", column + number);
+                assert!(markdown.contains(&cell), "{cell} is missing");
+            }
+        }
+    }
+
+    #[test]
+    fn headers_go_whichever_way_they_change() {
+        // The section changes on every page, and the number changes sides.
+        let sections = ["Birds", "Fish", "Moss", "Rocks", "Rivers", "Clouds"];
+        let book: Vec<String> = sections
+            .iter()
+            .enumerate()
+            .map(|(at, section)| {
+                let header = match at % 2 {
+                    0 => format!("Field Notes, {section} {}", at + 7),
+                    _ => format!("{} Field Notes, {section}", at + 7),
+                };
+                show(72.0, 760.0, 8.0, &header) + &body(690.0)
+            })
+            .collect();
+        let markdown = reflowed(&book);
+        assert!(!markdown.contains("Field Notes"), "{markdown}");
+
+        // A counter that stands still and skips ahead, next to a date.
+        let slides: Vec<String> = [1, 2, 3, 3, 4, 7, 12, 20]
+            .iter()
+            .map(|slide| {
+                let footer = format!("A. Speaker, June 12, 2013 {slide} / 20");
+                body(690.0) + &show(72.0, 30.0, 8.0, &footer)
+            })
+            .collect();
+        let markdown = reflowed(&slides);
+        assert!(!markdown.contains("Speaker"), "{markdown}");
+    }
+
+    #[test]
+    fn a_table_of_contents_keeps_its_first_row() {
+        // By chance, the page starts with the chapter of the same number.
+        let contents: Vec<String> = (1..=6)
+            .map(|chapter| {
+                let row = |part: usize| {
+                    let title = format!("{chapter}.{part} Part {part} of {chapter} ");
+                    format!("{title:.<60} {}", 20 * chapter + part)
+                };
+                (0..8).fold(String::new(), |out, part| {
+                    out + &show(72.0, 740.0 - 24.0 * count(part), 10.0, &row(part))
+                })
+            })
+            .collect();
+        let markdown = reflowed(&contents);
+        for chapter in 1..=6 {
+            for part in 0..8 {
+                let row = format!("Part {part} of {chapter}");
+                assert!(markdown.contains(&row), "{row} is missing in {markdown}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_title_the_outline_lists_is_not_a_running_head() {
+        // Same size as the body, and in the same place on three pages.
+        let mut builder = Builder::new();
+        let titles = ["Notes", "Notes", "Notes"];
+        let pages: Vec<usize> = titles
+            .iter()
+            .map(|title| builder.page(&(show(72.0, 730.0, 10.0, title) + &body(690.0)), LETTER, ""))
+            .collect();
+        let entry = builder.add(format!(
+            "<< /Title (Notes) /Dest [{} 0 R /Fit] >>",
+            pages[1]
+        ));
+        let catalog = format!("/Outlines << /First {entry} 0 R >>");
+        let markdown = open(builder.finish(&pages, &catalog))
+            .reflow()
+            .expect("pages should be readable");
+        assert_eq!(markdown.matches("Notes").count(), 1, "{markdown}");
+        assert!(markdown.contains("# Notes\n"), "{markdown}");
+    }
+
     #[test]
     fn lists_keep_their_items_and_nesting() {
         let bullet = |x: f32, y: f32, text: &str| {
@@ -1054,7 +1200,7 @@ mod reflowing {
             open(pages(&[content]))
                 .reflow()
                 .expect("pages should be readable"),
-            "Things to bring on the trip:\n\n- a tent\n    - with pegs\n- water\n1. wake up early\n2. leave\n"
+            "Things to bring on the trip:\n\n- a tent\n  - with pegs\n- water\n1. wake up early\n2. leave\n"
         );
     }
 
