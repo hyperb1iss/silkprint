@@ -200,7 +200,7 @@ expression: typst
   fill: (_, y) => { if calc.odd(y) { rgb("#f5ecd9") } },
 )
 #show table: set text(size: 8pt)
-#let silkprint-headed(body) = {
+#let silkprint-headed(header: (), repeats: true, ..rest) = {
   set table(fill: (_, y) => if y == 0 { rgb("#0a5fd1") } else if calc.even(y) { rgb("#f5ecd9") })
   show table.cell.where(y: 0): set text(font: "Inter", weight: 600, fill: rgb("#ffffff"))
   show table.cell.where(y: 0): set table.cell(stroke: (bottom: 1.5pt + rgb("#0a5fd1")))
@@ -209,7 +209,18 @@ expression: typst
     show link: set text(fill: rgb("#e7effa")); show math.equation: set text(fill: rgb("#e8e8ea")); show strike: set text(fill: rgb("#f0eff2"))
     it
   }
-  body
+  block(spacing: silkprint-gap, layout(page => {
+    let share = page.width / rest.named().columns
+    let is-tall(cell) = {
+      let body = if cell.func() == table.cell { cell.body } else { cell }
+      measure(width: share, body).height > page.height / 3
+    }
+    if header.any(is-tall) {
+      table(..rest.named(), ..header, ..rest.pos())
+    } else {
+      table(..rest.named(), table.header(repeat: repeats, ..header), ..rest.pos())
+    }
+  }))
 }
 
 #set footnote.entry(separator: line(length: 33%, stroke: 0.5pt + rgb("#e2d6b6")))
@@ -234,9 +245,9 @@ expression: typst
 
 == HTML Table
 
-#silkprint-headed(table(
+#silkprint-headed(
   columns: 2,
-  table.header(
+  header: (
   table.cell(x: 0, y: 0)[#strong[Feature];],
   table.cell(x: 1, y: 0)[#strong[Status];],
   ),
@@ -244,7 +255,7 @@ expression: typst
   table.cell(x: 1, y: 1)[Done],
   table.cell(x: 0, y: 2)[Rendering],
   table.cell(x: 1, y: 2)[In Progress],
-))
+)
 
 
 == Links and Inline Formatting

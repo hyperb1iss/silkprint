@@ -839,7 +839,7 @@ fn emit_extracted<'a>(node: &'a AstNode<'a>, extracted: ExtractedNode, ctx: &mut
             let table = if empty_header {
                 "#table"
             } else {
-                "#silkprint-headed(table"
+                "#silkprint-headed"
             };
             let _ = writeln!(
                 ctx.out,
@@ -857,7 +857,7 @@ fn emit_extracted<'a>(node: &'a AstNode<'a>, extracted: ExtractedNode, ctx: &mut
                 emit_node(child, ctx);
             }
 
-            ctx.push(if empty_header { ")\n" } else { "))\n" });
+            ctx.push(")\n");
             ctx.table_alignments.clear();
         }
 
@@ -865,12 +865,18 @@ fn emit_extracted<'a>(node: &'a AstNode<'a>, extracted: ExtractedNode, ctx: &mut
         ExtractedNode::TableRow { is_header } => {
             ctx.in_table_header = is_header;
             ctx.table_cell_index = 0;
-            // Headers come back on every page the table is on.
-            ctx.push(if is_header { "  table.header(\n" } else { "" });
+            ctx.push(if is_header { "  header: (\n" } else { "" });
+            let start = ctx.out.len();
             for child in node.children() {
                 emit_node(child, ctx);
             }
-            ctx.push(if is_header { "  ),\n" } else { "" });
+            if is_header {
+                // Headers come back on every page the table is on. A note
+                // would get a new number each time.
+                let has_note = ctx.out[start..].contains("#footnote[");
+                ctx.push("  ),\n");
+                ctx.push(if has_note { "  repeats: false,\n" } else { "" });
+            }
         }
 
         // ─── Table cell ──────────────────────────────────────────
@@ -1643,7 +1649,7 @@ fn emit_csv_table(ctx: &mut EmitContext<'_>, rows: &[Vec<String>]) {
     ctx.newline();
     let _ = writeln!(
         ctx.out,
-        "#silkprint-headed(table(\n  columns: {columns},\n  align: ({align},),\n  table.header("
+        "#silkprint-headed(\n  columns: {columns},\n  align: ({align},),\n  header: ("
     );
     for (index, row) in rows.iter().enumerate() {
         for idx in 0..columns {
@@ -1652,7 +1658,7 @@ fn emit_csv_table(ctx: &mut EmitContext<'_>, rows: &[Vec<String>]) {
         }
         ctx.push(if index == 0 { "  ),\n" } else { "" });
     }
-    ctx.push("))\n");
+    ctx.push(")\n");
 }
 
 fn is_standalone_image(node: &AstNode<'_>) -> bool {
@@ -2127,9 +2133,9 @@ pub(crate) mod tests {
     #[test]
     fn emit_table() {
         let result = emit("| A | B |\n|---|---|\n| 1 | 2 |");
-        assert!(result.contains("#silkprint-headed(table("));
+        assert!(result.contains("#silkprint-headed("));
         assert!(
-            result.contains("table.header(\n  [A],\n  [B],\n  ),\n  [1]"),
+            result.contains("header: (\n  [A],\n  [B],\n  ),\n  [1]"),
             "{result}"
         );
         assert!(result.contains("columns: 2"));
@@ -2193,9 +2199,9 @@ pub(crate) mod tests {
     #[test]
     fn emit_csv_fence_as_table() {
         let result = emit("```csv\nname,count\nalpha,1\n```");
-        assert!(result.contains("#silkprint-headed(table("));
+        assert!(result.contains("#silkprint-headed("));
         assert!(
-            result.contains("table.header(\n  [name],\n  [count],\n  ),"),
+            result.contains("header: (\n  [name],\n  [count],\n  ),"),
             "{result}"
         );
         assert!(result.contains("columns: 2"));

@@ -30,17 +30,17 @@ pub(super) fn emit(
         return;
     }
 
-    let (open, close) = if grid.has_header {
-        ("\n#silkprint-headed(table(", "))\n")
+    let table = if grid.has_header {
+        "silkprint-headed"
     } else {
-        ("\n#table(", ")\n")
+        "table"
     };
-    let _ = writeln!(out, "{open}\n  columns: {},", grid.width);
+    let _ = writeln!(out, "\n#{table}(\n  columns: {},", grid.width);
     for (y, row) in grid.rows.iter().enumerate() {
         // Headers come back on every page the table is on, unless their cells
         // reach further down.
         let repeats = y == 0 && grid.has_header && row.iter().all(|cell| cell.rows == 1);
-        out.push_str(if repeats { "  table.header(\n" } else { "" });
+        out.push_str(if repeats { "  header: (\n" } else { "" });
         for cell in row {
             let _ = write!(out, "  table.cell(x: {}, y: {y}", cell.column);
             if cell.columns > 1 {
@@ -53,7 +53,7 @@ pub(super) fn emit(
         }
         out.push_str(if repeats { "  ),\n" } else { "" });
     }
-    out.push_str(close);
+    out.push_str(")\n");
 }
 
 fn content(cell: &Cell<'_>, around: &Around<'_>, warnings: &mut WarningCollector) -> String {

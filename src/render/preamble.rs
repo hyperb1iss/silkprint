@@ -879,15 +879,28 @@ fn emit_table_rules(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
         "" => String::new(),
         stripe => format!(" else {stripe}"),
     };
+    // Typst never splits a header, and loses the rows below one that doesn't
+    // fit on a page. Tall ones become ordinary cells, which it does split. The
+    // width is an even share, since no column gets less than that if it needs
+    // more.
     let _ = writeln!(
         out,
-        "#let silkprint-headed(body) = {{\n  \
+        "#let silkprint-headed(header: (), repeats: true, ..rest) = {{\n  \
          set table(fill: (_, y) => if y == 0 {{ rgb(\"{header_bg}\") }}{fill})\n  \
          show table.cell.where(y: 0): set text(font: \"{header_font}\", weight: {header_weight}, fill: rgb(\"{header_color}\"))\n  \
          show table.cell.where(y: 0): set table.cell(stroke: (bottom: {header_border_width} + rgb(\"{header_border_color}\")))\n  \
          show table.cell.where(y: 0): it => {{\n    \
          show raw.where(block: false): r => text(font: \"{mono_font}\", size: 1.1em, r.text)\n    \
-         {colors}\n    it\n  }}\n  body\n}}"
+         {colors}\n    it\n  }}\n  \
+         block(spacing: silkprint-gap, layout(page => {{\n    \
+         let share = page.width / rest.named().columns\n    \
+         let is-tall(cell) = {{\n      \
+         let body = if cell.func() == table.cell {{ cell.body }} else {{ cell }}\n      \
+         measure(width: share, body).height > page.height / 3\n    }}\n    \
+         if header.any(is-tall) {{\n      \
+         table(..rest.named(), ..header, ..rest.pos())\n    \
+         }} else {{\n      \
+         table(..rest.named(), table.header(repeat: repeats, ..header), ..rest.pos())\n    }}\n  }}))\n}}"
     );
 
     out.push('\n');

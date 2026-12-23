@@ -212,3 +212,35 @@ fn the_header_of_a_long_table_is_on_every_page() {
         }
     }
 }
+
+/// The text of each page of a document.
+fn text_of_pages(markdown: &str) -> Vec<String> {
+    let (pdf, _) = render(markdown, None, &RenderOptions::default()).expect("a PDF");
+    let doc = Document::load_mem(&pdf.bytes).expect("PDF should parse");
+    let pages = doc.get_pages().into_keys();
+    pages
+        .map(|page| doc.extract_text(&[page]).expect("text"))
+        .collect()
+}
+
+#[test]
+fn a_header_taller_than_the_page_leaves_room_for_the_rows() {
+    let question = "Please say in your own words what happened. ".repeat(20);
+    let others = "| x ".repeat(7);
+    let rows = format!("| CELL {others}|\n").repeat(30);
+    let line = "|---".repeat(8);
+    let pages = text_of_pages(&format!("| {question} {others}|\n{line}|\n{rows}"));
+    let cells: usize = pages.iter().map(|page| page.matches("CELL").count()).sum();
+    assert_eq!(cells, 30);
+    assert!(pages.len() < 8, "{} pages", pages.len());
+}
+
+#[test]
+fn notes_in_a_header_are_counted_once() {
+    let rows = "| a | b |\n".repeat(120);
+    let pages = text_of_pages(&format!(
+        "| NAME[^1] | USE |\n|---|---|\n{rows}\nAfter[^2]\n\n[^1]: FIRST\n[^2]: SECOND\n"
+    ));
+    let notes: usize = pages.iter().map(|page| page.matches("FIRST").count()).sum();
+    assert!(pages.len() > 2 && notes == 1, "{notes} notes");
+}

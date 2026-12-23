@@ -527,7 +527,7 @@ mod tests {
             "<table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>",
             &mut w,
         );
-        assert!(result.contains("#silkprint-headed(table("), "got: {result}");
+        assert!(result.contains("#silkprint-headed("), "got: {result}");
         assert!(result.contains("columns: 2"), "got: {result}");
         assert!(result.contains("[#strong[A];]"), "got: {result}");
     }
@@ -539,7 +539,7 @@ mod tests {
             "<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>D</td></tr></tbody></table>",
             &mut w,
         );
-        assert!(result.contains("#silkprint-headed(table("), "got: {result}");
+        assert!(result.contains("#silkprint-headed("), "got: {result}");
         assert!(result.contains("[#strong[H];]"), "got: {result}");
         assert!(result.contains("[D]"), "got: {result}");
     }
@@ -751,7 +751,7 @@ mod tests {
             &mut w,
         );
         for cell in [
-            "#silkprint-headed(table(\n  columns: 3,",
+            "#silkprint-headed(\n  columns: 3,",
             "table.cell(x: 0, y: 0, rowspan: 2)[#strong[Name];]",
             "table.cell(x: 1, y: 0, colspan: 2)[#strong[Size];]",
             "table.cell(x: 2, y: 1)[#strong[H];]",
@@ -761,7 +761,7 @@ mod tests {
             assert!(result.contains(cell), "{cell} in {result}");
         }
         // This header reaches into the row below, so it can't be repeated.
-        assert!(!result.contains("table.header("), "{result}");
+        assert!(!result.contains("header: ("), "{result}");
         // Without headings, the first row is a row like the others.
         let result = emit_html_block("<table><tr><td>a<tr><td>b</table>", &mut w);
         assert!(result.starts_with("\n#table("), "{result}");
