@@ -21,6 +21,8 @@ type NodeOf<'a> = NodeRef<'a, Node>;
 
 /// Elements nested deeper than this contribute their text and nothing else.
 const MAX_DEPTH: usize = 192;
+/// Longest text that still passes for the title of a callout.
+const MAX_TITLE_LEN: usize = 200;
 /// Longest text that still passes for a footnote.
 const MAX_NOTE_LEN: usize = 6000;
 
@@ -179,7 +181,7 @@ pub fn read_page(
         inline_notes: Vec::new(),
         numbering,
         in_note: false,
-        captions: HashSet::new(),
+        used: HashSet::new(),
         depth: 0,
     };
     let mut flow = Flow::default();
@@ -325,8 +327,8 @@ struct Reader<'a> {
     inline_notes: Vec<Block>,
     numbering: &'a mut usize,
     in_note: bool,
-    /// Captions already shown with their figure.
-    captions: HashSet<NodeId>,
+    /// Captions and titles already shown with what they belong to.
+    used: HashSet<NodeId>,
     depth: usize,
 }
 
@@ -395,7 +397,7 @@ impl Reader<'_> {
 
     fn element(&mut self, node: NodeOf<'_>, element: &Element, context: &Context, flow: &mut Flow) {
         let name = element.name();
-        if self.notes.bodies.contains(&node.id()) || self.captions.contains(&node.id()) {
+        if self.notes.bodies.contains(&node.id()) || self.used.contains(&node.id()) {
             // Notes are shown at the end; links to them still land here.
             return;
         }
@@ -492,31 +494,22 @@ impl Reader<'_> {
     }
 
     fn callout(&mut self, node: NodeOf<'_>, element: &Element, context: &Context, flow: &mut Flow) {
-        let mut blocks = self.nested(node, context);
-        let titled = elements(node).any(|child| {
-            child.value().classes().any(|class| {
-                class.contains("title") || class.contains("heading") || class == "label"
-            })
-        });
         let kind = callout(element).unwrap_or("note");
         let mut title = kind.to_string();
-        if titled
-            && let Some(at) = blocks
-                .iter()
-                .position(|block| !matches!(block, Block::Anchor(_)))
-            && let Block::Paragraph(content) | Block::Heading { content, .. } = &blocks[at]
-        {
-            title = content.plain();
-            blocks.remove(at);
+        if let Some(label) = callout_title(node) {
+            title = self.inline(*label, context).plain();
+            self.used.insert(label.id());
         }
-        if blocks.is_empty() {
-            return;
+        let blocks = self.nested(node, context);
+        if !blocks.iter().all(|block| matches!(block, Block::Anchor(_))) {
+            flow.push(Block::Alert {
+                kind,
+                title,
+                blocks,
+            });
+        } else if title != kind {
+            flow.push(Block::Paragraph(Inlines::text(title)));
         }
-        flow.push(Block::Alert {
-            kind,
-            title,
-            blocks,
-        });
     }
 
     fn block(&mut self, node: NodeOf<'_>, context: &Context, flow: &mut Flow) {
@@ -910,7 +903,7 @@ impl Reader<'_> {
             return;
         };
         let mut legend = self.inline(*caption, context);
-        self.captions.insert(caption.id());
+        self.used.insert(caption.id());
         let mut inner = Flow::default();
         self.children(node, context, &mut inner);
         flow.flush();
@@ -1133,6 +1126,25 @@ fn callout(element: &Element) -> Option<&'static str> {
     } else {
         "note"
     })
+}
+
+/// The element a callout starts with, if it's marked as the title.
+fn callout_title(callout: NodeOf<'_>) -> Option<ElementRef<'_>> {
+    for child in callout.descendants().skip(1) {
+        match child.value() {
+            Node::Text(text) if !text.trim().is_empty() => return None,
+            Node::Element(element)
+                if element.classes().any(|class| {
+                    class.contains("title") || class.contains("heading") || class == "label"
+                }) =>
+            {
+                return ElementRef::wrap(child)
+                    .filter(|_| text_of(child).chars().count() <= MAX_TITLE_LEN);
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Elements that never show text, whatever the page is about.
@@ -2598,6 +2610,19 @@ mod tests {
             ),
             "> [!WARNING]\n> Hot\n\n> [!TIP] Try this\n> Cool\n"
         );
+        for (callout, expected) in [
+            // A title that isn't printed, or that shares its line with the text.
+            (
+                "<aside class='admonition tip'><p class=title aria-hidden=true>Tip</p><p>All of it.</p></aside>",
+                "> [!TIP]\n> All of it.\n",
+            ),
+            (
+                "<div class='admonition note'><p><b class=title>Look here</b> All of it.</p></div>",
+                "> [!NOTE] Look here\n> All of it.\n",
+            ),
+        ] {
+            assert_eq!(body(callout), expected, "{callout}");
+        }
     }
 
     #[test]
