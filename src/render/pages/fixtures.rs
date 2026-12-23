@@ -1,0 +1,136 @@
+//! Tiny PDFs, assembled by hand so that tests can also build broken ones.
+
+use std::fmt::Write as _;
+
+/// Collects numbered objects and writes them out with a valid xref table.
+pub(super) struct Builder {
+    objects: Vec<Vec<u8>>,
+}
+
+impl Builder {
+    /// Reserves object 1 for the catalog, 2 for the page tree, and 3 for a
+    /// Helvetica font with standard widths.
+    pub fn new() -> Self {
+        let mut widths = String::new();
+        for byte in 32..=126_u8 {
+            let _ = write!(widths, "{} ", helvetica_width(char::from(byte)));
+        }
+        let font = format!(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding \
+             /FirstChar 32 /LastChar 126 /Widths [{widths}] >>"
+        );
+        Self {
+            objects: vec![Vec::new(), Vec::new(), font.into_bytes()],
+        }
+    }
+
+    /// Adds an object and returns its number.
+    pub fn add(&mut self, body: impl Into<Vec<u8>>) -> usize {
+        self.objects.push(body.into());
+        self.objects.len()
+    }
+
+    pub fn add_stream(&mut self, dict: &str, data: &[u8]) -> usize {
+        let mut body = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        body.extend_from_slice(data);
+        body.extend_from_slice(b"\nendstream");
+        self.add(body)
+    }
+
+    /// Adds a page showing `content`, with extra entries such as `/Rotate 90`.
+    pub fn page(&mut self, content: &str, media_box: &str, extra: &str) -> usize {
+        let stream = self.add_stream("", content.as_bytes());
+        let resources = if extra.contains("/Resources") {
+            ""
+        } else {
+            "/Resources << /Font << /F1 3 0 R >> >>"
+        };
+        self.add(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [{media_box}] /Contents {stream} 0 R \
+             {resources} {extra} >>"
+        ))
+    }
+
+    /// Writes the file with the given pages; `catalog` adds catalog entries.
+    pub fn finish(mut self, pages: &[usize], catalog: &str) -> Vec<u8> {
+        let kids: Vec<String> = pages.iter().map(|page| format!("{page} 0 R")).collect();
+        let kids = kids.join(" ");
+        self.objects[0] = format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>").into_bytes();
+        self.objects[1] =
+            format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", pages.len()).into_bytes();
+
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, object) in self.objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+            out.extend_from_slice(object);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        let mut tail = format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1);
+        for offset in &offsets {
+            let _ = writeln!(tail, "{offset:010} 00000 n ");
+        }
+        let _ = write!(
+            tail,
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            offsets.len() + 1
+        );
+        out.extend_from_slice(tail.as_bytes());
+        out
+    }
+}
+
+/// Content that prints `text` at a position, in PDF's bottom-up coordinates.
+pub(super) fn show(x: f32, y: f32, size: f32, text: &str) -> String {
+    let text = text
+        .replace('\\', "\\\\")
+        .replace('(', "\\(")
+        .replace(')', "\\)");
+    format!("BT /F1 {size} Tf {x} {y} Td ({text}) Tj ET\n")
+}
+
+/// Content that prints lines downwards from `top`, 12 points apart, at 10 pt.
+pub(super) fn show_lines(x: f32, top: f32, lines: &[&str]) -> String {
+    let mut y = top;
+    let mut out = String::new();
+    for line in lines {
+        out.push_str(&show(x, y, 10.0, line));
+        y -= 12.0;
+    }
+    out
+}
+
+/// A letter-size document with one page per content string.
+pub(super) fn pages(contents: &[String]) -> Vec<u8> {
+    let mut builder = Builder::new();
+    let pages: Vec<usize> = contents
+        .iter()
+        .map(|content| builder.page(content, "0 0 612 792", ""))
+        .collect();
+    builder.finish(&pages, "")
+}
+
+/// A single page with one line of text near the top.
+pub(super) fn text_page(text: &str) -> Vec<u8> {
+    pages(&[show(72.0, 700.0, 12.0, text)])
+}
+
+fn helvetica_width(ch: char) -> u16 {
+    match ch {
+        'i' | 'j' | 'l' | '\'' => 222,
+        ' ' | '!' | ',' | '.' | '/' | ':' | ';' | 'I' | 'f' | 't' | '[' | ']' | '\\' => 278,
+        '(' | ')' | '-' | 'r' | '`' | '"' | '{' | '}' | '|' => 333,
+        'c' | 'k' | 's' | 'v' | 'x' | 'y' | 'z' | 'J' => 500,
+        'w' | 'C' | 'D' | 'H' | 'N' | 'R' | 'U' => 722,
+        'm' | 'M' => 833,
+        'A' | 'B' | 'E' | 'K' | 'P' | 'S' | 'V' | 'X' | 'Y' | '&' => 667,
+        'F' | 'T' | 'Z' => 611,
+        'G' | 'O' | 'Q' => 778,
+        'W' => 944,
+        '@' => 1015,
+        '%' => 889,
+        _ => 556,
+    }
+}

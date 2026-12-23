@@ -1,0 +1,535 @@
+//! Behavior of [`PagedDocument`] end to end, on small hand-made files.
+
+use super::fixtures::{Builder, pages, show, text_page};
+use super::*;
+
+const LETTER: &str = "0 0 612 792";
+
+fn open(bytes: Vec<u8>) -> PagedDocument {
+    PagedDocument::open(bytes, None).expect("fixture should open")
+}
+
+fn near(actual: f32, expected: f32) -> bool {
+    (actual - expected).abs() < 1.0
+}
+
+const LEFT: [&str; 8] = [
+    "The left column begins the story and",
+    "carries it down the page in lines of a",
+    "roughly even length, as prose set in a",
+    "narrow measure does. Hyphenation is com-",
+    "mon in such columns, and the reader has",
+    "to put the halves together again. When",
+    "the column ends the sentence continues",
+    "at the top of the next one, where it is",
+];
+const RIGHT: [&str; 8] = [
+    "finished without a break. After that the",
+    "right column goes on by itself, and none",
+    "of its words may be mixed into the left",
+    "column even though every line shares its",
+    "baseline with a line on the other side,",
+    "which a naive reader would mix up. Still",
+    "there is nothing more to say, so we just",
+    "fill the space until the column is done.",
+];
+
+fn two_columns() -> String {
+    // Drawn line by line across the gutter, the worst case for reading order.
+    let mut content = show(72.0, 730.0, 18.0, "A Title Across Both Columns");
+    for (row, (left, right)) in (0_u8..).zip(LEFT.iter().zip(RIGHT)) {
+        let y = 690.0 - 12.0 * f32::from(row);
+        content.push_str(&show(72.0, y, 10.0, left));
+        content.push_str(&show(320.0, y, 10.0, right));
+    }
+    content
+}
+
+mod opening {
+    use super::*;
+
+    #[test]
+    fn garbage_and_empty_input_are_damaged() {
+        for bytes in [
+            Vec::new(),
+            b"%PDF-1.7\n".to_vec(),
+            b"not a pdf at all".to_vec(),
+            vec![0xFF; 4_096],
+        ] {
+            let error = PagedDocument::open(bytes, None).err();
+            assert!(
+                matches!(error, Some(SilkprintError::PdfDamaged { .. })),
+                "{error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn truncation_at_any_point_is_an_error_or_a_readable_document() {
+        let full = pages(&[two_columns(), two_columns()]);
+        for end in (0..full.len()).step_by(97) {
+            if let Ok(doc) = PagedDocument::open(full[..end].to_vec(), None) {
+                for page in 0..doc.page_count() {
+                    let _ = doc.text(page);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn passwords_are_asked_for_and_checked() {
+        let locked = locked("open sesame");
+        let error = PagedDocument::open(locked.clone(), None).err();
+        assert!(
+            matches!(error, Some(SilkprintError::PdfPasswordRequired)),
+            "{error:?}"
+        );
+        let error = PagedDocument::open(locked.clone(), Some("guess")).err();
+        assert!(
+            matches!(error, Some(SilkprintError::PdfPasswordIncorrect)),
+            "{error:?}"
+        );
+        let doc = PagedDocument::open(locked, Some("open sesame")).expect("password should fit");
+        assert_eq!(doc.text(0).as_str(), "secret");
+    }
+
+    fn locked(password: &str) -> Vec<u8> {
+        use lopdf::encryption::{EncryptionState, EncryptionVersion, Permissions};
+        let mut doc = lopdf::Document::load_mem(&text_page("secret")).expect("fixture should load");
+        let id = lopdf::Object::string_literal("0123456789abcdef");
+        doc.trailer.set("ID", vec![id.clone(), id]);
+        let state = EncryptionState::try_from(EncryptionVersion::V2 {
+            document: &doc,
+            owner_password: "owner",
+            user_password: password,
+            key_length: 128,
+            permissions: Permissions::all(),
+        })
+        .expect("encryption should be configured");
+        doc.encrypt(&state).expect("fixture should encrypt");
+        let mut out = Vec::new();
+        doc.save_to(&mut out).expect("fixture should save");
+        out
+    }
+
+    #[test]
+    fn metadata_is_decoded() {
+        let mut builder = Builder::new();
+        let page = builder.page("", LETTER, "");
+        let bytes = builder.finish(&[page], "");
+        let mut doc = lopdf::Document::load_mem(&bytes).expect("fixture should load");
+        let mut info = lopdf::Dictionary::new();
+        info.set(
+            "Title",
+            lopdf::Object::string_literal(b"\xFE\xFF\x00\xDC\x00b\x00e\x00r".to_vec()),
+        );
+        info.set("Author", lopdf::Object::string_literal("  "));
+        let info = doc.add_object(info);
+        doc.trailer.set("Info", info);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).expect("fixture should save");
+        let doc = open(bytes);
+        assert_eq!(doc.title(), Some("\u{DC}ber"));
+        assert_eq!(doc.author(), None);
+    }
+
+    #[test]
+    fn documents_are_shared_between_threads() {
+        fn check<T: Clone + Send + Sync + 'static>(_: &T) {}
+        check(&open(text_page("hi")));
+    }
+
+    #[test]
+    fn pages_that_do_not_exist_are_harmless() {
+        let doc = open(text_page("hi"));
+        assert_eq!(doc.page_size(7), (0.0, 0.0));
+        assert!(doc.text(7).is_empty());
+        assert!(doc.links(7).is_empty());
+        assert!(doc.search("hi", usize::MAX).is_empty());
+    }
+}
+
+mod reading {
+    use super::*;
+
+    #[test]
+    fn words_carry_their_position_from_the_top_left() {
+        let doc = open(text_page("Hello wide world"));
+        let text = doc.text(0);
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines.len(), 1);
+        let words: Vec<_> = lines[0].words().collect();
+        assert_eq!(
+            words.iter().map(Word::text).collect::<Vec<_>>(),
+            ["Hello", "wide", "world"]
+        );
+        let first = words[0].rect();
+        assert!(near(first.x0, 72.0), "{first:?}");
+        // Baseline at 700 of 792 points from the bottom, 12 point type.
+        assert!(
+            first.y0 < 92.0 && first.y1 > 92.0 && first.y0 > 78.0,
+            "{first:?}"
+        );
+        assert!(words[1].rect().x0 > first.x1);
+        assert!(near(lines[0].font_size(), 12.0));
+    }
+
+    #[test]
+    fn words_split_on_gaps_when_there_are_no_spaces() {
+        // The second string is placed by coordinates alone.
+        let content = show(72.0, 700.0, 10.0, "no") + &show(86.0, 700.0, 10.0, "spaces");
+        assert_eq!(open(pages(&[content])).text(0).as_str(), "no spaces");
+        // Kerning inside a word is not a gap.
+        let kerned = "BT /F1 10 Tf 72 700 Td [(W) 60 (A) 70 (VE) -40 (S)] TJ ET".to_owned();
+        assert_eq!(open(pages(&[kerned])).text(0).as_str(), "WAVES");
+    }
+
+    #[test]
+    fn letterspaced_text_stays_in_words() {
+        let content = "BT /F1 10 Tf 3 Tc 72 700 Td (WIDE) Tj 45 0 Td (TITLE) Tj ET".to_owned();
+        assert_eq!(open(pages(&[content])).text(0).as_str(), "WIDE TITLE");
+    }
+
+    #[test]
+    fn text_printed_twice_is_read_once() {
+        let bold = show(72.0, 700.0, 10.0, "Bold words") + &show(72.3, 700.0, 10.0, "Bold words");
+        assert_eq!(open(pages(&[bold])).text(0).as_str(), "Bold words");
+    }
+
+    #[test]
+    fn columns_are_read_one_after_the_other() {
+        let doc = open(pages(&[two_columns()]));
+        let text = doc.text(0);
+        let mut expected = vec!["A Title Across Both Columns"];
+        expected.extend(LEFT);
+        expected.extend(RIGHT);
+        assert_eq!(text.as_str().lines().collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn tables_are_read_row_by_row() {
+        let mut content = String::new();
+        let rows = [
+            ("Apples", "12"),
+            ("Pears", "7"),
+            ("Plums", "140"),
+            ("Figs", "3"),
+            ("Dates", "88"),
+        ];
+        for (row, (name, amount)) in (0_u8..).zip(rows) {
+            let y = 700.0 - 14.0 * f32::from(row);
+            content.push_str(&show(72.0, y, 10.0, name));
+            content.push_str(&show(250.0, y, 10.0, amount));
+        }
+        assert_eq!(
+            open(pages(&[content])).text(0).as_str(),
+            "Apples 12\nPears 7\nPlums 140\nFigs 3\nDates 88"
+        );
+    }
+
+    #[test]
+    fn superscripts_join_their_line() {
+        let content = show(72.0, 700.0, 10.0, "x")
+            + &show(77.0, 704.0, 7.0, "2")
+            + &show(83.0, 700.0, 10.0, "is a square")
+            + &show(72.0, 688.0, 10.0, "next line");
+        assert_eq!(
+            open(pages(&[content])).text(0).as_str(),
+            "x2 is a square\nnext line"
+        );
+    }
+
+    #[test]
+    fn rotated_pages_read_like_upright_ones() {
+        for (rotate, size) in [
+            (0, (612.0, 792.0)),
+            (90, (792.0, 612.0)),
+            (180, (612.0, 792.0)),
+            (270, (792.0, 612.0)),
+        ] {
+            let mut builder = Builder::new();
+            // The content is turned the other way, so it ends up level.
+            let turned = match rotate {
+                90 => "0 1 -1 0 612 0 cm ",
+                180 => "-1 0 0 -1 612 792 cm ",
+                270 => "0 -1 1 0 0 792 cm ",
+                _ => "",
+            };
+            let height = size.1;
+            let content = format!("{turned}{}", show(50.0, height - 100.0, 12.0, "level text"));
+            let page = builder.page(&content, LETTER, &format!("/Rotate {rotate}"));
+            let doc = open(builder.finish(&[page], ""));
+            assert_eq!(doc.page_size(0), size, "rotated by {rotate}");
+            let text = doc.text(0);
+            assert_eq!(text.as_str(), "level text", "rotated by {rotate}");
+            let rect = text
+                .lines()
+                .next()
+                .map(|line| line.rect())
+                .unwrap_or_default();
+            assert!(near(rect.x0, 50.0), "rotated by {rotate}: {rect:?}");
+            assert!(
+                rect.y0 < 100.0 && rect.y1 > 100.0,
+                "rotated by {rotate}: {rect:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sideways_text_is_read_along_its_own_direction() {
+        let content = show(72.0, 700.0, 10.0, "upright body text comes first")
+            + "BT /F1 10 Tf 0 1 -1 0 40 200 Tm (margin note) Tj ET\n";
+        let doc = open(pages(&[content]));
+        assert_eq!(
+            doc.text(0).as_str(),
+            "upright body text comes first\nmargin note"
+        );
+        let text = doc.text(0);
+        let note = text
+            .lines()
+            .nth(1)
+            .map(|line| line.rect())
+            .unwrap_or_default();
+        assert!(note.height() > note.width() * 3.0, "{note:?}");
+        assert!(near(note.y1, 592.0), "{note:?}");
+    }
+
+    #[test]
+    fn the_crop_box_is_the_page() {
+        let mut builder = Builder::new();
+        let content = show(110.0, 650.0, 10.0, "inside") + &show(10.0, 10.0, 10.0, "outside");
+        let page = builder.page(&content, LETTER, "/CropBox [100 100 500 700]");
+        let doc = open(builder.finish(&[page], ""));
+        assert_eq!(doc.page_size(0), (400.0, 600.0));
+        assert_eq!(doc.text(0).as_str(), "inside");
+        let rect = doc.search("inside", 0)[0].rects[0];
+        assert!(
+            near(rect.x0, 10.0) && rect.y1 > 50.0 && rect.y0 < 50.0,
+            "{rect:?}"
+        );
+    }
+
+    #[test]
+    fn invisible_text_over_a_scan_is_readable() {
+        let content = "BT 3 Tr /F1 10 Tf 72 700 Td (recognized words) Tj ET".to_owned();
+        assert_eq!(open(pages(&[content])).text(0).as_str(), "recognized words");
+    }
+}
+
+mod searching {
+    use super::*;
+
+    fn count(doc: &PagedDocument, query: &str) -> usize {
+        doc.search(query, 0).len()
+    }
+
+    #[test]
+    fn case_matters_only_when_typed() {
+        let doc = open(text_page("Rust rust RUST trust"));
+        assert_eq!(count(&doc, "rust"), 4);
+        assert_eq!(count(&doc, "Rust"), 1);
+        assert_eq!(count(&doc, "RUST"), 1);
+        assert_eq!(count(&doc, "  "), 0);
+        assert_eq!(count(&doc, ""), 0);
+        assert_eq!(count(&doc, "corrosion"), 0);
+    }
+
+    #[test]
+    fn matches_cross_lines_and_hyphens() {
+        let doc = open(pages(&[two_columns()]));
+        // Broken by a hyphen at the end of a line.
+        let hits = doc.search("common in", 0);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].rects.len(), 2, "one box per line: {hits:?}");
+        assert!(hits[0].rects[0].y1 < hits[0].rects[1].y1);
+        // The hyphen can be typed too.
+        assert_eq!(count(&doc, "com-mon"), 1);
+        // Broken by a plain line end.
+        assert_eq!(count(&doc, "story and carries"), 1);
+        // From the bottom of one column to the top of the next.
+        let hits = doc.search("where it is finished", 0);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].rects[1].x0 > hits[0].rects[0].x1);
+        assert!(hits[0].rects[1].y0 < hits[0].rects[0].y0);
+    }
+
+    #[test]
+    fn matches_do_not_overlap() {
+        assert_eq!(count(&open(text_page("aaaa")), "aa"), 2);
+    }
+
+    #[test]
+    fn a_match_covers_just_its_letters() {
+        let doc = open(text_page("say hello there"));
+        let text = doc.text(0);
+        let word = text
+            .lines()
+            .flat_map(|line| line.words())
+            .find(|word| word.text() == "hello")
+            .map(|word| word.rect())
+            .unwrap_or_default();
+        assert_eq!(doc.search("hello", 0)[0].rects, [word]);
+        let part = doc.search("ell", 0)[0].rects[0];
+        assert!(part.x0 > word.x0 && part.x1 < word.x1);
+    }
+}
+
+mod selecting {
+    use super::*;
+
+    #[test]
+    fn a_drag_follows_one_column() {
+        let doc = open(pages(&[two_columns()]));
+        let from = doc.search("mon in", 0)[0].rects[0];
+        let to = doc.search("again", 0)[0].rects[0];
+        let middle = |rect: Rect| f32::midpoint(rect.y0, rect.y1);
+        let start = Point::new(from.x0, middle(from));
+        let end = Point::new(to.x1 + 0.5, middle(to));
+        let expected = "mon in such columns, and the reader has to put the halves together again";
+        assert_eq!(doc.text_in(0, start, end), expected);
+        // Dragging upwards selects the same text.
+        assert_eq!(doc.text_in(0, end, start), expected);
+        assert_eq!(doc.select(0, start, end).rects.len(), 2);
+    }
+
+    #[test]
+    fn selected_text_is_joined_into_prose() {
+        let doc = open(pages(&[two_columns()]));
+        let all = doc.text_in(0, Point::new(0.0, 80.0), Point::new(612.0, 792.0));
+        assert!(
+            all.contains("Hyphenation is common in such columns"),
+            "{all}"
+        );
+        assert!(
+            all.contains("where it is finished without a break"),
+            "{all}"
+        );
+    }
+
+    #[test]
+    fn a_click_selects_nothing() {
+        let doc = open(text_page("some text"));
+        let point = Point::new(80.0, 90.0);
+        assert_eq!(doc.select(0, point, point), Selection::default());
+        assert_eq!(
+            open(pages(&[String::new()])).text_in(0, point, Point::default()),
+            ""
+        );
+    }
+}
+
+mod navigating {
+    use super::*;
+
+    /// Three pages, an outline using every way to name a destination, and links.
+    fn linked() -> PagedDocument {
+        let mut builder = Builder::new();
+        let far = builder.page("", LETTER, "");
+        let annotations = format!(
+            "/Annots [\
+             << /Subtype /Link /Rect [72 700 172 712] /A << /S /URI /URI (https://example.com/a_b) >> >>\
+             << /Subtype /Link /Rect [72 600 300 650] /Dest [{far} 0 R /XYZ 0 392 0]\
+                /QuadPoints [200 650 300 650 200 638 300 638 72 632 150 632 72 620 150 620] >>\
+             << /Subtype /Link /Rect [72 500 172 512] /Dest (chapter) >>\
+             << /Subtype /Link /Rect [72 400 172 412] /Dest (nowhere) >>\
+             << /Subtype /Text /Rect [0 0 10 10] >>]"
+        );
+        let first = builder.page("", LETTER, &annotations);
+        let turned = builder.page("", LETTER, "/Rotate 90");
+        let tree = builder.add(format!(
+            "<< /Names [(chapter) << /D [{turned} 0 R /XYZ 100 500 0] >>] >>"
+        ));
+        let root = builder.add(Vec::new());
+        // Items are numbered from `root` on, in order.
+        let item = |offset: usize| root + offset;
+        builder.add(format!(
+            "<< /Title (Part) /First {} 0 R /Next {} 0 R >>",
+            item(2),
+            item(3)
+        ));
+        builder.add("<< /Title <FEFF00C40062> /Dest (chapter) >>");
+        builder.add(format!(
+            "<< /Title (Flat name) /A << /S /GoTo /D /old >> /Next {} 0 R >>",
+            item(4)
+        ));
+        builder.add(format!(
+            "<< /Title (Loop) /Dest [2 /Fit] /Next {} 0 R >>",
+            item(1)
+        ));
+        let catalog = format!(
+            "/Outlines << /First {} 0 R >> /Names << /Dests << /Kids [{tree} 0 R] >> >> \
+             /Dests << /old [{far} 0 R /FitH 692] >>",
+            item(1)
+        );
+        open(builder.finish(&[first, far, turned], &catalog))
+    }
+
+    #[test]
+    fn the_outline_resolves_every_kind_of_destination() {
+        let doc = linked();
+        let entry = |title: &str, level, page, y| OutlineEntry {
+            title: title.to_owned(),
+            level,
+            page,
+            y,
+        };
+        assert_eq!(
+            doc.outline(),
+            [
+                // A part without a destination leads to its first chapter. On
+                // the turned page, distance from the top is distance along x.
+                entry("Part", 0, 2, Some(100.0)),
+                entry("\u{C4}b", 1, 2, Some(100.0)),
+                entry("Flat name", 0, 1, Some(100.0)),
+                // Its /Next points back to the start, which ends the walk.
+                entry("Loop", 0, 2, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn links_lead_to_addresses_and_pages() {
+        let links = linked().links(0);
+        assert_eq!(
+            links[0],
+            Link {
+                rect: Rect::new(72.0, 80.0, 172.0, 92.0),
+                target: LinkTarget::Url("https://example.com/a_b".to_owned()),
+            }
+        );
+        // One box for each line of a wrapped link.
+        let wrapped = LinkTarget::Page {
+            page: 1,
+            y: Some(400.0),
+        };
+        assert_eq!(links[1].rect, Rect::new(200.0, 142.0, 300.0, 154.0));
+        assert_eq!(links[2].rect, Rect::new(72.0, 160.0, 150.0, 172.0));
+        assert_eq!((&links[1].target, &links[2].target), (&wrapped, &wrapped));
+        assert_eq!(
+            links[3].target,
+            LinkTarget::Page {
+                page: 2,
+                y: Some(100.0)
+            }
+        );
+        assert_eq!(
+            links.len(),
+            4,
+            "dead links and other annotations are left out"
+        );
+    }
+
+    #[test]
+    fn a_name_tree_that_contains_itself_ends() {
+        let mut builder = Builder::new();
+        let page = builder.page(
+            "",
+            LETTER,
+            "/Annots [<< /Subtype /Link /Rect [0 0 9 9] /Dest (x) >>]",
+        );
+        let node = builder.add(Vec::new());
+        builder.add(format!("<< /Kids [{node} 0 R {} 0 R] >>", node + 1));
+        let catalog = format!("/Names << /Dests {} 0 R >>", node + 1);
+        assert!(open(builder.finish(&[page], &catalog)).links(0).is_empty());
+    }
+}

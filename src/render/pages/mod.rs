@@ -1,0 +1,344 @@
+//! Reads PDFs: positioned text, search and navigation.
+//!
+//! [`PagedDocument`] is the whole interface. It knows nothing about terminals
+//! and can be shared freely between threads. All coordinates are points (1/72
+//! inch) from the top-left corner of the page, after rotation and cropping.
+//!
+//! PDFs are untrusted. Interpretation happens on worker threads that survive
+//! panics and are abandoned when they run too long, and pages with absurdly
+//! large images are refused up front. What cannot be bounded from here is the
+//! memory a compressed stream takes to unpack: the decoder has no limit, so a
+//! decompression bomb has to be stopped from outside the process.
+
+#[cfg(test)]
+mod fixtures;
+mod geometry;
+mod guard;
+mod layout;
+mod prose;
+mod scan;
+mod structure;
+#[cfg(test)]
+mod tests;
+mod text;
+mod worker;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError};
+
+use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
+
+use crate::error::SilkprintError;
+
+pub use geometry::{Point, Rect};
+pub use structure::{Link, LinkTarget, OutlineEntry};
+pub use text::{Line, Match, PageText, Selection, Word};
+pub use worker::shield_panic_hook;
+
+use guard::Refusal;
+use scan::ImageArea;
+use structure::Destinations;
+use worker::{Failure, Pool};
+
+/// Characters of page text kept in memory, about 150 MB worth. Three thousand
+/// dense pages fit; beyond that the least recently used are scanned again.
+const TEXT_BUDGET: usize = 8_000_000;
+
+/// An open PDF. Clones share everything, caches included.
+#[derive(Clone)]
+pub struct PagedDocument(Arc<Inner>);
+
+struct Inner {
+    pool: Pool,
+    sizes: Vec<(f32, f32)>,
+    title: Option<String>,
+    author: Option<String>,
+    destinations: OnceLock<Arc<Destinations>>,
+    outline: OnceLock<Vec<OutlineEntry>>,
+    links: Vec<OnceLock<Arc<[Link]>>>,
+    contents: Mutex<ContentCache>,
+}
+
+/// What a scan found out about a page.
+struct Contents {
+    text: Arc<PageText>,
+    images: Vec<ImageArea>,
+    refusal: Option<Refusal>,
+}
+
+impl PagedDocument {
+    /// Opens a PDF held in memory. The bytes are shared, not copied, so asking
+    /// again with a password after [`SilkprintError::PdfPasswordRequired`]
+    /// costs nothing but an `Arc` clone.
+    pub fn open(
+        bytes: impl Into<Arc<Vec<u8>>>,
+        password: Option<&str>,
+    ) -> Result<Self, SilkprintError> {
+        static SHIELD: Once = Once::new();
+        SHIELD.call_once(shield_panic_hook);
+
+        let bytes = bytes.into();
+        let has_password = password.is_some();
+        let password = password.unwrap_or_default().to_owned();
+        let damaged = |details: &str| SilkprintError::PdfDamaged {
+            details: details.to_owned(),
+        };
+
+        let opened = worker::run_once(guard::OPEN_LIMIT, move || {
+            Pdf::new_with_password(bytes, &password).map(|pdf| {
+                let sizes: Vec<(f32, f32)> = pdf
+                    .pages()
+                    .iter()
+                    .map(hayro::hayro_syntax::page::Page::render_dimensions)
+                    .collect();
+                let text = |bytes: &Option<Box<[u8]>>| {
+                    bytes
+                        .as_deref()
+                        .map(structure::decode_text)
+                        .filter(|text| !text.is_empty())
+                };
+                let title = text(&pdf.metadata().title);
+                let author = text(&pdf.metadata().author);
+                (pdf, sizes, title, author)
+            })
+        });
+        let (pdf, sizes, title, author) = match opened {
+            Ok(Ok(parts)) => parts,
+            Ok(Err(LoadPdfError::Invalid)) => {
+                return Err(damaged("It has no readable document structure"));
+            }
+            Ok(Err(LoadPdfError::Decryption(DecryptionError::PasswordProtected))) => {
+                return Err(if has_password {
+                    SilkprintError::PdfPasswordIncorrect
+                } else {
+                    SilkprintError::PdfPasswordRequired
+                });
+            }
+            Ok(Err(LoadPdfError::Decryption(_))) => return Err(SilkprintError::PdfEncryption),
+            Err(Failure::TimedOut) => return Err(damaged("It took too long to open")),
+            Err(Failure::Panicked | Failure::Unresponsive) => {
+                return Err(damaged("Its structure could not be parsed"));
+            }
+        };
+        if sizes.is_empty() {
+            return Err(damaged("It has no pages"));
+        }
+
+        Ok(Self(Arc::new(Inner {
+            pool: Pool::new(Arc::new(pdf)),
+            title,
+            author,
+            destinations: OnceLock::new(),
+            outline: OnceLock::new(),
+            links: sizes.iter().map(|_| OnceLock::new()).collect(),
+            contents: Mutex::default(),
+            sizes,
+        })))
+    }
+
+    /// At least 1.
+    pub fn page_count(&self) -> usize {
+        self.0.sizes.len()
+    }
+
+    /// Width and height in points; zero for a page that does not exist.
+    pub fn page_size(&self, page: usize) -> (f32, f32) {
+        self.0.sizes.get(page).copied().unwrap_or_default()
+    }
+
+    pub fn title(&self) -> Option<&str> {
+        self.0.title.as_deref()
+    }
+
+    pub fn author(&self) -> Option<&str> {
+        self.0.author.as_deref()
+    }
+
+    /// The table of contents, in document order.
+    pub fn outline(&self) -> &[OutlineEntry] {
+        self.0.outline.get_or_init(|| {
+            let destinations = self.destinations();
+            self.0
+                .pool
+                .run(guard::PAGE_LIMIT, move |engine| {
+                    structure::outline(engine.pdf, &destinations)
+                })
+                .unwrap_or_else(|failure| {
+                    tracing::warn!(?failure, "could not read the outline");
+                    Vec::new()
+                })
+        })
+    }
+
+    /// Clickable areas on a page. A link that wraps has one entry per line.
+    pub fn links(&self, page: usize) -> Arc<[Link]> {
+        let Some(slot) = self.0.links.get(page) else {
+            return Arc::default();
+        };
+        let links = slot.get_or_init(|| {
+            let destinations = self.destinations();
+            self.0
+                .pool
+                .run(guard::PAGE_LIMIT, move |engine| {
+                    engine
+                        .pdf
+                        .pages()
+                        .get(page)
+                        .map(|raw| structure::links(engine.pdf, raw, &destinations))
+                        .unwrap_or_default()
+                })
+                .unwrap_or_else(|failure| {
+                    tracing::warn!(page = page + 1, ?failure, "could not read links");
+                    Vec::new()
+                })
+                .into()
+        });
+        Arc::clone(links)
+    }
+
+    /// The words on a page. Empty for scans without a text layer, and for
+    /// pages too broken to read.
+    pub fn text(&self, page: usize) -> Arc<PageText> {
+        self.contents(page).map_or_else(
+            |error| {
+                tracing::warn!(%error, "could not read page text");
+                Arc::default()
+            },
+            |contents| Arc::clone(&contents.text),
+        )
+    }
+
+    /// Finds `query` on a page, ignoring case unless it contains an uppercase
+    /// letter. Line breaks count as spaces, and hyphenated words are found
+    /// whole.
+    pub fn search(&self, query: &str, page: usize) -> Vec<Match> {
+        self.text(page).search(query)
+    }
+
+    /// The text between two points, as dragged out with a mouse, along with
+    /// the boxes to highlight. Follows the reading order, so a drag down one
+    /// column leaves the other alone.
+    pub fn select(&self, page: usize, from: Point, to: Point) -> Selection {
+        self.text(page).select(from, to)
+    }
+
+    /// The text between two points; see [`Self::select`].
+    pub fn text_in(&self, page: usize, from: Point, to: Point) -> String {
+        self.select(page, from, to).text
+    }
+
+    fn destinations(&self) -> Arc<Destinations> {
+        let destinations = self.0.destinations.get_or_init(|| {
+            Arc::new(
+                self.0
+                    .pool
+                    .run(guard::PAGE_LIMIT, |engine| Destinations::read(engine.pdf))
+                    .unwrap_or_else(|failure| {
+                        tracing::warn!(?failure, "could not read named destinations");
+                        Destinations::default()
+                    }),
+            )
+        });
+        Arc::clone(destinations)
+    }
+
+    fn contents(&self, page: usize) -> Result<Arc<Contents>, SilkprintError> {
+        if page >= self.page_count() {
+            return Err(page_error(page, "the document ends before it".to_owned()));
+        }
+        if let Some(contents) = self.cache(|cache| cache.get(page)) {
+            return Ok(contents);
+        }
+        let scanned = self.0.pool.run(guard::PAGE_LIMIT, move |engine| {
+            let raw = engine.pdf.pages().get(page)?;
+            let scan = scan::scan_page(engine, raw);
+            Some(Contents {
+                text: Arc::new(PageText::new(&layout::arrange(&scan.chars, &scan.faces))),
+                images: scan.images,
+                refusal: scan.refusal,
+            })
+        });
+        let contents = match scanned {
+            Ok(Some(contents)) => contents,
+            // A page that broke the scan is remembered as such: trying again
+            // would only lose another worker.
+            Ok(None) | Err(Failure::Panicked | Failure::TimedOut) => Contents {
+                text: Arc::default(),
+                images: Vec::new(),
+                refusal: Some(Refusal("content too broken to interpret".to_owned())),
+            },
+            Err(failure @ Failure::Unresponsive) => return Err(page_failure(page, failure)),
+        };
+        let contents = Arc::new(contents);
+        self.cache(|cache| cache.insert(page, Arc::clone(&contents)));
+        Ok(contents)
+    }
+
+    fn cache<T>(&self, access: impl FnOnce(&mut ContentCache) -> T) -> T {
+        access(
+            &mut self
+                .0
+                .contents
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    }
+}
+
+fn page_error(page: usize, reason: String) -> SilkprintError {
+    SilkprintError::PdfPage {
+        page: page.saturating_add(1),
+        reason,
+    }
+}
+
+fn page_failure(page: usize, failure: Failure) -> SilkprintError {
+    page_error(
+        page,
+        match failure {
+            Failure::Panicked => "its content is malformed",
+            Failure::TimedOut => "it takes too long to draw",
+            Failure::Unresponsive => "too many other pages are stuck",
+        }
+        .to_owned(),
+    )
+}
+
+/// Page contents, evicted least recently used first once they hold more than
+/// [`TEXT_BUDGET`] characters.
+#[derive(Default)]
+struct ContentCache {
+    pages: HashMap<usize, (Arc<Contents>, u64)>,
+    chars: usize,
+    clock: u64,
+}
+
+impl ContentCache {
+    fn get(&mut self, page: usize) -> Option<Arc<Contents>> {
+        self.clock += 1;
+        let (contents, used) = self.pages.get_mut(&page)?;
+        *used = self.clock;
+        Some(Arc::clone(contents))
+    }
+
+    fn insert(&mut self, page: usize, contents: Arc<Contents>) {
+        self.clock += 1;
+        self.chars += contents.text.char_count();
+        if let Some((replaced, _)) = self.pages.insert(page, (contents, self.clock)) {
+            self.chars -= replaced.text.char_count();
+        }
+        while self.chars > TEXT_BUDGET && self.pages.len() > 1 {
+            let Some(oldest) = self
+                .pages
+                .iter()
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(page, _)| *page)
+            else {
+                break;
+            };
+            if let Some((evicted, _)) = self.pages.remove(&oldest) {
+                self.chars -= evicted.text.char_count();
+            }
+        }
+    }
+}

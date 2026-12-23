@@ -13,6 +13,8 @@ pub mod markdown;
 mod math;
 pub mod mermaid;
 pub mod origin;
+#[cfg(feature = "pdf-read")]
+pub mod pages;
 mod panics;
 pub(crate) mod paths;
 pub mod preamble;

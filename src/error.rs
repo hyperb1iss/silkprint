@@ -96,6 +96,30 @@ pub enum SilkprintError {
     #[diagnostic(code(silkprint::remote), help("{message}"))]
     RemoteFetch { url: String, message: String },
 
+    #[error("This PDF is protected by a password")]
+    #[diagnostic(code(silkprint::pdf::password_required))]
+    PdfPasswordRequired,
+
+    #[error("The password does not open this PDF")]
+    #[diagnostic(code(silkprint::pdf::password_incorrect))]
+    PdfPasswordIncorrect,
+
+    #[error("This PDF is damaged")]
+    #[diagnostic(code(silkprint::pdf::damaged), help("{details}"))]
+    PdfDamaged { details: String },
+
+    #[error("This PDF uses an encryption scheme SilkPrint cannot read")]
+    #[diagnostic(code(silkprint::pdf::encryption))]
+    PdfEncryption,
+
+    #[error("Cannot draw page {page}: {reason}")]
+    #[diagnostic(code(silkprint::pdf::page))]
+    PdfPage {
+        /// Page number as people count, starting at 1.
+        page: usize,
+        reason: String,
+    },
+
     #[error("Failed to write output: {path}")]
     OutputWrite {
         path: String,
