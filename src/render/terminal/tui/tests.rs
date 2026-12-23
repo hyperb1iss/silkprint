@@ -1058,6 +1058,28 @@ fn a_diagram_that_cannot_be_drawn_says_why() {
 }
 
 #[test]
+fn a_page_keeps_still_while_its_colors_change() {
+    let body = format!(
+        "```mermaid\nflowchart LR\n  A --> B\n```\n\n$$x^2$$\n\n{}",
+        long_document(30)
+    );
+    let mut reader = Reader::with(opened(&body), settings(), Some(kitty()));
+    reader.wait_until("the figures", |reader| {
+        !reader.app.figures.busy() && reader.app.tab().layout.figures.len() > 1
+    });
+    let lines = reader.app.tab().layout.lines.len();
+    let figures = reader.app.tab().layout.figures.len();
+    reader.press("t");
+    for _ in 0..5 {
+        reader.press("down");
+        assert_eq!(reader.app.tab().layout.figures.len(), figures);
+        assert_eq!(reader.app.tab().layout.lines.len(), lines);
+    }
+    reader.wait_until("new figures", |reader| !reader.app.figures.busy());
+    assert_eq!(reader.app.tab().layout.lines.len(), lines);
+}
+
+#[test]
 fn titles_with_links_or_on_a_tinted_background_stay_text() {
     let body = "# See [docs](https://example.com)\n\n> [!NOTE]\n> # Inside\n";
     let reader = Reader::with(opened(body), settings(), Some(kitty()));

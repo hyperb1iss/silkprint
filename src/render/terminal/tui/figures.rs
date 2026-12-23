@@ -187,6 +187,18 @@ impl FigureContext {
         hasher.finish()
     }
 
+    /// What stays the same when the figure is drawn again: in other colors, or
+    /// from a file that was edited.
+    fn identity(&self, source: &FigureSource) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        let document = self.cuttings.as_ref().map(|cuttings| cuttings.id);
+        (source, &self.base_dir, document, self.cell).hash(&mut hasher);
+        if let FigureSource::Image { src, .. } = source {
+            self.assets.fingerprint(src).hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
     /// Pixels, or why there are none if that's worth telling the reader.
     fn load(&self, source: &FigureSource) -> Result<(DynamicImage, Kind), Option<String>> {
         let image = match source {
@@ -231,7 +243,8 @@ enum Kind {
 }
 
 enum Pixels {
-    Loading,
+    /// On their way, for the figure with this identity.
+    Loading(u64),
     Failed(Option<String>),
     Ready {
         image: Arc<DynamicImage>,
@@ -324,6 +337,10 @@ pub(super) struct FigureStore {
     shared: Arc<Shared>,
     done: Receiver<Done>,
     pixels: HashMap<FigureKey, Pixels>,
+    /// How large each figure last came out and what kind it was, by identity.
+    /// Layout goes by this until it's drawn again, so that a page keeps still
+    /// when its colors change.
+    outlines: HashMap<u64, ((u32, u32), Kind)>,
     encoded: HashMap<Slot, Option<Picture>>,
     /// Encoded slots, least recently drawn first.
     recency: VecDeque<Slot>,
@@ -348,6 +365,7 @@ impl FigureStore {
             shared,
             done,
             pixels: HashMap::new(),
+            outlines: HashMap::new(),
             encoded: HashMap::new(),
             recency: VecDeque::new(),
             latest: HashMap::new(),
@@ -391,7 +409,8 @@ impl FigureStore {
             if self.pixels.contains_key(&key) {
                 continue;
             }
-            self.pixels.insert(key, Pixels::Loading);
+            let identity = context.identity(&source);
+            self.pixels.insert(key, Pixels::Loading(identity));
             let job = Job::Load(key, source, Arc::clone(context));
             self.shared.with(|queue| queue.loads.push_back(job));
         }
@@ -484,6 +503,16 @@ impl FigureStore {
                 let title = matches!(image, Ok((_, Kind::Title)));
                 progress.layout |= !sheet && !title && !matches!(image, Err(None));
                 progress.paint |= sheet || image.is_ok();
+                if let Some(Pixels::Loading(identity)) = self.pixels.get(&key) {
+                    match &image {
+                        Ok((_, Kind::Title | Kind::Sheet)) => None,
+                        Ok((image, kind)) => {
+                            let outline = (image.dimensions(), *kind);
+                            self.outlines.insert(*identity, outline)
+                        }
+                        Err(_) => self.outlines.remove(identity),
+                    };
+                }
                 let pixels = match image {
                     Ok((image, kind)) => Pixels::Ready {
                         image: Arc::new(image),
@@ -542,7 +571,7 @@ impl FigureStore {
     pub(super) fn loading(&self) -> bool {
         self.pixels
             .values()
-            .any(|pixels| matches!(pixels, Pixels::Loading))
+            .any(|pixels| matches!(pixels, Pixels::Loading(_)))
     }
 
     /// Whether any worker still owes a result.
@@ -686,27 +715,29 @@ impl FigureSizes for Sizes<'_> {
                 .map(|title| (title.cols, title.rows));
         }
         let key = self.context.key(source);
-        match self.store.pixels.get(&key) {
-            Some(Pixels::Ready { image, kind, .. }) => {
-                let cell = self.context.cell;
-                let max_cols = u32::try_from(max_cols).unwrap_or(u32::MAX);
-                // Photos should fit on screen whole; diagrams stay readable
-                // and scroll instead.
-                let (pixels, max_rows) = match source {
-                    FigureSource::Image { size, .. } => (
-                        wished(image.dimensions(), *kind, *size, cell, max_cols),
-                        u32::from(self.max_rows).clamp(1, MAX_ROWS),
-                    ),
-                    _ => (image.dimensions(), MAX_ROWS),
-                };
-                Some(fit(pixels, cell, max_cols, max_rows).0)
+        let (dimensions, kind) = match self.store.pixels.get(&key) {
+            Some(Pixels::Ready { image, kind, .. }) => (image.dimensions(), *kind),
+            Some(Pixels::Failed(_)) => return None,
+            waiting => {
+                if waiting.is_none() {
+                    self.missing.borrow_mut().push((key, source.clone()));
+                }
+                let identity = self.context.identity(source);
+                *self.store.outlines.get(&identity)?
             }
-            Some(_) => None,
-            None => {
-                self.missing.borrow_mut().push((key, source.clone()));
-                None
-            }
-        }
+        };
+        let cell = self.context.cell;
+        let max_cols = u32::try_from(max_cols).unwrap_or(u32::MAX);
+        // Photos should fit on screen whole; diagrams stay readable and scroll
+        // instead.
+        let (pixels, max_rows) = match source {
+            FigureSource::Image { size, .. } => (
+                wished(dimensions, kind, *size, cell, max_cols),
+                u32::from(self.max_rows).clamp(1, MAX_ROWS),
+            ),
+            _ => (dimensions, MAX_ROWS),
+        };
+        Some(fit(pixels, cell, max_cols, max_rows).0)
     }
 
     fn problem(&self, source: &FigureSource) -> Option<&str> {
