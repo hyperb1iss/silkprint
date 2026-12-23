@@ -31,6 +31,8 @@ impl<'a> Grid<'a> {
     /// The rows of `table` that have any cells. A table in a cell brings its
     /// rows itself.
     pub(crate) fn read(table: NodeRef<'a, Node>) -> Self {
+        // Rows with the number of the first row after their section. Those
+        // without cells count until everything has its place.
         let mut rows = Vec::new();
         let mut has_header = false;
         for section in std::iter::once(table).chain(table.children()) {
@@ -38,18 +40,17 @@ impl<'a> Grid<'a> {
             if !is_head && !matches!(name(section), "table" | "tbody" | "tfoot") {
                 continue;
             }
-            for row in section.children().filter(|row| name(*row) == "tr") {
+            let in_section = section.children().filter(|row| name(*row) == "tr");
+            let end = rows.len() + in_section.clone().count();
+            for row in in_section {
                 let cells: Vec<_> = row
                     .children()
                     .filter(|cell| matches!(name(*cell), "td" | "th"))
                     .collect();
-                if cells.is_empty() {
-                    continue;
-                }
-                if rows.is_empty() {
+                if !cells.is_empty() && rows.iter().all(|(row, _): &(Vec<_>, _)| row.is_empty()) {
                     has_header = is_head || cells.iter().all(|cell| name(*cell) == "th");
                 }
-                rows.push(cells);
+                rows.push((cells, end));
             }
         }
         let rows = place(rows);
@@ -81,12 +82,11 @@ fn name(node: NodeRef<'_, Node>) -> &str {
     node.value().as_element().map_or("", |el| el.name())
 }
 
-fn place(rows: Vec<Vec<NodeRef<'_, Node>>>) -> Vec<Vec<Cell<'_>>> {
-    let count = rows.len();
+fn place(rows: Vec<(Vec<NodeRef<'_, Node>>, usize)>) -> Vec<Vec<Cell<'_>>> {
     // The first row that is free again in each column.
     let mut free: Vec<usize> = Vec::new();
-    let mut placed: Vec<Vec<Cell<'_>>> = Vec::with_capacity(count);
-    for (y, row) in rows.into_iter().enumerate() {
+    let mut placed: Vec<Vec<Cell<'_>>> = Vec::with_capacity(rows.len());
+    for (y, (row, section_end)) in rows.into_iter().enumerate() {
         let is_free = |free: &[usize], column: usize| free.get(column).is_none_or(|row| *row <= y);
         let mut column = 0;
         let mut line = Vec::with_capacity(row.len());
@@ -96,18 +96,22 @@ fn place(rows: Vec<Vec<NodeRef<'_, Node>>>) -> Vec<Vec<Cell<'_>>> {
             }
             let span = |name: &str| {
                 let value = node.value().as_element().and_then(|el| el.attr(name));
-                let value = value.and_then(|value| value.trim().parse().ok());
-                value.unwrap_or(1).clamp(1, MAX_SPAN)
+                let value = value.and_then(|value| value.trim().parse::<usize>().ok());
+                value.unwrap_or(1).min(MAX_SPAN)
             };
             let wanted = if column < MAX_COVERED {
-                span("colspan")
+                span("colspan").max(1)
             } else {
                 1
             };
             let columns = (0..wanted)
                 .take_while(|offset| is_free(&free, column + offset))
                 .count();
-            let rows = span("rowspan").min(count - y);
+            // None of the sections of a table reaches into the next one.
+            let rows = match span("rowspan") {
+                0 => section_end - y,
+                rows => rows.min(section_end - y),
+            };
             if free.len() < column + columns {
                 free.resize(column + columns, 0);
             }
@@ -123,7 +127,22 @@ fn place(rows: Vec<Vec<NodeRef<'_, Node>>>) -> Vec<Vec<Cell<'_>>> {
         placed.push(line);
     }
 
-    // Only columns that a cell begins in can be told apart.
+    // The same goes for rows as for columns: only those that a cell begins in
+    // can be told apart.
+    let mut above = 0;
+    let filled: Vec<usize> = std::iter::once(0)
+        .chain(placed.iter().map(|row| {
+            above += usize::from(!row.is_empty());
+            above
+        }))
+        .collect();
+    for (y, row) in placed.iter_mut().enumerate() {
+        for cell in row {
+            cell.rows = filled[y + cell.rows] - filled[y];
+        }
+    }
+    placed.retain(|row| !row.is_empty());
+
     let mut starts: Vec<usize> = placed.iter().flatten().map(|cell| cell.column).collect();
     starts.sort_unstable();
     starts.dedup();
@@ -192,6 +211,28 @@ mod tests {
         assert_eq!(placed(html), ["a@0/2", "b@1"]);
         let html = "<table><tr><td colspan=100%>a<td colspan=-1>b<td colspan=0>c</table>";
         assert_eq!(placed(html), ["a@0 b@1 c@2"]);
+    }
+
+    #[test]
+    fn spans_end_with_their_section() {
+        for rows in ["2", "0", "9"] {
+            let html = format!(
+                "<table><thead><tr><th rowspan={rows}>name<th>size\
+                 <tbody><tr><td>a<td rowspan={rows}>10<tr><td>b<tfoot><tr><td>c<td>30</table>"
+            );
+            let placed = placed(&html);
+            assert_eq!(placed, ["name@0 size@1", "a@0 10@1/2", "b@0", "c@0 30@1"]);
+        }
+    }
+
+    #[test]
+    fn rows_without_cells_end_spans_as_well() {
+        let html = "<table><tr></tr><tr><th>name<th>size<tr><td rowspan=2>a<td rowspan=2>10\
+            <tr></tr><tr><td rowspan=3>b<td>20<tr></tr><tr><td>30</table>";
+        assert_eq!(
+            placed(html),
+            ["name@0 size@1", "a@0 10@1", "b@0/2 20@1", "30@1"]
+        );
     }
 
     #[test]
