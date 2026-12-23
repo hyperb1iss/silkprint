@@ -466,3 +466,23 @@ fn levenshtein_distance(a: &str, b: &str) -> usize {
 
     dp[m][n]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn built_in_themes_warn_about_nothing() {
+        for theme in builtin::list_themes() {
+            let mut warnings = WarningCollector::new();
+            load_theme(&ThemeSource::BuiltIn(theme.name.to_string()), &mut warnings)
+                .expect("built-in theme");
+            let messages: Vec<String> = warnings
+                .warnings()
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            assert_eq!(messages, Vec::<String>::new(), "{}", theme.name);
+        }
+    }
+}

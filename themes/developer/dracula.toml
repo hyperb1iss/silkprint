@@ -165,7 +165,7 @@ stripe_background   = "dark_bg"
 vertical_lines      = false
 cell_padding        = "6pt 10pt"
 font_size           = "9pt"
-header_text_color   = ""
+header_text_color   = "foreground"
 
 [horizontal_rule]
 color     = "current_line"
