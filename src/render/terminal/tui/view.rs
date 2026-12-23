@@ -77,7 +77,7 @@ impl App {
 
         if self.hints.is_some() {
             self.draw_hints(buf);
-        } else if self.help {
+        } else if self.help.is_some() {
             self.draw_help(area, buf);
         } else {
             self.draw_note(buf);
@@ -908,7 +908,7 @@ impl App {
         }
     }
 
-    fn draw_help(&self, area: Rect, buf: &mut Buffer) {
+    fn draw_help(&mut self, area: Rect, buf: &mut Buffer) {
         let mut groups: Vec<Vec<(String, &str)>> = Vec::new();
         let mut last = "";
         for info in ACTIONS {
@@ -941,9 +941,18 @@ impl App {
         let width = (COLUMN * small(flow.len()) + 4).min(area.width);
         let height = (small(rows) + 4).min(area.height);
         let popup = centered(area, width, height);
-        let inner = self.popup(popup, "keys", buf);
+        let hidden = (rows + 4).saturating_sub(usize::from(height));
+        let title = if hidden > 0 {
+            "keys, more with j"
+        } else {
+            "keys"
+        };
+        let inner = self.popup(popup, title, buf);
+        let top = self.help.unwrap_or(0).min(hidden);
+        self.help = Some(top);
         for (column, x) in flow.iter().zip((inner.x..).step_by(usize::from(COLUMN))) {
-            for ((keys, label), y) in column.iter().zip(inner.top()..inner.bottom()) {
+            let shown = column.iter().skip(top);
+            for ((keys, label), y) in shown.zip(inner.top()..inner.bottom()) {
                 let room = |x: u16| usize::from(inner.right().saturating_sub(x));
                 if keys.is_empty() {
                     let style = self.chrome.style("popup.title");

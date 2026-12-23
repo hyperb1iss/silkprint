@@ -508,7 +508,8 @@ struct App {
     /// Passwords of the documents opened with one.
     passwords: HashMap<Option<DocumentOrigin>, String>,
     hints: Option<Hints>,
-    help: bool,
+    /// The first row shown of the list of keys, while it's open.
+    help: Option<usize>,
     hover: Option<Hover>,
     selection: Option<Selection>,
     drag: Option<Drag>,
@@ -585,7 +586,7 @@ impl App {
             unlock: None,
             passwords: HashMap::new(),
             hints: None,
-            help: false,
+            help: None,
             hover: None,
             selection: None,
             drag: None,

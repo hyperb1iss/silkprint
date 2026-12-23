@@ -14,6 +14,7 @@ use ratatui::style::Color;
 
 use ratatui_image::picker::ProtocolType;
 
+use super::actions::ACTIONS;
 use super::finder::Kind;
 use super::tab::View;
 use super::*;
@@ -252,6 +253,22 @@ fn survives_every_size() {
 }
 
 #[test]
+fn the_list_of_keys_scrolls_where_it_does_not_fit() {
+    let mut reader = Reader::body("# Title\n").resize(80, 24);
+    reader.press("?");
+    let last = ACTIONS.last().expect("actions").label;
+    assert!(!reader.screen().contains(last), "make the window smaller");
+    assert!(reader.screen().contains("more with j"));
+    reader.press("j j j j j j j j j j j j j j j j");
+    assert!(reader.screen().contains(last), "{}", reader.screen());
+    // One step back is one step back, however often it was pressed.
+    reader.press("k k k k k k k k k k k k k k k k");
+    assert!(reader.screen().contains(ACTIONS[0].label));
+    reader.press("x");
+    assert!(reader.app.help.is_none());
+}
+
+#[test]
 fn everything_sits_on_the_theme_background() {
     let mut reader = Reader::body("# Title\n\nSome `code` and text.\n");
     let buffer = reader.terminal.backend().buffer();
@@ -474,7 +491,7 @@ fn configured_keys_win_over_defaults() {
     reader.press("ctrl-g");
     assert_eq!(reader.app.tab().scroll, reader.app.tab().max_scroll());
     reader.press("q");
-    assert!(reader.app.help && !reader.app.quit);
+    assert!(reader.app.help.is_some() && !reader.app.quit);
 }
 
 #[test]

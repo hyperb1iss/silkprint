@@ -37,8 +37,14 @@ impl App {
             self.search_key(if interrupt { KeyCode::Esc } else { code }, mods);
         } else if self.hints.is_some() {
             self.hint_key(code);
-        } else if self.help {
-            self.help = false;
+        } else if let Some(row) = self.help {
+            self.help = match code {
+                KeyCode::Char('j' | 'd' | ' ') | KeyCode::Down | KeyCode::PageDown => Some(row + 5),
+                KeyCode::Char('k' | 'u') | KeyCode::Up | KeyCode::PageUp => {
+                    Some(row.saturating_sub(5))
+                }
+                _ => None,
+            };
         } else {
             self.normal_key(code, mods);
         }
@@ -169,7 +175,7 @@ impl App {
             Action::TabNext => self.step_tab(true),
             Action::TabPrev => self.step_tab(false),
             Action::TabClose => self.close_tab(),
-            Action::Help => self.help = true,
+            Action::Help => self.help = Some(0),
             Action::Quit => self.quit = true,
         }
     }
@@ -615,8 +621,16 @@ impl App {
             return self.finder_mouse(mouse.kind, at);
         }
         let press = matches!(mouse.kind, MouseEventKind::Down(_));
-        if press && (self.help || self.hints.is_some()) {
-            self.help = false;
+        if let Some(row) = self.help {
+            self.help = match mouse.kind {
+                MouseEventKind::ScrollDown => Some(row + 3),
+                MouseEventKind::ScrollUp => Some(row.saturating_sub(3)),
+                _ if press => None,
+                _ => return false,
+            };
+            return true;
+        }
+        if press && self.hints.is_some() {
             self.hints = None;
             return true;
         }
