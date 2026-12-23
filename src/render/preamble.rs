@@ -68,6 +68,9 @@ pub fn generate(
     emit_blockquote_rule(&mut out, t);
     emit_alert_function(&mut out, t);
 
+    // ─── Marked and struck text ──────────────────────────────────
+    emit_mark_rules(&mut out, t);
+
     // ─── Tables ──────────────────────────────────────────────────
     emit_table_rules(&mut out, t);
 
@@ -458,10 +461,19 @@ fn emit_code_block_rule(out: &mut String, t: &crate::theme::tokens::ThemeTokens)
     };
     let code_leading = code_lh - 1.0;
 
+    let border = format!("0.5pt + rgb(\"{border_color}\")");
+    let stroke = if t.code_block.left_accent {
+        let accent = default_if_empty(&t.code_block.left_accent_color, &t.links.color);
+        let accent = default_if_empty(accent, "#4a5dbd");
+        format!("(left: 2.5pt + rgb(\"{accent}\"), rest: {border})")
+    } else {
+        border
+    };
+
     out.push_str("#show raw.where(block: true): it => {\n");
     out.push_str("  block(\n");
     let _ = writeln!(out, "    fill: rgb(\"{bg}\"),");
-    let _ = writeln!(out, "    stroke: 0.5pt + rgb(\"{border_color}\"),");
+    let _ = writeln!(out, "    stroke: {stroke},");
     let _ = writeln!(out, "    radius: {radius},");
     let _ = writeln!(out, "    inset: (x: {pad_x}, y: {pad_y}),");
     out.push_str("    width: 100%,\n");
@@ -652,6 +664,12 @@ fn emit_blockquote_rule(out: &mut String, t: &crate::theme::tokens::ThemeTokens)
     let border_color = default_if_empty(&t.blockquote.border_color, "#4a5dbd");
     let border_width = default_if_empty(&t.blockquote.border_width, "2.5pt");
     let left_pad = default_if_empty(&t.blockquote.left_padding, "14pt");
+    let page = default_if_empty(&t.page.background, "#ffffff");
+    let fill = mix(
+        page,
+        &t.blockquote.background,
+        t.blockquote.background_opacity,
+    );
     let text_color = default_if_empty(&t.blockquote.text_color, "#555570");
 
     out.push_str("#show quote.where(block: true): it => {\n");
@@ -660,6 +678,9 @@ fn emit_blockquote_rule(out: &mut String, t: &crate::theme::tokens::ThemeTokens)
         out,
         "    stroke: (left: {border_width} + rgb(\"{border_color}\")),"
     );
+    if fill != page {
+        let _ = writeln!(out, "    fill: rgb(\"{fill}\"),");
+    }
     let _ = writeln!(out, "    inset: (left: {left_pad}, y: 8pt, right: 8pt),");
     out.push_str("    width: 100%,\n");
     out.push_str("  )[\n");
@@ -671,6 +692,30 @@ fn emit_blockquote_rule(out: &mut String, t: &crate::theme::tokens::ThemeTokens)
     }
     out.push_str("  ]\n");
     out.push_str("}\n\n");
+}
+
+fn emit_mark_rules(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
+    let page = default_if_empty(&t.page.background, "#ffffff");
+    let text = default_if_empty(&t.text.color, "#1a1a2e");
+    let color = default_if_empty(&t.highlight.fill, "#e5b800");
+    let opacity = if t.highlight.fill.is_empty() {
+        0.25
+    } else {
+        t.highlight.fill_opacity
+    };
+    let fill = mix(page, color, opacity);
+    let ink = readable(default_if_empty(&t.highlight.text_color, text), &fill, text);
+    let radius = default_if_empty(&t.highlight.border_radius, "2pt");
+    let _ = writeln!(
+        out,
+        "#set highlight(fill: rgb(\"{fill}\"), radius: {radius}, extent: 1pt)"
+    );
+    let _ = writeln!(out, "#show highlight: set text(fill: rgb(\"{ink}\"))");
+    let struck = &t.emphasis.strikethrough_color;
+    if !struck.is_empty() {
+        let _ = writeln!(out, "#show strike: set text(fill: rgb(\"{struck}\"))");
+    }
+    out.push('\n');
 }
 
 /// `#silkprint-alert("tip", none)[body]`, or with a title of its own.
@@ -713,7 +758,11 @@ fn emit_alert_function(out: &mut String, t: &crate::theme::tokens::ThemeTokens) 
     radius: (right: 4pt),
     inset: 12pt,
     width: 100%,
-  )[#if title != none {{ strong(text(fill: ink, title)); linebreak() }} #body]
+  )[
+    // A title never stays behind at the end of a page.
+    #if title != none {{ block(sticky: true, below: 0.65em, strong(text(fill: ink, title))) }}
+    #body
+  ]
 }}
 "
     );
@@ -852,14 +901,13 @@ fn emit_footnote_rule(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
     };
     let num_color = default_if_empty(&t.footnotes.number_color, "#4a5dbd");
 
+    let _ = writeln!(
+        out,
+        "#set footnote.entry(separator: line(length: {sep_width}, stroke: 0.5pt + rgb(\"{sep_color}\")))"
+    );
     out.push_str("#show footnote.entry: it => {\n");
     out.push_str("  let loc = it.note.location()\n");
     out.push_str("  let num = numbering(\"1\", ..counter(footnote).at(loc))\n");
-    let _ = writeln!(
-        out,
-        "  line(length: {sep_width}, stroke: 0.5pt + rgb(\"{sep_color}\"))"
-    );
-    out.push_str("  v(4pt)\n");
     let _ = writeln!(out, "  set text(size: {text_size})");
     let _ = writeln!(
         out,
@@ -991,6 +1039,48 @@ mod tests {
             preamble.contains("line(length: 42%, stroke: 2pt + rgb(\"#ff00aa\"))"),
             "{preamble}"
         );
+    }
+
+    #[test]
+    fn marked_and_struck_text_follow_the_theme() {
+        let mut theme = test_theme();
+        theme.tokens.page.background = "#000000".to_string();
+        theme.tokens.text.color = "#ffffff".to_string();
+        theme.tokens.highlight.fill = "#ffff00".to_string();
+        theme.tokens.highlight.fill_opacity = 0.2;
+        theme.tokens.highlight.text_color = "#444400".to_string();
+        theme.tokens.emphasis.strikethrough_color = "#ff00aa".to_string();
+        let preamble = generate(&theme, None, &RenderOptions::default());
+        assert!(
+            preamble.contains("#set highlight(fill: rgb(\"#333300\")"),
+            "{preamble}"
+        );
+        // The color it asks for can't be read on its own fill.
+        assert!(!preamble.contains("#444400"), "{preamble}");
+        assert!(
+            preamble.contains("#show strike: set text(fill: rgb(\"#ff00aa\"))"),
+            "{preamble}"
+        );
+    }
+
+    #[test]
+    fn quotes_and_code_take_their_fill_and_edge_from_the_theme() {
+        let mut theme = test_theme();
+        theme.tokens.page.background = "#ffffff".to_string();
+        theme.tokens.blockquote.background = "#ff0000".to_string();
+        theme.tokens.code_block.left_accent_color = "#ff00aa".to_string();
+        let plain = generate(&theme, None, &RenderOptions::default());
+        assert!(!plain.contains("#ff00aa"), "{plain}");
+        assert!(!plain.contains("fill: rgb(\"#ffcccc\")"), "{plain}");
+
+        theme.tokens.blockquote.background_opacity = 0.2;
+        theme.tokens.code_block.left_accent = true;
+        let preamble = generate(&theme, None, &RenderOptions::default());
+        assert!(
+            preamble.contains("left: 2.5pt + rgb(\"#ff00aa\")"),
+            "{preamble}"
+        );
+        assert!(preamble.contains("fill: rgb(\"#ffcccc\")"), "{preamble}");
     }
 
     #[test]

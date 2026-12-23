@@ -102,7 +102,7 @@ expression: typst
 #show raw.where(block: true): it => {
   block(
     fill: rgb("#f5ecd9"),
-    stroke: 0.5pt + rgb("#e2d6b6"),
+    stroke: (left: 2.5pt + rgb("#b31e7f"), rest: 0.5pt + rgb("#e2d6b6")),
     radius: 5pt,
     inset: (x: 14pt, y: 12pt),
     width: 100%,
@@ -161,6 +161,7 @@ expression: typst
 #show quote.where(block: true): it => {
   block(
     stroke: (left: 3pt + rgb("#b31e7f")),
+    fill: rgb("#f9f3e5"),
     inset: (left: 16pt, y: 8pt, right: 8pt),
     width: 100%,
   )[
@@ -186,8 +187,16 @@ expression: typst
     radius: (right: 4pt),
     inset: 12pt,
     width: 100%,
-  )[#if title != none { strong(text(fill: ink, title)); linebreak() } #body]
+  )[
+    // A title never stays behind at the end of a page.
+    #if title != none { block(sticky: true, below: 0.65em, strong(text(fill: ink, title))) }
+    #body
+  ]
 }
+
+#set highlight(fill: rgb("#dcd0b3"), radius: 2pt, extent: 1pt)
+#show highlight: set text(fill: rgb("#1d1a2e"))
+#show strike: set text(fill: rgb("#6a5f7e"))
 
 #set table(
   stroke: (x: none, y: 0.5pt + rgb("#e2d6b6")),
@@ -209,11 +218,10 @@ expression: typst
   body
 }
 
+#set footnote.entry(separator: line(length: 33%, stroke: 0.5pt + rgb("#e2d6b6")))
 #show footnote.entry: it => {
   let loc = it.note.location()
   let num = numbering("1", ..counter(footnote).at(loc))
-  line(length: 33%, stroke: 0.5pt + rgb("#e2d6b6"))
-  v(4pt)
   set text(size: 9pt)
   [#text(fill: rgb("#0a5fd1"))[#num] #it.note.body]
 }
