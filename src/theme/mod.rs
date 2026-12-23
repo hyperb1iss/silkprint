@@ -47,6 +47,10 @@ pub fn load_theme(
 
     // Build inheritance chain and merge
     let merged = resolve_inheritance(theme)?;
+    if let Some((value, message)) = unknown_color(&merged) {
+        let at = toml_source.find(&format!("\"{value}\"")).unwrap_or(0);
+        return Err(invalid_theme(source, &toml_source, at, message));
+    }
     let merged: ThemeTokens = merged
         .try_into()
         .map_err(|e| invalid_theme(source, &toml_source, 0, format!("TOML parse error: {e}")))?;
@@ -166,6 +170,58 @@ fn suspicious_value(theme: &toml::Value) -> Option<&str> {
         let fields = fields.iter().filter(|(field, _)| !harmless(name, field));
         fields.map(|(_, value)| value).find_map(check)
     })
+}
+
+/// Find a color that is neither written out nor in `[colors]`, and say so.
+fn unknown_color(theme: &toml::Value) -> Option<(&str, String)> {
+    fn find<'a>(
+        section: &str,
+        fields: &'a toml::Table,
+        known: &HashMap<String, String>,
+    ) -> Option<(&'a str, String)> {
+        fields.iter().find_map(|(name, value)| match value {
+            toml::Value::Table(inner) => find(&format!("{section}.{name}"), inner, known),
+            toml::Value::String(color) => {
+                let is_color = section == "colors"
+                    || name == "fill"
+                    || name.ends_with("color")
+                    || name.ends_with("background");
+                let is_known =
+                    color.is_empty() || contrast::is_hex(&resolve_color_ref(color, known));
+                let similar = || {
+                    known
+                        .keys()
+                        .map(|key| (levenshtein_distance(key, color), key))
+                        .min()
+                        .filter(|(distance, _)| *distance <= 2)
+                        .map(|(_, key)| format!(", did you mean \"{key}\"?"))
+                };
+                (is_color && !is_known).then(|| {
+                    let hint = similar().unwrap_or_default();
+                    let message = format!(
+                        "[{section}] {name} is neither in [colors] nor like \"#7fd1c7\"{hint}"
+                    );
+                    (color.as_str(), printable(message))
+                })
+            }
+            _ => None,
+        })
+    }
+    let theme = theme.as_table()?;
+    let sections = || {
+        let sections = theme.iter().filter(|(name, _)| *name != "meta");
+        sections.filter_map(|(name, section)| Some((name.as_str(), section.as_table()?)))
+    };
+    let colors = || sections().filter(|(name, _)| *name == "colors");
+    let known = colors()
+        .flat_map(|(_, colors)| colors)
+        .filter_map(|(name, color)| Some((name.clone(), color.as_str()?.to_string())))
+        .collect();
+    let known = resolve_color_table(&known);
+    // What is wrong in there is wrong wherever its name is used.
+    colors()
+        .chain(sections())
+        .find_map(|(name, fields)| find(name, fields, &known))
 }
 
 /// Build the inheritance chain and merge themes bottom-up.
@@ -509,6 +565,36 @@ mod tests {
         }
         assert!(load("[fonts]\nbody = \"PT Serif Caption, 2nd ed.\"").is_ok());
         assert!(load("[page_numbers]\nformat = \"(1 / 1)\"").is_ok());
+    }
+
+    #[test]
+    fn misspelled_colors_are_pointed_out() {
+        let load = |rest: &str| {
+            let theme = format!("[meta]\nname = \"Mine\"\nextends = \"nord\"\n{rest}");
+            load_theme(&ThemeSource::Inline(theme), &mut WarningCollector::new())
+        };
+        for (rest, expected) in [
+            (
+                "[headings.h2]\ncolor = \"nord88\"",
+                "[headings.h2] color is neither in [colors] nor like \"#7fd1c7\", did you mean \"nord8\"?",
+            ),
+            (
+                "[highlight]\nfill = \"chartreuse\"",
+                "[highlight] fill is neither in [colors] nor like \"#7fd1c7\"",
+            ),
+            (
+                "[colors]\nnord8 = \"#12345\"",
+                "[colors] nord8 is neither in [colors] nor like \"#7fd1c7\"",
+            ),
+        ] {
+            let Err(SilkprintError::ThemeInvalid { message, span, .. }) = load(rest) else {
+                panic!("{rest} should not load");
+            };
+            assert_eq!(message, expected);
+            assert!(span.offset() > 40, "{rest}: {span:?}");
+        }
+        assert!(load("[headings.h2]\ncolor = \"nord8\"").is_ok());
+        assert!(load("[links]\ncolor = \"\"").is_ok());
     }
 
     #[test]

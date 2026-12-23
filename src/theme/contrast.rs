@@ -48,6 +48,13 @@ fn channels(hex: &str) -> Option<[u8; 3]> {
     }
 }
 
+/// Whether this is a color such as `#7fd1c7` or `#7dc`.
+pub fn is_hex(color: &str) -> bool {
+    color.strip_prefix('#').is_some_and(|digits| {
+        matches!(digits.len(), 3 | 6) && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
+    })
+}
+
 /// `from` with `amount` (0 to 1) of `to` stirred in. Returns `from` unchanged
 /// if either isn't a hex color.
 pub fn mix(from: &str, to: &str, amount: f64) -> String {
