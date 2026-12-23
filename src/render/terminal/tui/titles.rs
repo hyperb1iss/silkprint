@@ -13,6 +13,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use ab_glyph::{Font as _, FontVec};
 use image::DynamicImage;
+use unicode_properties::UnicodeEmoji as _;
 use unicode_width::UnicodeWidthChar;
 
 use crate::theme::ResolvedTheme;
@@ -197,10 +198,33 @@ fn segments(line: &str, face: &FontVec) -> Vec<(String, bool)> {
     out
 }
 
-/// Whether the bundled emoji font is the one to draw this.
+/// Whether the bundled emoji font is the one to draw this. Other symbols that
+/// the heading font lacks are left to the terminal. Goes by Unicode's list,
+/// because opening the font takes longer than everything else on the way to the
+/// first screen.
 fn is_emoji(ch: char) -> bool {
-    matches!(u32::from(ch), 0x2190..=0x2BFF | 0x1_F000..=0x1_FAFF)
+    ch.is_emoji_char() && !TOO_NEW.contains(&ch)
 }
+
+/// Emoji that came out after the bundled font.
+const TOO_NEW: [char; 16] = [
+    '\u{1f6d8}',
+    '\u{1f6d9}',
+    '\u{1fa8a}',
+    '\u{1fa8b}',
+    '\u{1fa8c}',
+    '\u{1fa8d}',
+    '\u{1fa8e}',
+    '\u{1fac8}',
+    '\u{1facc}',
+    '\u{1facd}',
+    '\u{1fadd}',
+    '\u{1faea}',
+    '\u{1faeb}',
+    '\u{1faef}',
+    '\u{1faf9}',
+    '\u{1fafa}',
+];
 
 /// Pixel counts here are at most a few thousand, well inside `f32`.
 #[allow(clippy::cast_precision_loss, clippy::as_conversions)]
@@ -221,6 +245,7 @@ fn whole(value: f32) -> u16 {
 mod tests {
     use image::GenericImageView as _;
 
+    use super::super::diagrams::FONTDB;
     use super::*;
 
     const CELL: (u32, u32) = (10, 20);
@@ -246,6 +271,7 @@ mod tests {
     fn what_the_fonts_cannot_draw_stays_text() {
         let theme = theme();
         assert!(set_title("\u{6f22}\u{5b57}", 1, 72, &theme, CELL).is_none());
+        assert!(set_title("SilkPrint \u{2726}", 1, 72, &theme, CELL).is_none());
         assert!(set_title("Third", 3, 72, &theme, CELL).is_none());
         assert!(set_title("supercalifragilistic", 1, 10, &theme, CELL).is_none());
         assert!(set_title("", 1, 72, &theme, CELL).is_none());
@@ -293,5 +319,25 @@ mod tests {
                 .to_image()
         };
         assert!(words("\u{26a1} Quick Start") == words("\u{1f48e} Quick Start"));
+    }
+
+    #[test]
+    fn the_emoji_font_has_every_other_emoji() {
+        use ab_glyph::FontRef;
+        use resvg::usvg::fontdb::{Family, Query};
+
+        let id = FONTDB
+            .query(&Query {
+                families: &[Family::Name("Noto Color Emoji")],
+                ..Query::default()
+            })
+            .expect("bundled");
+        let missing = FONTDB.with_face_data(id, |data, index| {
+            let font = FontRef::try_from_slice_and_index(data, index).expect("a font");
+            ('\u{80}'..=char::MAX)
+                .filter(|ch| ch.is_emoji_char() && font.glyph_id(*ch).0 == 0)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(missing.as_deref(), Some(TOO_NEW.as_slice()));
     }
 }

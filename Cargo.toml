@@ -39,6 +39,7 @@ cli = [
 terminal = [
     "dep:syntect",
     "dep:two-face",
+    "dep:unicode-properties",
     "dep:unicode-segmentation",
     "dep:unicode-width",
     "dep:ratatui",
@@ -88,6 +89,7 @@ syntect = { version = "5.3", default-features = false, features = ["default-fanc
 # The larger syntax set typst already ships, so both outputs know the same
 # languages.
 two-face = { version = "0.4", default-features = false, features = ["syntect-fancy"], optional = true }
+unicode-properties = { version = "0.1.4", optional = true, default-features = false, features = ["emoji"] }
 unicode-segmentation = { version = "1.13", optional = true }
 unicode-width = { version = "0.2", optional = true }
 ratatui = { version = "0.30.2", optional = true }

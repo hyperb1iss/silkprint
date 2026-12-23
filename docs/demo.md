@@ -6,7 +6,7 @@ date: 2026-05-31
 theme: silkcircuit-neon
 ---
 
-# SilkPrint ✦
+# SilkPrint
 
 **Read Markdown in your terminal, or render it to a stunning PDF** — from one
 themed engine, with 40 built-in themes that drive both.

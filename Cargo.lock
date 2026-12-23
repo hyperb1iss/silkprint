@@ -4389,6 +4389,7 @@ dependencies = [
  "typst-layout",
  "typst-pdf",
  "typst-svg",
+ "unicode-properties",
  "unicode-segmentation",
  "unicode-width 0.2.2",
  "ureq",

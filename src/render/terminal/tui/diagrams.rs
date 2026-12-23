@@ -18,7 +18,7 @@ use super::super::model::Rgb;
 /// Parsing the bundled fonts (which include the multi-MB color emoji font)
 /// takes ~0.5s, so rebuilding it per diagram made multi-diagram documents
 /// stutter on open.
-static FONTDB: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
+pub(super) static FONTDB: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
     let mut fontdb = usvg::fontdb::Database::new();
     for font in crate::fonts::load_bundled_fonts() {
         fontdb.load_font_data(font);
