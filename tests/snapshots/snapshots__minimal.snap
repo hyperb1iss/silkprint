@@ -215,7 +215,7 @@ expression: typst
       let body = if cell.func() == table.cell { cell.body } else { cell }
       measure(width: share, body).height > page.height / 3
     }
-    if header.any(is-tall) {
+    if header.len() == 0 or header.any(is-tall) {
       table(..rest.named(), ..header, ..rest.pos())
     } else {
       table(..rest.named(), table.header(repeat: repeats, ..header), ..rest.pos())

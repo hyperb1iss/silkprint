@@ -244,3 +244,13 @@ fn notes_in_a_header_are_counted_once() {
     let notes: usize = pages.iter().map(|page| page.matches("FIRST").count()).sum();
     assert!(pages.len() > 2 && notes == 1, "{notes} notes");
 }
+
+#[test]
+fn a_header_of_two_rows_is_drawn() {
+    let table = "<table><thead><tr><th rowspan=2>REGION<th colspan=2>YEAR<tr><th>Q1<th>Q2\
+        <tbody><tr><td>North<td>10<td>20</table>\n";
+    let pages = text_of_pages(table);
+    for word in ["REGION", "YEAR", "Q1", "Q2", "North", "20"] {
+        assert!(pages.concat().contains(word), "{word}: {pages:?}");
+    }
+}

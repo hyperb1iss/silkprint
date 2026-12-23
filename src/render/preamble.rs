@@ -897,7 +897,7 @@ fn emit_table_rules(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
          let is-tall(cell) = {{\n      \
          let body = if cell.func() == table.cell {{ cell.body }} else {{ cell }}\n      \
          measure(width: share, body).height > page.height / 3\n    }}\n    \
-         if header.any(is-tall) {{\n      \
+         if header.len() == 0 or header.any(is-tall) {{\n      \
          table(..rest.named(), ..header, ..rest.pos())\n    \
          }} else {{\n      \
          table(..rest.named(), table.header(repeat: repeats, ..header), ..rest.pos())\n    }}\n  }}))\n}}"
