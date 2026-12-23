@@ -707,6 +707,29 @@ fn emit_table_rules(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
         "#show table.cell.where(y: 0): set table.cell(stroke: (bottom: {header_border_width} + rgb(\"{header_border_color}\")))"
     );
 
+    // Tables without a header row: body text throughout, stripes from the
+    // second row on.
+    let body_font = default_if_empty(&t.fonts.body, "Source Serif 4");
+    let body_weight = if t.fonts.body_weight > 0 {
+        t.fonts.body_weight
+    } else {
+        400
+    };
+    let stripe = if stripe_bg.is_empty() {
+        "none".to_string()
+    } else {
+        format!("(_, y) => if calc.odd(y) {{ rgb(\"{stripe_bg}\") }}")
+    };
+    let color = if t.text.color.is_empty() {
+        String::new()
+    } else {
+        format!(", fill: rgb(\"{}\")", t.text.color)
+    };
+    let _ = writeln!(
+        out,
+        "#let silkprint-headless(body) = {{\n  set table(fill: {stripe})\n  show table.cell.where(y: 0): set text(font: \"{body_font}\", weight: {body_weight}{color})\n  show table.cell.where(y: 0): set table.cell(stroke: (bottom: {row_border_width} + rgb(\"{row_border_color}\")))\n  body\n}}"
+    );
+
     out.push('\n');
 }
 

@@ -783,23 +783,17 @@ fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
                 .collect();
             let align_list = align_strs.join(", ");
 
-            if empty_header {
-                // Wrap in a code scope that resets header styling so the first
-                // data row isn't accidentally styled as a header.
-                ctx.push("#{\n");
-                ctx.push("show table.cell.where(y: 0): set text(weight: 400)\n");
-                ctx.push("show table.cell.where(y: 0): set table.cell(fill: none, stroke: none)\n");
-                // Inside #{ }, no # prefix needed
-                let _ = writeln!(
-                    ctx.out,
-                    "table(\n  columns: {num_columns},\n  align: ({align_list},),"
-                );
+            // The theme styles the first row as a heading, so a table without
+            // one has to opt out.
+            let table = if empty_header {
+                "#silkprint-headless(table"
             } else {
-                let _ = writeln!(
-                    ctx.out,
-                    "#table(\n  columns: {num_columns},\n  align: ({align_list},),"
-                );
-            }
+                "#table"
+            };
+            let _ = writeln!(
+                ctx.out,
+                "{table}(\n  columns: {num_columns},\n  align: ({align_list},),"
+            );
 
             for child in node.children() {
                 // Skip the empty header row entirely
@@ -812,10 +806,7 @@ fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
                 emit_node(child, ctx);
             }
 
-            ctx.push(")\n");
-            if empty_header {
-                ctx.push("}\n");
-            }
+            ctx.push(if empty_header { "))\n" } else { ")\n" });
             ctx.table_alignments.clear();
         }
 
@@ -1959,6 +1950,17 @@ mod tests {
         let result = emit("| A | B |\n|---|---|\n| 1 | 2 |");
         assert!(result.contains("#table("));
         assert!(result.contains("columns: 2"));
+    }
+
+    #[test]
+    fn a_table_without_headings_opts_out_of_heading_style() {
+        let result = typst("| | |\n|---|---|\n| a | b |\n");
+
+        assert!(
+            result.contains("#silkprint-headless(table(\n  columns: 2,"),
+            "{result}"
+        );
+        assert!(!result.contains("  [],"), "{result}");
     }
 
     #[test]
