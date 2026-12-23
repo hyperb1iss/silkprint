@@ -29,7 +29,7 @@ const WORDS_PER_MINUTE: usize = 230;
 /// Between breadcrumbs.
 const BETWEEN: &str = " \u{203a} ";
 /// Help sheet: width of the keys, and of keys plus label.
-const KEYS: u16 = 14;
+const KEYS: u16 = 16;
 const COLUMN: u16 = KEYS + 40;
 
 impl App {
@@ -93,6 +93,19 @@ impl App {
         let tab = &self.tabs[self.active];
         let base = self.chrome.style("page");
         let top = tab.scroll;
+        if tab.source.trim().is_empty() && self.stream.is_none() && page.height > 2 {
+            let hint = "nothing to read yet. ^p opens a file";
+            let width = small(display_width(hint)).min(page.width);
+            let at = centered(page, width, 1);
+            buf.set_stringn(
+                at.x,
+                at.y,
+                hint,
+                usize::from(width),
+                self.chrome.style("page.muted"),
+            );
+            return;
+        }
         let lines = tab.layout.lines.iter().enumerate().skip(top);
         for ((idx, line), y) in lines.zip(page.top()..page.bottom()) {
             draw_line(line, Cell::new(page.x, y), page.width, base, buf);
@@ -293,6 +306,12 @@ impl App {
     }
 
     // ─── Sidebar ─────────────────────────────────────────────────
+
+    /// Whether there's room to read next to the sidebar.
+    pub(super) fn side_fits(&self) -> bool {
+        let side = self.areas.side.map_or(0, |side| side.width);
+        self.areas.page.width + self.areas.bar.width + side >= MIN_WIDTH_FOR_SIDE
+    }
 
     /// How wide the sidebar should be, or `None` to leave it out.
     fn side_width(&self, available: u16) -> Option<u16> {
@@ -722,6 +741,9 @@ impl App {
         if finder.rows.is_empty() {
             let hint = match finder.kind {
                 Kind::Grep if finder.query.trim().chars().count() < 2 => "type to search",
+                Kind::Files if finder.items.is_empty() => "no documents here",
+                Kind::Headings if finder.items.is_empty() => "no headings in this document",
+                Kind::Bookmarks if finder.items.is_empty() => "no bookmarks yet",
                 _ => "nothing matches",
             };
             buf.set_string(rows.x + 2, rows.y, hint, self.chrome.style("popup.muted"));

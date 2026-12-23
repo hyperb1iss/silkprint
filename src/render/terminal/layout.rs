@@ -171,27 +171,45 @@ fn same_style(a: &Span, b: &Span) -> bool {
     a.role == b.role && a.mods == b.mods && a.link == b.link
 }
 
-/// Break a line of spans into chunks at most `width` cells wide.
+/// Break a line of spans into chunks at most `width` cells wide, after a space
+/// when there is one near the end. Joined back together, the chunks are the
+/// line again.
 pub fn split_wide(spans: &[Span], width: usize) -> Vec<Vec<Span>> {
     let width = width.max(1);
+    let cells: Vec<(char, usize, &Span)> = spans
+        .iter()
+        .flat_map(|span| {
+            let cell = move |ch: char| (ch, ch.width().unwrap_or(0), span);
+            span.text.chars().map(cell)
+        })
+        .collect();
     let mut out = Vec::new();
-    let mut current = Vec::new();
-    let mut used = 0usize;
-    for span in spans {
-        for ch in span.text.chars() {
-            let ch_width = ch.width().unwrap_or(0);
-            if used > 0 && used + ch_width > width {
-                out.push(std::mem::take(&mut current));
-                used = 0;
-            }
-            push_char(&mut current, ch, span);
-            used += ch_width;
+    let mut rest = cells.as_slice();
+    loop {
+        let mut used = 0;
+        let mut end = 0;
+        // Always take one, or a wide character in a narrow column never ends.
+        while end < rest.len() && (end == 0 || used + rest[end].1 <= width) {
+            used += rest[end].1;
+            end += 1;
         }
+        if end < rest.len()
+            && let Some(space) = rest[..end].iter().rposition(|cell| cell.0 == ' ')
+            && (space + 1) * 3 >= end * 2
+        {
+            end = space + 1;
+        }
+        let (chunk, tail) = rest.split_at(end);
+        let mut line = Vec::new();
+        for (ch, _, span) in chunk {
+            push_char(&mut line, *ch, span);
+        }
+        out.push(line);
+        if tail.is_empty() {
+            return out;
+        }
+        rest = tail;
     }
-    if !current.is_empty() || out.is_empty() {
-        out.push(current);
-    }
-    out
 }
 
 fn tokenize(spans: &[Span]) -> Vec<Token> {
@@ -253,6 +271,23 @@ mod tests {
 
     fn line_text(line: &[Span]) -> String {
         line.iter().map(|s| s.text.as_str()).collect()
+    }
+
+    #[test]
+    fn long_lines_break_after_a_space_when_one_is_near() {
+        let chunks = |text: &str, width: usize| -> Vec<String> {
+            split_wide(&[Span::new(text, Role::Body, Mods::default())], width)
+                .iter()
+                .map(|line| line.iter().map(|span| span.text.as_str()).collect())
+                .collect()
+        };
+        assert_eq!(
+            chunks("run --theme silk-dark", 16),
+            ["run --theme ", "silk-dark"]
+        );
+        assert_eq!(chunks("a bcdefghijkl", 6), ["a bcde", "fghijk", "l"]);
+        assert_eq!(chunks("\u{6f22}\u{5b57}", 1), ["\u{6f22}", "\u{5b57}"]);
+        assert_eq!(chunks("", 5), [""]);
     }
 
     #[test]

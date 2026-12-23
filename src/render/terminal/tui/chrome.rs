@@ -17,6 +17,7 @@ const STYLES: &[&str] = &[
     "panel",
     "panel.text",
     "panel.muted",
+    "page.muted",
     "panel.accent",
     "panel.strong",
     "panel.active",
@@ -57,6 +58,7 @@ impl Chrome {
 
         let theme = Theme::builder("silkprint")
             .style("page", on(p.page, p.text))
+            .style("page.muted", on(p.page, p.muted))
             .style("panel", on(panel, p.text))
             .style("panel.text", on(panel, mix(p.text, panel, 0.25)))
             .style("panel.muted", on(panel, p.muted))
@@ -88,6 +90,7 @@ impl Chrome {
     }
 
     pub(super) fn style(&self, name: &str) -> Style {
+        debug_assert!(self.theme.has_style(name), "no style named {name}");
         Style::from(self.theme.style(name))
     }
 }

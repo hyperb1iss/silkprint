@@ -527,6 +527,10 @@ impl App {
     pub(super) fn start_browsing(&mut self, dir: &Path) {
         self.browse(absolute(dir));
         if self.tab().path.is_none() {
+            if let Some(name) = self.files.root.file_name() {
+                let name = sanitize(&name.to_string_lossy()).into_owned();
+                self.tab_mut().title = format!("{name}/");
+            }
             self.side = Some(Side::Files);
             self.finder = Some(Finder::files(&self.root()));
         }

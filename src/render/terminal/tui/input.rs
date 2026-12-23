@@ -172,15 +172,19 @@ impl App {
     // ─── Sidebar ─────────────────────────────────────────────────
 
     fn toggle_side(&mut self, side: Side) {
-        if self.side == Some(side) {
+        if self.side == Some(side) && self.areas.side.is_some() {
             self.side = None;
             self.side_focused = false;
-        } else {
-            self.side = Some(side);
-            if side == Side::Files {
-                self.browse(self.root());
-                self.side_focused = true;
-            }
+            return;
+        }
+        self.side = Some(side);
+        if side == Side::Files {
+            self.browse(self.root());
+        }
+        // In a narrow terminal the sidebar only shows while it has focus.
+        if side == Side::Files || !self.side_fits() {
+            self.side_focused = false;
+            self.toggle_focus();
         }
     }
 

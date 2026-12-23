@@ -798,6 +798,7 @@ fn a_directory_lands_on_its_readme_or_the_file_finder() {
             .as_ref()
             .is_some_and(|f| f.rows.len() == 1)
     });
+    assert_eq!(reader.app.tab().title, "empty/");
     reader.press("enter");
     assert_eq!(reader.app.tab().title, "X");
 }
@@ -946,4 +947,16 @@ fn code_being_written_keeps_the_colors_it_has() {
     let blocks = tab.doc.code_blocks_mut();
     assert!(blocks[0].1[0].len() > 1, "first line lost its colors");
     assert_eq!(blocks[0].1[1].len(), 1, "second line has none yet");
+}
+
+#[test]
+fn contents_open_over_a_narrow_page_and_leave_when_done() {
+    let mut reader = Reader::body("# One\n\ntext\n\n## Two\n\nmore\n").resize(50, 12);
+    assert_eq!(reader.app.areas.side, None);
+    reader.press("o");
+    assert!(reader.app.areas.side.is_some());
+    reader.press("j enter");
+    assert_eq!(reader.app.areas.side, None);
+    reader.press("o o");
+    assert_eq!(reader.app.areas.side, None);
 }
