@@ -23,8 +23,10 @@ use super::find::{Match, Stretch};
 use super::select::Point;
 
 /// Rows encoded together. Small enough that marking a word is quick, large
-/// enough that a page is only a handful of pictures.
-const BAND: usize = 16;
+/// enough that a page is only a handful of pictures. Sixel draws six rows of
+/// pixels at a time, so any other number than a multiple of six leaves gaps.
+const BAND: usize = 18;
+const _: () = assert!(BAND.is_multiple_of(6));
 /// Blank rows between pages.
 const GAP: usize = 1;
 /// No page is shown narrower than this just to fit it on the screen.
