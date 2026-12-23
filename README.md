@@ -48,6 +48,10 @@ cargo install --path .
 # Read a Markdown file in your terminal (scrollable reader)
 silkprint README.md
 
+# Read everything in a directory, or whatever comes down a pipe
+silkprint docs/
+gh pr view 42 --json body -q .body | silkprint
+
 # Pipe styled Markdown anywhere
 silkprint CHANGELOG.md | less -R
 
@@ -92,33 +96,58 @@ pipeline as the PDF path. Headings, code, tables, alerts, **images**, and
 </tr>
 </table>
 
-- **Inline images** via the Kitty, iTerm2, and Sixel graphics protocols, with a
-  Unicode halfblock fallback elsewhere — local and remote.
-- **Mermaid diagrams** rendered to images, right in the flow.
-- **Live theme picker** (`t`) with instant preview across all 40 themes.
-- **Syntax highlighting** driven by the theme's own palette — the same colors
-  as the PDF, classified from TextMate scopes.
-- **Outline sidebar** for jump-to-heading navigation, plus in-document search.
-- **Follow links**: click a relative `.md` link to open it in the reader, with
-  **back/forward history**; external URLs open in your browser.
-- **Live reload** — edit the file and the reader re-renders on save.
-- **OSC 8 hyperlinks**, full **mouse** support, and graceful degradation across
-  color depth (truecolor → 256 → 16 → none) and glyphs (Nerd Font → Unicode →
-  ASCII).
-- Remembers your theme, outline visibility, and glyph tier between sessions.
+- **Real type for titles.** On terminals that draw images, headings are set in
+  the theme's own heading font. They still search, select, and copy as text.
+- **Images, diagrams, and math** drawn in the flow with the Kitty, iTerm2, and
+  Sixel protocols, and half blocks everywhere else. Mermaid takes its colors
+  from your theme, and a diagram with a mistake in it says what's wrong.
+- **Fast.** Small files open in about 50 ms, a 33,000-line one in about 300.
+  Code is highlighted in the background, so it never holds up the page.
+- **Links go places.** Follow them with the mouse or by letter (`f`), across
+  files and headings, with history. Links stay inside the repository the
+  document lives in; web links open in your browser.
+- **Find anything**: text in this document (`/`), a heading (`@`), a file
+  (`Ctrl-p`), or text in every document here (`S`).
+- **Live reload.** Save the file and the page follows, and your place holds.
+- **Reads as it streams.** Pipe something slow into `silkprint` and the page
+  grows as text arrives.
+- **Picks up where you left off** in each document.
+- Works down to 256, 16, or no colors, and from Nerd Font glyphs to ASCII.
 
 ### Keys
 
+Press `?` for all of them, or `:` to search commands by name.
+
 | Key | Action | | Key | Action |
 |:----|:-------|---|:----|:-------|
-| `j` `k` `↑` `↓` | scroll a line | | `/` `n` `N` | search, next / prev |
-| `Ctrl-d` `Ctrl-u` | half page | | `t` | theme picker (live) |
-| `Space` `PgUp/Dn` | page | | `o` | toggle outline |
-| `g g` / `G` | top / bottom | | `Tab` | switch focus |
-| `b` `f` `Bksp` | history back / forward | | `?` | help |
-| click a link | follow `.md` / open URL | | `q` `Esc` | quit |
+| `j` `k` | scroll | | `/` `n` `N` | search, next, previous |
+| `d` `u` | half a page | | `@` | go to a heading |
+| `Space` `PgUp` | a page | | `Ctrl-p` | open a file |
+| `gg` `G` | top, bottom | | `S` | search every file here |
+| `]]` `[[` | next, previous heading | | `f` | follow a link by its letter |
+| `o` `e` | contents, files | | `b` `F` | back, forward |
+| `t` | theme, previewed live | | `L` `H` `x` | next, previous, close tab |
+| `w` | column width | | `c` | copy a code block |
+| `z` `Z` | fold this, fold all | | `E` | open in `$EDITOR` |
+| `r` | show the source | | `q` | quit |
 
-The mouse scrolls, clicks links and outline entries, and drags to scroll.
+Drag to select and copy, double-click for a word, triple-click for a paragraph.
+
+### Settings
+
+`config.toml` lives in `~/.config/silkprint` on Linux and
+`~/Library/Application Support/tech.hyperbliss.silkprint` on macOS. Everything
+in it is optional.
+
+```toml
+default_theme = "nord"
+measure = 100       # reading column width; 0 uses the whole window
+motion = false      # jump instead of easing when you page
+
+[keybindings]
+half_down = "ctrl-d"
+find_file = "ctrl-o"
+```
 
 ## 🎨 Themes
 

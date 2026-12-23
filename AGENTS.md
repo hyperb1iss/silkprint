@@ -23,11 +23,46 @@ subcommand force PDF. See `cli.rs::pdf_signaled` / `effective_input`.
 - `src/warnings.rs` — `SilkprintWarning` + `WarningCollector`
 - `src/render/` — Pipeline orchestration, markdown parsing, Typst emission
 - `src/render/terminal/` — Terminal reader, gated behind the `terminal` feature.
-  `walk.rs` (AST -> `RenderedDoc`), `model.rs` (role-based block model), `ansi.rs`
-  (one-shot renderer), `caps.rs` (color/glyph/graphics detection), `tui/` (ratatui
-  reader: outline, search, theme picker, images, mermaid, in-doc link navigation)
+  See [Terminal reader](#terminal-reader)
 - `src/theme/` — TOML theme parsing, token resolution, WCAG contrast
 - `src/fonts/` — Font loading via rust-embed
+
+## Terminal reader
+
+One layout serves both outputs, so they can't drift apart:
+
+1. `walk.rs` turns the AST into a `RenderedDoc` (`model.rs`): blocks and spans
+   with semantic roles, no widths and no colors.
+2. `compose.rs` lays that out at one width into a `LaidOut` (`lines.rs`): styled
+   `Line`s with links, code ids, and figures attached. All spacing, wrapping, and
+   decoration lives here. `palette.rs` derives the colors from the theme.
+3. `ansi.rs` prints the lines. The TUI (`tui/`) draws them.
+
+In the TUI:
+
+- **Figures** are pictures over cells: images, Mermaid, math, and level 1 and 2
+  titles (`titles.rs`). `figures.rs` loads and encodes them on worker threads.
+  Layout asks `FigureSizes` how many cells one needs and falls back to text until
+  that's known. A title's size comes from font metrics, so it never moves the
+  page, and its text stays in the lines for search and selection.
+- **Code colors** arrive from `colors.rs` after the page is up. Coloring must
+  never change a block's text or height.
+- **Every key** comes from the table in `actions.rs`, which also feeds the help
+  sheet, the command palette, and the `[keybindings]` names.
+- **Chrome** (sidebar, popups, status line) uses named styles built in
+  `chrome.rs`. An unknown name fails a debug assertion.
+- `tests.rs` drives the whole app through a `Reader` helper: press keys, then
+  read the screen.
+
+Rules worth knowing before changing any of it:
+
+- Documents are untrusted. Text goes through `layout::sanitize` before it reaches
+  the terminal, and local links pass `links.rs`, which stops at the repository
+  root. A repository at or above home never counts.
+- Kitty image compression stays off unless `TERM` is `xterm-kitty`. Ghostty says
+  it supports it, then crashes on some of the data.
+- For how it looks, trust a real terminal over the test backend. The backend
+  can't show images or stray cells.
 
 ## Key Dependencies
 
@@ -45,7 +80,7 @@ cargo clippy         # Lint (strict pedantic config)
 cargo test           # Run all tests
 cargo run -- --help  # CLI help
 cargo run -- tests/fixtures/basic.md -o /tmp/test.pdf  # render a PDF
-cargo run -- tests/fixtures/basic.md                   # read in the terminal
+cargo run -- tests/fixtures/tui-ultimate.md            # read in the terminal
 ```
 
 The terminal reader is behind the default `terminal` feature;
