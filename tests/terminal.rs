@@ -1,0 +1,180 @@
+//! The reader and its password prompt in a real terminal, for what only shows
+//! there.
+#![cfg(unix)]
+
+use std::fs::File;
+use std::io::{Read as _, Write as _};
+use std::os::fd::{AsFd as _, OwnedFd};
+use std::path::Path;
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+use lopdf::{EncryptionState, EncryptionVersion, Object, Permissions};
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+use nix::pty::{Winsize, openpty};
+use nix::sys::signal::{Signal, kill};
+use nix::sys::termios::{LocalFlags, tcgetattr};
+use nix::unistd::Pid;
+
+const PATIENCE: Duration = Duration::from_secs(60);
+
+struct Session {
+    child: Child,
+    screen: File,
+    /// Our own end, to look at the modes the program leaves behind.
+    tty: OwnedFd,
+    seen: String,
+    _home: tempfile::TempDir,
+}
+
+impl Session {
+    fn start(file: &Path, envs: &[(&str, &str)]) -> Self {
+        let size = Winsize {
+            ws_row: 24,
+            ws_col: 80,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        let pty = openpty(Some(&size), None).expect("a terminal");
+        let end = || pty.slave.try_clone().expect("another handle");
+        let home = tempfile::tempdir().expect("tempdir");
+        let child = Command::new(assert_cmd::cargo::cargo_bin!("silkprint"))
+            .args(["--no-images", "--theme", "silk-dark"])
+            .arg(file)
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path().join("config"))
+            .env("XDG_DATA_HOME", home.path().join("data"))
+            .env("TERM", "xterm-256color")
+            .envs(envs.iter().copied())
+            .stdin(end())
+            .stdout(end())
+            .stderr(end())
+            .spawn()
+            .expect("start");
+        Self {
+            child,
+            screen: File::from(pty.master),
+            tty: pty.slave,
+            seen: String::new(),
+            _home: home,
+        }
+    }
+
+    /// Read what the program writes until `text` is in it.
+    fn wait_for(&mut self, text: &str) {
+        let deadline = Instant::now() + PATIENCE;
+        while !self.seen.contains(text) {
+            assert!(Instant::now() < deadline, "no {text:?} in {:?}", self.seen);
+            self.read();
+        }
+    }
+
+    fn read(&mut self) {
+        let mut fds = [PollFd::new(self.screen.as_fd(), PollFlags::POLLIN)];
+        let timeout = PollTimeout::from(50_u8);
+        if poll(&mut fds, timeout).is_ok_and(|ready| ready > 0) {
+            let mut bytes = [0; 4096];
+            let count = self.screen.read(&mut bytes).expect("read");
+            self.seen
+                .push_str(&String::from_utf8_lossy(&bytes[..count]));
+        }
+    }
+
+    fn press(&mut self, keys: &str) {
+        self.screen.write_all(keys.as_bytes()).expect("type");
+    }
+
+    fn wait_for_end(&mut self) {
+        let deadline = Instant::now() + PATIENCE;
+        while self.child.try_wait().expect("wait").is_none() {
+            assert!(Instant::now() < deadline, "still running: {:?}", self.seen);
+            self.read();
+        }
+        self.read();
+    }
+
+    fn shows_typing(&self) -> bool {
+        let modes = tcgetattr(&self.tty).expect("modes").local_flags;
+        modes.contains(LocalFlags::ECHO | LocalFlags::ICANON)
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn locked_pdf(path: &Path) {
+    let mut pdf = Vec::new();
+    let markdown = path.with_extension("md");
+    std::fs::write(&markdown, "# Secret\n").expect("write");
+    assert_cmd::Command::new(assert_cmd::cargo::cargo_bin!("silkprint"))
+        .arg(&markdown)
+        .args(["-o", "-"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone_into(&mut pdf);
+    let mut doc = lopdf::Document::load_mem(&pdf).expect("our own PDF");
+    let id = Object::string_literal("0123456789abcdef");
+    doc.trailer.set("ID", vec![id.clone(), id]);
+    let version = EncryptionVersion::V2 {
+        document: &doc,
+        owner_password: "owner",
+        user_password: "sesame",
+        key_length: 128,
+        permissions: Permissions::all(),
+    };
+    let state = EncryptionState::try_from(version).expect("a key");
+    doc.encrypt(&state).expect("encrypt");
+    doc.save(path).expect("save");
+}
+
+#[test]
+fn a_password_prompt_that_is_stopped_gives_the_terminal_back() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("locked.pdf");
+    locked_pdf(&path);
+
+    let mut session = Session::start(&path, &[]);
+    assert!(session.shows_typing());
+    session.wait_for("password for");
+    assert!(!session.shows_typing(), "the password would be readable");
+    let pid = i32::try_from(session.child.id()).expect("a process");
+    kill(Pid::from_raw(pid), Signal::SIGTERM).expect("signal");
+    session.wait_for_end();
+    assert!(session.shows_typing());
+
+    let mut session = Session::start(&path, &[]);
+    session.wait_for("password for");
+    session.press("sesame\r");
+    session.wait_for("Secret");
+    assert!(!session.seen.contains("sesame"));
+    session.press("q");
+    session.wait_for_end();
+    assert!(session.shows_typing());
+}
+
+#[test]
+fn log_lines_stay_off_the_page() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("a.md");
+    std::fs::write(&path, "# Hello\n\nSome text.\n").expect("write");
+    // Everything that is logged anywhere, while making a print preview.
+    let mut session = Session::start(&path, &[("RUST_LOG", "trace")]);
+    session.wait_for("Some");
+    session.press("p");
+    session.wait_for("page");
+    session.press("q");
+    session.wait_for_end();
+    let taken = "\u{1b}[?1049h";
+    let (before, page) = session.seen.split_once(taken).expect("the reader opened");
+    assert!(before.contains("TRACE"), "nothing was logged at all");
+    let (page, _) = page.split_once("\u{1b}[?1049l").expect("the reader closed");
+    for level in ["TRACE", "DEBUG", " INFO", " WARN"] {
+        assert!(!page.contains(level), "{level} in {page:?}");
+    }
+}

@@ -20,6 +20,7 @@ pub mod model;
 pub mod palette;
 pub mod style;
 pub mod table;
+pub mod tty;
 pub mod tui;
 pub mod walk;
 

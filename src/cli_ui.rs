@@ -148,10 +148,19 @@ pub(crate) fn setup_tracing(verbose: u8, quiet: bool) {
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(filter)),
         )
-        .with_writer(io::stderr)
+        .with_writer(log_output)
         .with_ansi(color_enabled())
         .without_time()
         .init();
+}
+
+/// Where log lines go: nowhere while they would land on top of a document.
+fn log_output() -> Box<dyn io::Write> {
+    #[cfg(feature = "terminal")]
+    if silkprint::render::terminal::tty::is_taken() {
+        return Box::new(io::sink());
+    }
+    Box::new(io::stderr())
 }
 
 pub(crate) const SEPARATOR: &str = "\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}";

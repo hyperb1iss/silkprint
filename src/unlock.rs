@@ -1,11 +1,13 @@
 //! Opening PDFs from the command line, protected ones included.
 
 use std::io::{self, IsTerminal, Write};
+use std::time::Duration;
 
-use ratatui::crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, read};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, poll, read};
 use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use silkprint::error::SilkprintError;
 use silkprint::render::document::Document;
+use silkprint::render::terminal::tty::{Keyboard, Signals};
 
 use crate::cli_ui::purple;
 
@@ -21,10 +23,10 @@ pub(crate) fn unlock(
         match open(password.as_deref()) {
             Ok(document) => return Ok((document, password)),
             Err(error @ SilkprintError::PdfPasswordRequired) => {
-                password = Some(ask_password(name, false).ok_or(error)?);
+                password = Some(answer(name, false, error)?);
             }
             Err(error @ SilkprintError::PdfPasswordIncorrect) => {
-                password = Some(ask_password(name, true).ok_or(error)?);
+                password = Some(answer(name, true, error)?);
             }
             Err(error) => return Err(error.into()),
         }
@@ -32,24 +34,37 @@ pub(crate) fn unlock(
     Ok((open(password.as_deref())?, password))
 }
 
+/// The user's answer, or `error` if there is no terminal to ask on.
+fn answer(name: &str, again: bool, error: SilkprintError) -> miette::Result<String> {
+    if !io::stderr().is_terminal() {
+        return Err(error.into());
+    }
+    ask_password(name, again)
+        .ok_or_else(|| miette::miette!("{name} stays locked, no password given"))
+}
+
 /// Asks for a password on the terminal, showing a dot for every character.
-/// `None` if there is no terminal, or no answer.
 fn ask_password(name: &str, again: bool) -> Option<String> {
     let mut out = io::stderr();
-    if !out.is_terminal() {
-        return None;
-    }
     let name: String = name.chars().filter(|c| !c.is_control()).collect();
     let label = if again {
         "wrong password for"
     } else {
         "password for"
     };
+    let signals = Signals::listen();
+    let keyboard = Keyboard::open();
     enable_raw_mode().ok()?;
     let _ = write!(out, "  {} {name}: ", purple(label));
     let _ = out.flush();
     let mut typed = String::new();
     let answer = loop {
+        if signals.stop() || !keyboard.wait(Duration::from_millis(100)) {
+            break None;
+        }
+        if !poll(Duration::ZERO).unwrap_or(false) {
+            continue;
+        }
         let Ok(event) = read() else { break None };
         let Event::Key(key) = event else { continue };
         if key.kind == KeyEventKind::Release {
@@ -79,5 +94,9 @@ fn ask_password(name: &str, again: bool) -> Option<String> {
     // Leave nothing behind for the document to follow.
     let _ = write!(out, "\r\u{1b}[2K");
     let _ = out.flush();
+    if signals.stop() {
+        // What a shell reports for a program that was told to end.
+        std::process::exit(143);
+    }
     answer
 }
