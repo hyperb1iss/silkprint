@@ -39,7 +39,7 @@ run *ARGS:
 
 # ── WASM ──────────────────────────────────────────────────────
 
-wasm_bindgen_version := "0.2.122"
+wasm_bindgen_version := "0.2.130"
 
 # Install wasm-bindgen locally when the CLI is not already available.
 wasm-bindgen-tool:
