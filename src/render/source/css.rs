@@ -111,8 +111,9 @@ pub struct Css {
     /// With the place each has in the sheets, because the last one wins.
     rules: HashMap<(String, String), (usize, Hint)>,
     count: usize,
-    /// Classes the page shows some of the time: the tab that was clicked last,
-    /// or a column on wide screens. What can't be told here counts as shown.
+    /// Classes and ids, as `.name` and `#name`, that the page shows some of the
+    /// time: the tab that was clicked last, or a column on wide screens. What
+    /// can't be told here counts as shown.
     shown: HashSet<String>,
     /// Show what the page hides.
     pub reveal: bool,
@@ -152,7 +153,7 @@ impl Css {
                 rule.0 = self.count;
                 rule.1.cover(hint);
             } else if hint.hidden == Some(false) {
-                self.shown.extend(revealed_classes(selector));
+                self.shown.extend(revealed(selector));
             }
         }
     }
@@ -160,7 +161,10 @@ impl Css {
     /// Everything the rules and the `style` attribute say about an element.
     pub fn hint(&self, element: &Element) -> Hint {
         let mut hint = Hint {
-            hidden: element.attr("hidden").map(|_| true),
+            // A browser finds what is hidden until then, and opens it.
+            hidden: element
+                .attr("hidden")
+                .and_then(|until| (until != "until-found").then_some(true)),
             ..Hint::default()
         };
         if !self.rules.is_empty() {
@@ -186,7 +190,9 @@ impl Css {
                     .filter_map(|class| rule(&tag, class))
                     .collect(),
             );
-            if element.classes().any(|class| self.shown.contains(class)) {
+            let id = element.id().map(|id| format!("#{id}"));
+            let mut names = element.classes().map(|class| format!(".{class}")).chain(id);
+            if names.any(|name| self.shown.contains(&name)) {
                 hint.hidden = None;
             }
         }
@@ -208,7 +214,7 @@ impl Css {
         let toggled: Vec<String> = element
             .classes()
             .filter(hiding)
-            .map(str::to_string)
+            .map(|class| format!(".{class}"))
             .collect();
         if !toggled.is_empty() && self.hint(element).hidden != Some(true) {
             self.shown.extend(toggled);
@@ -269,18 +275,19 @@ fn block_end(text: &str) -> usize {
     text.len()
 }
 
-/// Classes of the elements a selector is about. Hovering doesn't count, since it
-/// shows things only for a moment.
-fn revealed_classes(selector: &str) -> impl Iterator<Item = String> {
+/// Classes and ids of the elements a selector is about. Hovering doesn't count,
+/// since it shows things only for a moment.
+fn revealed(selector: &str) -> impl Iterator<Item = String> {
     let element = selector
         .trim()
         .rsplit([' ', '>', '~', '+'])
         .next()
         .filter(|_| !selector.contains(":hover") && !selector.contains(":focus"))
         .unwrap_or_default();
-    element.split('.').skip(1).map(|class| {
-        let end = class.find([':', '[', '#']).unwrap_or(class.len());
-        class[..end].to_string()
+    element.match_indices(['.', '#']).map(|(start, _)| {
+        let name = &element[start..];
+        let end = name[1..].find([':', '[', '#', '.']);
+        name[..end.map_or(name.len(), |end| end + 1)].to_string()
     })
 }
 

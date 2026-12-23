@@ -90,7 +90,8 @@ pub fn convert(bytes: &[u8]) -> Converted {
     let mut host = Page::default();
     let article = article::find(&page, &mut css);
     let mut blocks = read_page(&page, &css, &article.navigation, &mut 0, &mut host);
-    if blocks.is_empty() {
+    let is_bare = |block: &Block| matches!(block, Block::Heading { .. } | Block::Anchor(_));
+    if blocks.iter().all(is_bare) && !article.navigation.is_empty() {
         // On a page that only leads to others, the links are the content.
         blocks = read_page(&page, &css, &HashSet::new(), &mut 0, &mut host);
     }
@@ -1184,7 +1185,6 @@ pub fn is_invisible(node: NodeOf<'_>, element: &Element) -> bool {
             | "canvas"
             | "audio"
             | "video"
-            | "button"
             | "select"
             | "textarea"
             | "datalist"
@@ -1200,7 +1200,17 @@ pub fn is_invisible(node: NodeOf<'_>, element: &Element) -> bool {
         || matches!(name, "nobr" | "img") && element.attr("aria-hidden") == Some("true")
         // Doxygen's search results, before anyone has searched.
         || element.id() == Some("MSearchResultsWindow");
+    // Buttons do something, but the one in a heading opens what it names.
+    let is_button = name == "button" && {
+        let is_title = |node: NodeOf<'_>| {
+            let element = node.value().as_element();
+            let name = element.map_or("", |element| element.name());
+            matches!(name, "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "summary")
+        };
+        !node.ancestors().any(is_title) && !node.descendants().any(is_title)
+    };
     dead || is_script
+        || is_button
         || is_closed
         || is_drawn
         || element.classes().any(|class| {
@@ -2474,9 +2484,13 @@ mod tests {
                 "class=tab",
             ),
             (".tab{display:none}", "class=tab style='display:block'"),
+            (
+                ".tab{display:none} #a:checked ~ #one, #b:checked ~ #two{display:block}",
+                "class=tab id=one",
+            ),
         ] {
             let page = format!(
-                "<style>{sheet}</style><p>Pick.<div {open}>Linux</div><div class=tab>Mac</div>"
+                "<style>{sheet}</style><p>Pick.<div {open}>Linux</div><div class=tab id=two>Mac</div>"
             );
             assert_eq!(body(&page), "Pick.\n\nLinux\n\nMac\n", "{sheet}");
         }
@@ -2487,6 +2501,24 @@ mod tests {
             let page = format!("<style>{sheet}</style><p>Pick.<div class=tab>Mac</div>");
             assert_eq!(body(&page), "Pick.\n", "{sheet}");
         }
+    }
+
+    #[test]
+    fn questions_stay_above_their_answers() {
+        let page = "<p>Ask away.<h3><button>Why?</button></h3><div hidden=until-found>So.</div>\
+             <button><h3>How?</h3></button><p>Thus. <button>Copy</button>";
+        assert_eq!(
+            body(page),
+            "Ask away.\n\n### Why?\n\nSo.\n\n### How?\n\nThus.\n"
+        );
+    }
+
+    #[test]
+    fn a_page_of_links_shows_them_under_its_heading() {
+        let links = "<li><a href=/a>One</a><li><a href=/b>Two</a>";
+        let page = body(&format!("<h1>Site map</h1><nav><ul>{links}</ul></nav>"));
+        assert!(page.starts_with("# Site map\n\n- [One]"), "{page}");
+        assert!(page.contains("[Two]"), "{page}");
     }
 
     #[test]
