@@ -43,17 +43,32 @@ const MAX_JPX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Refusal(pub String);
 
-/// Checks an image before anything decodes it.
+/// Checks an image, and the masks that come with it, before anything decodes
+/// them.
 ///
-/// `width` and `height` are what the image dictionary claims. Several codecs
-/// take their size from elsewhere, so the claim alone says nothing about them.
-/// JPEG needs no check of its own: hayro shrinks its header to the claim.
-pub(super) fn vet_image(width: u32, height: u32, stream: &Stream<'_>) -> Result<(), Refusal> {
-    vet_size(width.into(), height.into())?;
-    let filters = stream.filters();
-    for (position, filter) in filters.iter().enumerate() {
+/// The claimed size is read the way hayro reads it. Several codecs take their
+/// size from elsewhere, so for them the claim says nothing. JPEG needs no check
+/// of its own: hayro shrinks its header to the claim.
+pub(super) fn vet_image(image: &Stream<'_>) -> Result<(), Refusal> {
+    vet_stream(image)?;
+    [keys::SMASK, keys::MASK]
+        .into_iter()
+        .filter_map(|key| image.dict().get::<Stream<'_>>(key))
+        .try_for_each(|mask| vet_stream(&mask))
+}
+
+fn vet_stream(stream: &Stream<'_>) -> Result<(), Refusal> {
+    let dict = stream.dict();
+    let side = |short: &[u8], long: &[u8]| {
+        let side = dict.get::<u32>(short).or_else(|| dict.get::<u32>(long));
+        u64::from(side.unwrap_or(0))
+    };
+    let height = side(keys::H, keys::HEIGHT);
+    vet_size(side(keys::W, keys::WIDTH), height)?;
+
+    for (position, filter) in stream.filters().iter().enumerate() {
         match filter {
-            Filter::CcittFaxDecode => vet_size(fax_columns(stream.dict()), height.into())?,
+            Filter::CcittFaxDecode => vet_size(fax_columns(dict), height)?,
             // Another filter in front hides the header, and no known producer
             // does it.
             Filter::Jbig2Decode if position > 0 => {
@@ -72,10 +87,9 @@ pub(super) fn vet_image(width: u32, height: u32, stream: &Stream<'_>) -> Result<
             Filter::JpxDecode => {
                 let cost = jpx::working_memory(&stream.raw_data());
                 if cost > MAX_JPX_BYTES {
-                    return Err(Refusal(format!(
-                        "a JPEG 2000 image that needs about {} GB to decode",
-                        cost / 1_000_000_000
-                    )));
+                    return Err(Refusal(
+                        "a JPEG 2000 image that needs too much memory to decode".to_owned(),
+                    ));
                 }
             }
             _ => {}
@@ -98,26 +112,26 @@ fn fax_columns(dict: &Dict<'_>) -> u64 {
         .into_iter()
         .filter_map(|key| dict.get::<Object<'_>>(key))
         .flat_map(|params| match params {
-            Object::Array(list) => list.iter::<Object<'_>>().collect(),
-            single => vec![single],
+            Object::Array(list) => list.filter_iter::<Dict<'_>>().collect(),
+            single => Vec::from_iter(single.into_dict()),
         })
-        .filter_map(Object::into_dict)
         .filter_map(|params| params.get::<usize>(keys::COLUMNS))
         .map(|columns| u64::try_from(columns).unwrap_or(u64::MAX))
         .fold(DEFAULT, u64::max)
 }
 
-/// Reads just enough of a JPEG 2000 codestream to price it.
+/// Prices a JPEG 2000 image without decoding it.
 ///
 /// A header of under a hundred bytes can declare billions of samples, or carve
 /// a modest image into one-sample tiles or precincts that each cost a struct.
+/// Following the markers would only work as long as this parser and the
+/// decoder's agree on every malformed file. So nothing is followed: whatever
+/// reads as a size or a coding style counts, wherever it is, and the dearest
+/// wins. In image data either is one chance in trillions.
 mod jpx {
     const START_AND_SIZE: [u8; 4] = [0xFF, 0x4F, 0xFF, 0x51];
     const COD: u8 = 0x52;
     const COC: u8 = 0x53;
-    const TILE_PART: u8 = 0x90;
-    const DATA: u8 = 0x93;
-    const END: u8 = 0xD9;
 
     /// Rough decoder overhead per sample, code block and tile component.
     const SAMPLE_BYTES: u64 = 12;
@@ -126,99 +140,55 @@ mod jpx {
     const TILE_COMPONENT_BYTES: u64 = 256;
 
     pub fn working_memory(data: &[u8]) -> u64 {
-        // A container could hold decoy codestreams; the dearest one counts.
+        let style = Style::finest(data);
         data.windows(START_AND_SIZE.len())
             .enumerate()
             .filter(|(_, window)| *window == START_AND_SIZE)
-            .take(64)
-            .filter_map(|(at, _)| data.get(at + 2..))
-            .filter_map(price)
+            .filter_map(|(at, _)| Size::read(data.get(at + 6..)?))
+            .map(|size| size.price(&style))
             .max()
             .unwrap_or(0)
     }
 
-    fn price(data: &[u8]) -> Option<u64> {
-        let size = Size::read(data.get(4..)?)?;
-        let area = size.width.checked_mul(size.height)?;
-        let samples = area.saturating_mul(size.components);
-
-        let mut style = Style {
-            block_area: u64::MAX,
-            layers: 1,
-        };
-        let mut at = 2 + usize::from(word(data, 2)?);
-        while let Some([0xFF, marker]) = data.get(at..at + 2) {
-            match *marker {
-                COD => style.read_default(data.get(at + 4..)?),
-                COC => style.read_component(data.get(at + 4..)?, size.components),
-                END => break,
-                _ => {}
-            }
-            // Tile data is skipped by the length its header declares.
-            if *marker == TILE_PART {
-                let length = usize::try_from(long(data, at + 6)?).ok()?;
-                let header = tile_header(data, at + 12, &mut style, size.components);
-                at = if length == 0 { header } else { at + length };
-                continue;
-            }
-            at += 2 + usize::from(word(data, at + 2)?);
-        }
-
-        let blocks = samples / style.block_area.max(1);
-        let tiles = size
-            .width
-            .div_ceil(size.tile_width)
-            .saturating_mul(size.height.div_ceil(size.tile_height));
-        Some(
-            samples
-                .saturating_mul(SAMPLE_BYTES)
-                .saturating_add(
-                    blocks.saturating_mul(BLOCK_BYTES + LAYER_BYTES * u64::from(style.layers)),
-                )
-                .saturating_add(
-                    tiles
-                        .saturating_mul(size.components)
-                        .saturating_mul(TILE_COMPONENT_BYTES),
-                ),
-        )
-    }
-
-    fn tile_header(data: &[u8], mut at: usize, style: &mut Style, components: u64) -> usize {
-        while let Some([0xFF, marker]) = data.get(at..at + 2) {
-            let body = data.get(at + 4..).unwrap_or_default();
-            match *marker {
-                COD => style.read_default(body),
-                COC => style.read_component(body, components),
-                DATA | END => return data.len(),
-                _ => {}
-            }
-            let Some(length) = word(data, at + 2) else {
-                break;
-            };
-            at += 2 + usize::from(length);
-        }
-        data.len()
-    }
-
     struct Size {
-        width: u64,
-        height: u64,
-        tile_width: u64,
-        tile_height: u64,
+        samples: u64,
+        tiles: u64,
         components: u64,
     }
 
     impl Size {
-        /// Reads a SIZ segment, starting after its length and capability words.
+        /// Reads a SIZ segment, starting after its length.
         fn read(data: &[u8]) -> Option<Self> {
             let field = |index: usize| long(data, 2 + index * 4).map(u64::from);
+            let components = u64::from(word(data, 34)?).max(1);
+            // Tiles start at an origin of their own, so they can outnumber the
+            // pixels.
+            let tiles =
+                |end: u64, origin: u64, size: u64| end.saturating_sub(origin).div_ceil(size.max(1));
+            let width = field(0)?.saturating_sub(field(2)?);
+            let height = field(1)?.saturating_sub(field(3)?);
             Some(Self {
-                width: field(0)?.saturating_sub(field(2)?),
-                height: field(1)?.saturating_sub(field(3)?),
-                tile_width: field(4)?.max(1),
-                tile_height: field(5)?.max(1),
-                components: u64::from(word(data, 34)?).max(1),
+                samples: width.saturating_mul(height).saturating_mul(components),
+                tiles: tiles(field(0)?, field(6)?, field(4)?).saturating_mul(tiles(
+                    field(1)?,
+                    field(7)?,
+                    field(5)?,
+                )),
+                components,
             })
+        }
+
+        fn price(&self, style: &Style) -> u64 {
+            let blocks = self.samples / style.block_area;
+            let block = BLOCK_BYTES + LAYER_BYTES * u64::from(style.layers);
+            self.samples
+                .saturating_mul(SAMPLE_BYTES)
+                .saturating_add(blocks.saturating_mul(block))
+                .saturating_add(
+                    self.tiles
+                        .saturating_mul(self.components)
+                        .saturating_mul(TILE_COMPONENT_BYTES),
+                )
         }
     }
 
@@ -229,38 +199,66 @@ mod jpx {
     }
 
     impl Style {
-        fn read_default(&mut self, body: &[u8]) {
-            let (Some(flags), Some(layers)) = (body.first(), word(body, 2)) else {
-                return;
+        fn finest(data: &[u8]) -> Self {
+            let mut style = Self {
+                block_area: 1 << 12,
+                layers: 1,
             };
-            self.layers = self.layers.max(layers.min(32));
-            self.read_blocks(flags & 1 == 1, body.get(5..).unwrap_or_default());
-        }
-
-        fn read_component(&mut self, body: &[u8], components: u64) {
-            let index_bytes = if components < 257 { 1 } else { 2 };
-            let Some(flags) = body.get(index_bytes) else {
-                return;
-            };
-            self.read_blocks(
-                flags & 1 == 1,
-                body.get(index_bytes + 1..).unwrap_or_default(),
-            );
-        }
-
-        /// `body` starts at the number of decomposition levels.
-        fn read_blocks(&mut self, has_precincts: bool, body: &[u8]) {
-            let [levels, width, height, _, _, precincts @ ..] = body else {
-                return;
-            };
-            let exponent = u32::from(width & 0xF) + u32::from(height & 0xF) + 4;
-            self.block_area = self.block_area.min(1 << exponent);
-            if has_precincts {
-                for precinct in precincts.iter().take(usize::from(*levels) + 1) {
-                    let exponent = u32::from(precinct & 0xF) + u32::from(precinct >> 4);
-                    self.block_area = self.block_area.min(1 << exponent);
+            for (at, window) in data.windows(2).enumerate() {
+                // The declared length is skipped: the decoder ignores it.
+                let body = data.get(at + 4..).unwrap_or_default();
+                match window {
+                    [0xFF, COD] => style.read_default(body),
+                    // The component index takes two bytes in images with more
+                    // than 256 of them.
+                    [0xFF, COC] => {
+                        style.read_blocks(body.get(1..).unwrap_or_default());
+                        style.read_blocks(body.get(2..).unwrap_or_default());
+                    }
+                    _ => {}
                 }
             }
+            style
+        }
+
+        fn read_default(&mut self, body: &[u8]) {
+            let [flags, 0..=4, 0, layers @ 1..=32, _, rest @ ..] = body else {
+                return;
+            };
+            if self.read_parameters(*flags, rest) {
+                self.layers = self.layers.max(u16::from(*layers));
+            }
+        }
+
+        /// `body` starts at the flags of a component's style.
+        fn read_blocks(&mut self, body: &[u8]) {
+            if let [flags, rest @ ..] = body {
+                self.read_parameters(*flags, rest);
+            }
+        }
+
+        /// `body` starts at the number of decomposition levels. Returns false
+        /// if the decoder would reject it.
+        fn read_parameters(&mut self, flags: u8, body: &[u8]) -> bool {
+            let [
+                levels @ 0..=32,
+                width @ 0..=8,
+                height @ 0..=8,
+                _,
+                0 | 1,
+                precincts @ ..,
+            ] = body
+            else {
+                return false;
+            };
+            let mut exponent = u32::from(width + height) + 4;
+            if flags & 1 == 1 {
+                for precinct in precincts.iter().take(usize::from(*levels) + 1) {
+                    exponent = exponent.min(u32::from(precinct & 0xF) + u32::from(precinct >> 4));
+                }
+            }
+            self.block_area = self.block_area.min(1 << exponent);
+            true
         }
     }
 
@@ -324,10 +322,40 @@ mod jpx {
         }
 
         #[test]
-        fn a_decoy_codestream_does_not_hide_the_real_one() {
-            let mut data = codestream(8, 8, 1, None);
-            data.extend(codestream(90_000, 90_000, 1, None));
+        fn decoys_and_broken_tails_do_not_hide_the_real_size() {
+            let real = codestream(90_000, 90_000, 1, None);
+            let mut data = codestream(8, 8, 1, None).repeat(100);
+            data.extend(&real);
             assert!(working_memory(&data) > 90_000_000_000);
+
+            let mut data = real;
+            data.truncate(data.len() - 1);
+            data.push(0);
+            assert!(working_memory(&data) > 90_000_000_000);
+        }
+
+        #[test]
+        fn tiles_outside_the_image_are_priced() {
+            // An 8 by 8 image at the far corner of a grid of one-pixel tiles.
+            let mut data = codestream(60_000, 1, 1, None);
+            for offset in [16, 20] {
+                data[offset..offset + 4].copy_from_slice(&59_992_u32.to_be_bytes());
+            }
+            assert!(working_memory(&data) > 90_000_000_000);
+        }
+
+        #[test]
+        fn a_style_behind_a_false_length_is_priced() {
+            let mut data = codestream(3_000, 3_000, 1, None);
+            let end = data.len() - 2;
+            let fine = codestream(8, 8, 1, Some(0));
+            let style = fine.len() - 22;
+            // The length of the first style claims the second one.
+            let first = end - 14;
+            data[first + 2..first + 4].copy_from_slice(&500_u16.to_be_bytes());
+            data.splice(end..end, fine[style..].iter().copied());
+            let plain = working_memory(&codestream(3_000, 3_000, 1, None));
+            assert!(working_memory(&data) > plain * 10);
         }
 
         #[test]

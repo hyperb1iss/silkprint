@@ -15,7 +15,6 @@ use hayro::hayro_interpret::{
     BlendMode, CacheKey, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
     Paint, SoftMask, TransformExt, interpret_page,
 };
-use hayro::hayro_syntax::object::dict::keys;
 use hayro::hayro_syntax::page::Page;
 use hayro::kurbo::{self, Affine, BezPath, Shape};
 use unicode_normalization::UnicodeNormalization;
@@ -617,9 +616,9 @@ impl<'a> Device<'a> for Scanner {
         self.vet_mask(props.soft_mask.as_ref());
         self.vet_paint(&props.paint);
         for glyph in run.glyphs() {
-            if let Glyph::Type3(shape) = &**glyph
-                && self.vetted.insert(shape.cache_key())
-            {
+            // Not worth remembering: what a glyph draws depends on the resources
+            // around it, which its key leaves out.
+            if let Glyph::Type3(shape) = &**glyph {
                 self.nested += 1;
                 shape.interpret(self, props.transform, glyph.transform(), &props.paint);
                 self.nested -= 1;
@@ -638,20 +637,14 @@ impl<'a> Device<'a> for Scanner {
             Image::Raster(raster) => (raster.stream(), true),
             Image::Stencil(stencil) => (stencil.stream(), false),
         };
-        if let Err(refusal) = guard::vet_image(width, height, stream) {
-            self.refuse(refusal);
-        }
-        for key in [keys::SMASK, keys::MASK] {
-            if let Some(mask) = stream
-                .dict()
-                .get::<hayro::hayro_syntax::object::Stream<'_>>(key)
-            {
-                let side = |key| mask.dict().get::<u32>(key).unwrap_or(0);
-                if let Err(refusal) = guard::vet_image(side(keys::WIDTH), side(keys::HEIGHT), &mask)
-                {
-                    self.refuse(refusal);
-                }
+        match (guard::vet_image(stream), &image) {
+            (Err(refusal), _) => self.refuse(refusal),
+            // The paint, which can hold images as well, only comes with the
+            // decoded stencil.
+            (Ok(()), Image::Stencil(stencil)) => {
+                stencil.with_stencil(|_, paint| self.vet_paint(paint), None);
             }
+            (Ok(()), Image::Raster(_)) => {}
         }
         if self.nested == 0 && is_raster {
             let size = kurbo::Size::new(f64::from(pixels(width)), f64::from(pixels(height)));

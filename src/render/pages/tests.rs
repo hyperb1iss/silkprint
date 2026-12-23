@@ -738,7 +738,7 @@ mod drawing {
             ),
             (format!("/F /CCF /DP {wide}"), fax.to_vec()),
             (
-                format!("/Filter [/ASCIIHexDecode /CCITTFaxDecode] /DecodeParms [null {wide}]"),
+                format!("/Filter [/ASCIIHexDecode /CCITTFaxDecode] /DecodeParms [999 0 R {wide}]"),
                 b"FFFFFFFF>".to_vec(),
             ),
         ] {
@@ -751,6 +751,96 @@ mod drawing {
             assert_eq!(doc.text(0).as_str(), "still text");
             assert!(doc.render(1, 300, &PageStyle::default()).is_ok());
         }
+    }
+
+    #[test]
+    fn an_image_bomb_is_found_wherever_it_hides() {
+        const BOMB: &str = "/Type /XObject /Subtype /Image /Width 90000 /Height 90000 \
+                            /ColorSpace /DeviceGray /BitsPerComponent 1";
+        let refused = |builder: Builder, page: usize| {
+            let error = open(builder.finish(&[page], ""))
+                .render(0, 100, &PageStyle::default())
+                .err();
+            // Failing later, by running out of time or memory, does not count.
+            matches!(error, Some(SilkprintError::PdfPage { reason, .. })
+                if reason.contains("90000x90000 image"))
+        };
+
+        // In the pattern that a stencil is painted with.
+        let mut builder = Builder::new();
+        let bomb = builder.add_stream(BOMB, b"x");
+        let pattern = builder.add_stream(
+            &format!(
+                "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 50 50] \
+                 /XStep 50 /YStep 50 /Resources << /XObject << /I {bomb} 0 R >> >>"
+            ),
+            b"40 0 0 40 0 0 cm /I Do",
+        );
+        let stencil = builder.add_stream(
+            "/Type /XObject /Subtype /Image /ImageMask true /Width 8 /Height 8 \
+             /BitsPerComponent 1",
+            &[0; 8],
+        );
+        let page = builder.page(
+            "/Pattern cs /P scn 90 0 0 90 0 0 cm /S Do",
+            "0 0 100 100",
+            &format!(
+                "/Resources << /Pattern << /P {pattern} 0 R >> /XObject << /S {stencil} 0 R >> >>"
+            ),
+        );
+        assert!(refused(builder, page), "pattern of a stencil");
+
+        // In a mask that gives its size under the short names.
+        let mut builder = Builder::new();
+        let mask = builder.add_stream(
+            "/Type /XObject /Subtype /Image /W 90000 /H 90000 /BPC 1 /ColorSpace /DeviceGray",
+            b"x",
+        );
+        let image = builder.add_stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
+                 /BitsPerComponent 8 /SMask {mask} 0 R"
+            ),
+            b"x",
+        );
+        let page = builder.page(
+            "90 0 0 90 0 0 cm /I Do",
+            "0 0 100 100",
+            &format!("/Resources << /XObject << /I {image} 0 R >> >>"),
+        );
+        assert!(refused(builder, page), "mask with short names");
+
+        // Behind a name that means one image on the page and another in a form.
+        let mut builder = Builder::new();
+        let bomb = builder.add_stream(BOMB, b"x");
+        let small = builder.add_stream(
+            "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8",
+            b"x",
+        );
+        let glyph = builder.add_stream("", b"1000 0 d0 800 0 0 800 0 0 cm /I Do");
+        let font = builder.add(format!(
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] \
+             /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a {glyph} 0 R >> \
+             /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] >>"
+        ));
+        let text = "BT /T 20 Tf 30 30 Td (a) Tj ET";
+        let form = builder.add_stream(
+            &format!(
+                "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources \
+                 << /Font << /T {font} 0 R >> /XObject << /I {bomb} 0 R >> >>"
+            ),
+            text.as_bytes(),
+        );
+        let page = builder.page(
+            &format!("{text} /F Do"),
+            "0 0 100 100",
+            &format!(
+                "/Resources << /Font << /T {font} 0 R >> \
+                 /XObject << /I {small} 0 R /F {form} 0 R >> >>"
+            ),
+        );
+        assert!(refused(builder, page), "glyph under other resources");
     }
 
     #[test]
