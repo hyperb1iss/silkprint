@@ -1176,6 +1176,38 @@ mod tests {
     }
 
     #[test]
+    fn colored_text_is_readable_wherever_it_is() {
+        use crate::theme::contrast::contrast_ratio;
+        for info in crate::theme::builtin::list_themes() {
+            let source = crate::ThemeSource::BuiltIn(info.name.to_string());
+            let mut warnings = crate::warnings::WarningCollector::new();
+            let theme = crate::theme::load_theme(&source, &mut warnings).expect("theme");
+            let t = &theme.tokens;
+            let page = &t.page.background;
+            for (background, text) in [
+                (page, &t.text.color),
+                (&t.table.header_background, &t.table.header_text_color),
+            ] {
+                if background.is_empty() || text.is_empty() {
+                    continue;
+                }
+                let most = contrast_ratio(text, background).expect("colors");
+                let rules = super::colors_on(t, background, text);
+                let colors: Vec<&str> = rules.split('"').skip(1).step_by(2).collect();
+                assert_eq!(colors.len(), 3, "{rules}");
+                for color in colors {
+                    let ratio = contrast_ratio(color, background).expect("a color");
+                    assert!(
+                        ratio >= most.min(4.5),
+                        "{}: {color} on {background}",
+                        info.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn title_page_text_is_content_not_code() {
         let mut theme = test_theme();
         theme.tokens.title_page.enabled = true;

@@ -283,6 +283,12 @@ mod tests {
     }
 
     #[test]
+    fn a_diagram_that_makes_the_renderer_panic_is_an_error() {
+        let message = render_source("flowchart LR\n  A --> B\n  C D[/]\n").expect_err("no diagram");
+        assert!(message.contains("gave up"), "{message}");
+    }
+
+    #[test]
     fn rejects_input_that_is_not_a_diagram() {
         for source in ["", "nonsense\n  foo\n", "flowchart LR\n  A -->\n"] {
             assert!(render_source(source).is_err(), "should fail: {source:?}");
