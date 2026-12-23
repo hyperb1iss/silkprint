@@ -1201,14 +1201,9 @@ pub fn is_invisible(node: NodeOf<'_>, element: &Element) -> bool {
         // Doxygen's search results, before anyone has searched.
         || element.id() == Some("MSearchResultsWindow");
     // Buttons do something, but the one in a heading opens what it names.
-    let is_button = name == "button" && {
-        let is_title = |node: NodeOf<'_>| {
-            let element = node.value().as_element();
-            let name = element.map_or("", |element| element.name());
-            matches!(name, "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "summary")
-        };
-        !node.ancestors().any(is_title) && !node.descendants().any(is_title)
-    };
+    let is_button = name == "button"
+        && !node.ancestors().any(|it| is_title(it) && is_all_button(it))
+        && !node.descendants().any(is_title);
     dead || is_script
         || is_button
         || is_closed
@@ -1395,6 +1390,34 @@ fn code_block(pre: ElementRef<'_>) -> Block {
         lang: code_language(pre),
         text: text.trim_end().to_string(),
     }
+}
+
+/// Names the part of the page that follows, like the question of an answer.
+fn is_title(node: NodeOf<'_>) -> bool {
+    node.value().as_element().is_some_and(|element| {
+        matches!(
+            element.name(),
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "summary" | "dt"
+        ) || element.attr("role") == Some("heading")
+    })
+}
+
+/// Whether nothing would be left of a title without its buttons. Next to
+/// other text, they copy or link to it.
+fn is_all_button(title: NodeOf<'_>) -> bool {
+    const ENOUGH: usize = 200;
+    let is_button = |node: NodeOf<'_>| {
+        let element = node.value().as_element();
+        element.is_some_and(|element| element.name() == "button")
+    };
+    let mut texts = title.descendants().take(ENOUGH).filter(|node| {
+        let text = node.value().as_text();
+        text.is_some_and(|text| !text.trim().is_empty())
+    });
+    texts.all(|text| {
+        let mut around = text.ancestors().take_while(|it| it.id() != title.id());
+        around.any(is_button)
+    })
 }
 
 /// Text of a code listing without its line numbers and buttons.
@@ -2511,6 +2534,12 @@ mod tests {
             body(page),
             "Ask away.\n\n### Why?\n\nSo.\n\n### How?\n\nThus.\n"
         );
+        let page = "<dl><dt><button><span>Why?</span></button><dd>So.</dl>\
+             <div role=heading><button>How?</button></div><p>Thus.\
+             <h3>Install <button>Copy</button></h3><p>Like this.";
+        let page = body(page);
+        assert!(page.contains("Why?") && page.contains("How?"), "{page}");
+        assert!(page.contains("### Install\n"), "{page}");
     }
 
     #[test]
