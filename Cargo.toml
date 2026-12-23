@@ -40,6 +40,7 @@ terminal = [
     "dep:syntect",
     "dep:unicode-width",
     "dep:ratatui",
+    "dep:crossterm",
     "dep:ratatui-image",
     "dep:image",
     "dep:open",
@@ -94,6 +95,11 @@ nucleo-matcher = { version = "0.3.1", optional = true }
 ignore = { version = "0.4.33", optional = true }
 opaline = { version = "0.5", default-features = false, features = ["builtin-themes", "gradients", "widgets"], optional = true }
 nix = { version = "0.32", default-features = false, features = ["poll"], optional = true }
+
+# Reading a piped document leaves the keyboard on /dev/tty, which macOS can't
+# poll through kqueue. This makes crossterm use select there instead.
+[target.'cfg(target_os = "macos")'.dependencies]
+crossterm = { version = "0.29", default-features = false, features = ["use-dev-tty"], optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }

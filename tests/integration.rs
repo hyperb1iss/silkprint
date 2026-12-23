@@ -214,3 +214,24 @@ fn test_theme_flag() {
         .assert()
         .success();
 }
+
+#[test]
+fn test_reads_standard_input() {
+    for args in [&["-"][..], &[]] {
+        silkprint()
+            .args(args)
+            .write_stdin("# Piped\n\nhello from a pipe\n")
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("hello from a pipe"));
+    }
+}
+
+#[test]
+fn test_directory_needs_a_terminal() {
+    silkprint()
+        .arg("tests")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("interactive terminal"));
+}

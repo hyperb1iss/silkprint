@@ -1,4 +1,4 @@
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 
 use silkprint::cli::Cli;
@@ -66,7 +66,106 @@ fn effective_reader_pager(
         .unwrap_or_else(|| "less -R".to_string())
 }
 
-pub(crate) fn handle_read(cli: &Cli, input_path: &Path) -> miette::Result<()> {
+/// Read whatever `input` names: a file, a directory, a URL, `-` for standard
+/// input, or nothing at all.
+pub(crate) fn run_reader(cli: &Cli, input: Option<PathBuf>) -> miette::Result<()> {
+    let Some(input) = input else {
+        return if stdin_has_document() {
+            handle_read_stdin(cli, false)
+        } else if io::stdout().is_terminal() && !cli.plain {
+            handle_read_directory(cli, Path::new("."))
+        } else {
+            crate::require_input(None).map(drop)
+        };
+    };
+    if input == Path::new("-") {
+        return handle_read_stdin(cli, true);
+    }
+    if let Some((raw, remote)) = parse_remote_read_input(&input)? {
+        return handle_read_remote(cli, &raw, &remote);
+    }
+    if input.is_dir() {
+        return handle_read_directory(cli, &input);
+    }
+    handle_read(cli, &crate::require_input(Some(input))?)
+}
+
+/// Whether something was piped or redirected into us. A terminal doesn't
+/// count, and neither does `/dev/null` or a descriptor a parent process merely
+/// left open.
+fn stdin_has_document() -> bool {
+    let stdin = io::stdin();
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd;
+        use std::os::unix::fs::FileTypeExt;
+        let Ok(fd) = stdin.as_fd().try_clone_to_owned() else {
+            return false;
+        };
+        std::fs::File::from(fd)
+            .metadata()
+            .is_ok_and(|meta| meta.file_type().is_fifo() || meta.is_file())
+    }
+    #[cfg(not(unix))]
+    {
+        !stdin.is_terminal()
+    }
+}
+
+/// `asked` is whether the user named standard input, or we only noticed it.
+fn handle_read_stdin(cli: &Cli, asked: bool) -> miette::Result<()> {
+    // The interactive reader shows the text as it arrives; anything else needs
+    // all of it first.
+    let interactive = is_interactive(cli);
+    let mut body = Vec::new();
+    if !interactive {
+        io::stdin().read_to_end(&mut body).map_err(|source| {
+            silkprint::error::SilkprintError::InputRead {
+                path: "standard input".to_string(),
+                source,
+            }
+        })?;
+        if body.is_empty() && !asked {
+            return crate::require_input(None).map(drop);
+        }
+    }
+    handle_read_source(
+        cli,
+        ReadSource {
+            input: String::from_utf8_lossy(&body).into_owned(),
+            base_dir: std::env::current_dir().ok(),
+            stream_stdin: interactive,
+            ..ReadSource::default()
+        },
+    )
+}
+
+fn handle_read_directory(cli: &Cli, dir: &Path) -> miette::Result<()> {
+    if !is_interactive(cli) {
+        return Err(silkprint::error::SilkprintError::InputRead {
+            path: dir.display().to_string(),
+            source: io::Error::new(
+                io::ErrorKind::IsADirectory,
+                "browsing a directory needs an interactive terminal",
+            ),
+        }
+        .into());
+    }
+    handle_read_source(
+        cli,
+        ReadSource {
+            base_dir: Some(dir.to_path_buf()),
+            browse: Some(dir.to_path_buf()),
+            ..ReadSource::default()
+        },
+    )
+}
+
+fn is_interactive(cli: &Cli) -> bool {
+    io::stdout().is_terminal() && !cli.plain
+}
+
+fn handle_read(cli: &Cli, input_path: &Path) -> miette::Result<()> {
     let document = read_document_input(input_path)?;
     let base_dir = silkprint::render::origin::local_base_dir(input_path);
     handle_read_source(
@@ -78,11 +177,12 @@ pub(crate) fn handle_read(cli: &Cli, input_path: &Path) -> miette::Result<()> {
             origin: document
                 .watch_path
                 .map(silkprint::render::origin::DocumentOrigin::local),
+            ..ReadSource::default()
         },
     )
 }
 
-pub(crate) fn handle_read_remote(
+fn handle_read_remote(
     cli: &Cli,
     raw: &str,
     input: &silkprint::render::remote::RemoteInput,
@@ -100,15 +200,19 @@ pub(crate) fn handle_read_remote(
             base_dir: None,
             watch_path: None,
             origin: Some(remote.origin),
+            ..ReadSource::default()
         },
     )
 }
 
+#[derive(Default)]
 struct ReadSource {
     input: String,
     base_dir: Option<PathBuf>,
     watch_path: Option<PathBuf>,
     origin: Option<silkprint::render::origin::DocumentOrigin>,
+    stream_stdin: bool,
+    browse: Option<PathBuf>,
 }
 
 fn handle_read_source(cli: &Cli, source: ReadSource) -> miette::Result<()> {
@@ -147,7 +251,7 @@ fn handle_read_source(cli: &Cli, source: ReadSource) -> miette::Result<()> {
         }
     }
 
-    if io::stdout().is_terminal() && !cli.plain {
+    if is_interactive(cli) {
         let (theme, theme_name, _warnings) =
             silkprint::resolve_terminal_theme(&source.input, &options)?;
         silkprint::run_terminal_tui(
@@ -162,7 +266,8 @@ fn handle_read_source(cli: &Cli, source: ReadSource) -> miette::Result<()> {
                 watch_path: source.watch_path,
                 font_dirs: options.font_dirs.clone(),
                 settings: Some(reader_settings.clone()),
-                ..silkprint::TerminalTuiOptions::default()
+                stream_stdin: source.stream_stdin,
+                browse: source.browse,
             },
         )
         .map_err(|e| silkprint::error::SilkprintError::RenderFailed {
@@ -252,12 +357,9 @@ fn page_output(output: &str, pager: &str) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn parse_remote_read_input(
-    input: Option<&PathBuf>,
+fn parse_remote_read_input(
+    input: &Path,
 ) -> miette::Result<Option<(String, silkprint::render::remote::RemoteInput)>> {
-    let Some(input) = input else {
-        return Ok(None);
-    };
     let raw = input.to_string_lossy().into_owned();
     silkprint::render::remote::parse_remote_input(&raw)
         .map(|remote| remote.map(|remote| (raw.clone(), remote)))

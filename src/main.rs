@@ -60,14 +60,7 @@ fn main() -> miette::Result<()> {
         }
         #[cfg(feature = "terminal")]
         Some(silkprint::cli::Command::Read { .. }) => {
-            let effective_input = cli.effective_input();
-            if let Some((raw, remote)) =
-                reader_mode::parse_remote_read_input(effective_input.as_ref())?
-            {
-                return reader_mode::handle_read_remote(&cli, &raw, &remote);
-            }
-            let input = require_input(effective_input)?;
-            return reader_mode::handle_read(&cli, &input);
+            return reader_mode::run_reader(&cli, cli.effective_input());
         }
         None => {}
     }
@@ -76,11 +69,7 @@ fn main() -> miette::Result<()> {
     // --dump-typst / --open) routes to PDF rendering instead.
     #[cfg(feature = "terminal")]
     if !cli.pdf_signaled() {
-        if let Some((raw, remote)) = reader_mode::parse_remote_read_input(cli.input.as_ref())? {
-            return reader_mode::handle_read_remote(&cli, &raw, &remote);
-        }
-        let input = require_input(cli.input.clone())?;
-        return reader_mode::handle_read(&cli, &input);
+        return reader_mode::run_reader(&cli, cli.input.clone());
     }
     let input = require_input(cli.input.clone())?;
     run_pdf(&cli, &input)
