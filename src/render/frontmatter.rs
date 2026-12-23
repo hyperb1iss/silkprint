@@ -142,6 +142,8 @@ struct Sections<'a> {
 /// Take front matter off a document. Lines of dashes are also how to draw a
 /// horizontal rule, so what's between them has to look like front matter.
 fn split(input: &str) -> Option<Sections<'_>> {
+    // Windows programs like to put an invisible mark in front.
+    let input = input.strip_prefix('\u{FEFF}').unwrap_or(input);
     let rest = input.trim_start().strip_prefix("---")?;
     let (dashes, rest) = rest.split_once('\n')?;
     let first = rest.lines().next()?;
@@ -150,7 +152,8 @@ fn split(input: &str) -> Option<Sections<'_>> {
     }
     let mut end = 0;
     let line = rest.split_inclusive('\n').find(|line| {
-        let is_end = line.trim_end() == "---";
+        // YAML also ends at three dots, and Pandoc writes them.
+        let is_end = matches!(line.trim_end(), "---" | "...");
         if !is_end {
             end += line.len();
         }
@@ -159,8 +162,8 @@ fn split(input: &str) -> Option<Sections<'_>> {
     let yaml = &rest[..end];
     let fields = match serde_yaml_ng::from_str::<Value>(yaml) {
         Ok(Value::Mapping(fields)) => Ok(fields),
-        // Nothing but comments.
-        Ok(Value::Null) => Ok(Mapping::new()),
+        Ok(Value::Null) if yaml.trim().is_empty() => Ok(Mapping::new()),
+        // What YAML takes for a comment is a title between two rules.
         Ok(_) => return None,
         Err(error) => {
             let (name, _) = first.split_once(':')?;
@@ -324,6 +327,18 @@ mod tests {
         assert_eq!(fm.invalid, ["toc", "toc-depth", "lang", "title"]);
         assert_eq!(fm.unknown, ["mine"]);
         assert_eq!((fm.toc, fm.toc_depth, fm.lang), (None, None, None));
+    }
+
+    #[test]
+    fn front_matter_from_windows_and_pandoc_is_front_matter() {
+        for input in [
+            "\u{FEFF}---\r\ntitle: T\r\n---\r\nbody\r\n",
+            "---\ntitle: T\n...\nbody\n\n---\n\nmore\n",
+        ] {
+            let (fm, body) = extract(input).expect("should not error");
+            assert_eq!(fm.expect("front matter").title.as_deref(), Some("T"));
+            assert!(body.starts_with("body"), "{body:?}");
+        }
     }
 
     #[test]
