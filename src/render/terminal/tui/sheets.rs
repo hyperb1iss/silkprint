@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::TryRecvError;
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::Duration;
 
 use crate::render::pages::{self, Figure, Link, PagedDocument, Rect};
 use crate::render::terminal::layout::sanitize;
@@ -474,19 +475,20 @@ impl Sheets {
         }));
     }
 
-    /// Take in what the search found since. Returns the pages with new hits
-    /// and how many, or `None` if nothing changed.
-    pub(super) fn poll_search(&mut self) -> Option<Vec<(usize, usize)>> {
+    /// Take in what the search found since, waiting up to `patience` if that's
+    /// nothing yet. Returns the pages with new hits and how many, or `None` if
+    /// nothing changed.
+    pub(super) fn poll_search(&mut self, mut patience: Duration) -> Option<Vec<(usize, usize)>> {
         let feed = self.hits.feed.as_ref()?;
         let mut arrived = Vec::new();
         let done = loop {
-            match feed.results.try_recv() {
+            match feed.results.recv_timeout(std::mem::take(&mut patience)) {
                 Ok((page, hits)) => {
                     arrived.push((page, hits.len()));
                     self.hits.found.insert(page, hits);
                 }
-                Err(TryRecvError::Empty) => break false,
-                Err(TryRecvError::Disconnected) => break true,
+                Err(RecvTimeoutError::Timeout) => break false,
+                Err(RecvTimeoutError::Disconnected) => break true,
             }
         };
         if done {

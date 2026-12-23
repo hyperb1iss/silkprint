@@ -175,7 +175,8 @@ mod tests {
             })
             .collect();
         let back = image::load_from_memory(&png).expect("a png").into_rgba8();
-        assert!(back == canvas);
+        let is_same = back == canvas;
+        assert!(is_same, "the pixels changed");
     }
 
     #[test]

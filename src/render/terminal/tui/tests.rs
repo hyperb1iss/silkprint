@@ -98,6 +98,7 @@ impl Reader {
                 "enter" => (KeyCode::Enter, KeyModifiers::NONE),
                 "esc" => (KeyCode::Esc, KeyModifiers::NONE),
                 "tab" => (KeyCode::Tab, KeyModifiers::NONE),
+                "backspace" => (KeyCode::Backspace, KeyModifiers::NONE),
                 "down" => (KeyCode::Down, KeyModifiers::NONE),
                 "space" => (KeyCode::Char(' '), KeyModifiers::NONE),
                 _ => match key.strip_prefix("ctrl-") {
@@ -1179,9 +1180,11 @@ fn a_page_keeps_still_while_its_colors_change() {
     });
     let lines = reader.app.tab().layout.lines.len();
     let figures = reader.app.tab().layout.figures.len();
+    reader.app.page_patience = Duration::from_secs(20);
     reader.press("t");
     for _ in 0..5 {
         reader.press("down");
+        assert!(reader.screen_page().contains('\u{10eeee}'), "never without");
         assert_eq!(reader.app.tab().layout.figures.len(), figures);
         assert_eq!(reader.app.tab().layout.lines.len(), lines);
     }

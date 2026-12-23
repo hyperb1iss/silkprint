@@ -86,7 +86,10 @@ const FIGURE_PATIENCE: Duration = Duration::from_millis(120);
 const TEXT_PATIENCE: Duration = Duration::from_millis(250);
 /// The same for code colors, which can follow without moving anything.
 const COLOR_PATIENCE: Duration = Duration::from_millis(40);
-/// How long a jump to other pages waits for them before showing empty paper.
+/// How long a search as you type waits for pages before the screen follows.
+const SEARCH_PATIENCE: Duration = Duration::from_millis(30);
+/// How long a jump to other pages waits for them before showing empty paper, and
+/// a new theme for the pictures in its colors.
 const PAGE_PATIENCE: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone)]
@@ -423,6 +426,8 @@ struct App {
     /// for images.
     fresh: bool,
     page_patience: Duration,
+    /// Pictures have to be drawn again in other colors.
+    recolored: bool,
 
     side: Option<Side>,
     /// Whether the contents belong on screen when the files don't take their
@@ -511,6 +516,7 @@ impl App {
             placeholders: Placeholders::default(),
             fresh: true,
             page_patience: PAGE_PATIENCE,
+            recolored: false,
             side: contents.then_some(Side::Contents),
             contents,
             side_focused: false,
@@ -625,7 +631,7 @@ impl App {
         stale |= self.take_fetches();
         stale |= self.take_made(Duration::ZERO);
         for tab in &mut self.tabs {
-            stale |= tab.poll_search();
+            stale |= tab.poll_search(Duration::ZERO);
         }
         if self.toast.as_ref().is_some_and(|toast| toast.until <= now) {
             self.toast = None;
@@ -762,6 +768,7 @@ impl App {
     fn set_skin(&mut self, skin: Skin) {
         self.chrome = Chrome::new(&skin.palette);
         self.skin = skin;
+        self.recolored = true;
     }
 
     // ─── Scrolling ───────────────────────────────────────────────

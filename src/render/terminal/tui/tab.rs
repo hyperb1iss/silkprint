@@ -27,6 +27,7 @@ use crate::render::terminal::model::{Block, LinkId, LinkTarget, OutlineItem, Ren
 use crate::theme::ResolvedTheme;
 use crate::warnings::WarningCollector;
 
+use super::SEARCH_PATIENCE;
 use super::colors::{Colored, Job};
 use super::docs::Fetch;
 use super::figures::{FigureContext, FigureKey, FigureStore};
@@ -1183,7 +1184,6 @@ impl TabState {
 
     // ─── Search ──────────────────────────────────────────────────
 
-    /// Search as typed: jump to the first match at or after `from`.
     pub(super) fn clear_search(&mut self) {
         self.search = Search::default();
         if let Some(sheets) = &mut self.sheets {
@@ -1191,27 +1191,23 @@ impl TabState {
         }
     }
 
+    /// Search as typed: jump to the first match at or after `from`.
+    ///
+    /// Pages are searched in the background. The screen stays where it is until
+    /// there's something to show, or every letter would flash the page where
+    /// the search began.
     pub(super) fn search_from(&mut self, from: usize) {
-        if let (Some(sheets), View::Pages) = (&mut self.sheets, self.view) {
-            sheets.search(&self.search.query, from);
-            self.search.seeking = Some(from);
-            self.search.current = 0;
-            self.refresh_matches();
-            self.scroll_to(from);
-            self.seek();
-            return;
-        }
+        self.search.seeking = Some(from);
+        self.search.current = 0;
         self.refresh_matches();
-        let search = &mut self.search;
-        search.current = search
-            .matches
-            .iter()
-            .position(|hit| hit.line() >= from)
-            .unwrap_or(0);
-        if self.search.matches.is_empty() {
-            self.scroll_to(from);
-        } else {
-            self.show_match();
+        self.seek();
+        let deadline = Instant::now() + SEARCH_PATIENCE;
+        while self.search.seeking.is_some() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            self.poll_search(left);
         }
     }
 
@@ -1219,9 +1215,9 @@ impl TabState {
         self.view == View::Pages && self.sheets.as_ref().is_some_and(Sheets::searching)
     }
 
-    /// Take in what a search through pages found since. Returns whether that
-    /// was anything.
-    pub(super) fn poll_search(&mut self) -> bool {
+    /// Take in what a search through pages found since, waiting up to `patience`
+    /// for it. Returns whether that was anything.
+    pub(super) fn poll_search(&mut self, patience: Duration) -> bool {
         let current = self
             .search
             .matches
@@ -1230,7 +1226,7 @@ impl TabState {
         let Some(sheets) = &mut self.sheets else {
             return false;
         };
-        let Some(arrived) = sheets.poll_search() else {
+        let Some(arrived) = sheets.poll_search(patience) else {
             return false;
         };
         if self.view != View::Pages {
@@ -1257,9 +1253,15 @@ impl TabState {
             .matches
             .iter()
             .position(|hit| hit.line() >= from);
-        if ahead.is_some() || !self.is_searching() {
-            self.search.seeking = None;
-            self.search.current = ahead.unwrap_or(0);
+        if ahead.is_none() && self.is_searching() {
+            return;
+        }
+        self.search.seeking = None;
+        self.search.current = ahead.unwrap_or(0);
+        let hit = self.search.matches.get(self.search.current);
+        if hit.is_none_or(|hit| self.shows_well(hit.line(), from)) {
+            self.scroll_to(from);
+        } else {
             self.show_match();
         }
     }
@@ -1285,17 +1287,23 @@ impl TabState {
         else {
             return;
         };
-        let margin = (self.height / 5).min(4);
-        let visible = self.scroll + margin..(self.scroll + self.height).saturating_sub(margin);
-        if !visible.contains(&line) {
+        if !self.shows_well(line, self.scroll) {
             self.scroll_to(line.saturating_sub(self.height / 3));
         }
+    }
+
+    /// Whether a line is on screen, and not at its edge, when scrolled to
+    /// `top`.
+    fn shows_well(&self, line: usize, top: usize) -> bool {
+        let margin = (self.height / 5).min(4);
+        (top + margin..(top + self.height).saturating_sub(margin)).contains(&line)
     }
 
     fn refresh_matches(&mut self) {
         self.search.matches = match (&mut self.sheets, self.view) {
             (Some(sheets), View::Pages) => {
-                sheets.search(&self.search.query, self.scroll);
+                let from = self.search.seeking.unwrap_or(self.scroll);
+                sheets.search(&self.search.query, from);
                 sheets.matches()
             }
             _ => find(&self.layout.lines, &self.search.query),

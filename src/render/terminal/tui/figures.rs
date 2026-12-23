@@ -459,16 +459,18 @@ impl FigureStore {
         progress
     }
 
-    /// Where none of these bands is drawn yet, wait a moment for them. The
-    /// screen keeps what it shows until then, so a jump goes from page to page
-    /// without empty paper in between. Call after [`Self::end_frame`].
-    pub(super) fn hold_for(&mut self, bands: &[Slot], patience: Duration) {
-        if bands.iter().any(|slot| self.settled(*slot)) {
-            return;
-        }
+    /// Whether there's something to see in any of these slots.
+    pub(super) fn shows_any(&self, slots: &[Slot]) -> bool {
+        slots.iter().any(|slot| self.settled(*slot))
+    }
+
+    /// Wait a moment for these slots. The screen keeps what it shows until then,
+    /// so a jump goes from page to page, and a theme to the next, without empty
+    /// paper in between. Call after [`Self::end_frame`].
+    pub(super) fn hold_for(&mut self, slots: &[Slot], patience: Duration) {
         let deadline = Instant::now() + patience;
         let mut progress = std::mem::take(&mut self.unreported);
-        while !bands.iter().all(|slot| self.settled(*slot)) {
+        while !slots.iter().all(|slot| self.settled(*slot)) {
             let left = deadline.saturating_duration_since(Instant::now());
             let Ok(done) = self.done.recv_timeout(left) else {
                 break;

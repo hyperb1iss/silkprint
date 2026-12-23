@@ -273,6 +273,10 @@ impl App {
             self.figures.load(unloaded, &context);
         }
         self.figures.end_frame();
+        if std::mem::take(&mut self.recolored) {
+            let shown: Vec<_> = placed.iter().map(|(slot, ..)| *slot).collect();
+            self.figures.hold_for(&shown, self.page_patience);
+        }
         for (slot, _, area, above) in placed {
             if let Some(picture) = self.figures.protocol(slot) {
                 let area = area.intersection(page);
@@ -354,8 +358,9 @@ impl App {
         }
         self.figures.retain_used(&keys);
         self.figures.end_frame();
-        // Neither typing nor moving may falter.
-        if self.searching.is_none() && self.glide.is_none() {
+        self.recolored = false;
+        // Moving may not falter.
+        if self.glide.is_none() && !self.figures.shows_any(&shown) {
             self.figures.hold_for(&shown, self.page_patience);
         }
 

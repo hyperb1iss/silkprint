@@ -132,6 +132,36 @@ fn pages_never_appear_empty_first() {
         }
         assert!(reader.screen_page().contains('\u{10eeee}'), "after {keys}");
     }
+    reader.press("/");
+    for letter in ["n", "e", "e", "d", "l", "e"] {
+        reader.type_text(letter);
+        assert!(reader.screen_page().contains('\u{10eeee}'), "at {letter}");
+    }
+}
+
+#[test]
+fn a_search_stays_where_it_is_until_it_finds_something() {
+    let mut reader = reader(report());
+    let done = |reader: &Reader| !reader.app.tab().is_searching();
+    reader.press("/").type_text("need");
+    reader.wait_until("the search", done);
+    assert_eq!(reader.page(), Some(3));
+    let scroll = reader.app.tab().scroll;
+    for letter in ["l", "e"] {
+        reader.type_text(letter);
+        assert_eq!(reader.app.tab().scroll, scroll, "at {letter}");
+    }
+    // With nothing to find, or a hit in sight of where it began, it goes back.
+    reader.type_text("x");
+    reader.wait_until("the search", done);
+    assert_eq!(reader.page(), Some(0));
+    reader.press("backspace");
+    reader.wait_until("the search", done);
+    assert_eq!(reader.page(), Some(3));
+    for _ in 0.."needle".len() {
+        reader.press("backspace");
+    }
+    assert_eq!(reader.page(), Some(0));
 }
 
 #[test]
