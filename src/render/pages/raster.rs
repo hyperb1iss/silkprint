@@ -1,5 +1,7 @@
 //! Page rasterization, night recoloring and highlights.
 
+use std::collections::HashMap;
+
 use hayro::hayro_interpret::TransformExt;
 use hayro::hayro_syntax::page::Page;
 use hayro::kurbo::Affine;
@@ -26,8 +28,9 @@ pub enum Paper {
     /// Exactly what the document specifies.
     #[default]
     Original,
-    /// White becomes `background`, black becomes `foreground`, and everything
-    /// in between keeps its hue. Photographs are left alone.
+    /// The page's own background becomes `background`, black on it (or white,
+    /// if it is dark) becomes `foreground`, and everything in between keeps
+    /// its hue. Photographs are left alone.
     Night {
         background: Rgb<u8>,
         foreground: Rgb<u8>,
@@ -131,7 +134,8 @@ pub(super) fn dress(
             .map(|area| Window::new(&area.rect, scale, image))
             .filter(|window| is_photo(image, window))
             .collect();
-        recolor(image, &Night::new(background, foreground), &photos);
+        let night = Night::new(background, foreground, paper_of(image));
+        recolor(image, &night, &photos);
     }
     for highlight in &style.highlights {
         highlight.paint(image, scale);
@@ -243,34 +247,97 @@ impl<'a> Memo<'a> {
     }
 }
 
-/// Maps the page's colors onto a dark scheme.
+/// The color that comes up most, and how often. Black if there are none.
+fn most_common(colors: impl Iterator<Item = [u8; 3]>) -> ([u8; 3], usize) {
+    let mut counts: HashMap<[u8; 3], usize> = HashMap::new();
+    for color in colors {
+        *counts.entry(color).or_default() += 1;
+    }
+    let ranked = counts
+        .into_iter()
+        .max_by_key(|(color, count)| (*count, *color));
+    ranked.unwrap_or_default()
+}
+
+/// The color a page is printed on: the most common one, if it could be. Slides
+/// and themed documents have paper of any color, and dark ones are no news.
+fn paper_of(image: &RgbaImage) -> Rgb<u8> {
+    const SAMPLES: usize = 4_096;
+    /// How colorful paper can be. More is a cover or a picture.
+    const COLORFUL: f32 = 0.1;
+    const WHITE: Rgb<u8> = Rgb([255; 3]);
+    let step = (image.as_raw().len() / 4 / SAMPLES).isqrt().max(1);
+    let samples: Vec<[u8; 3]> = image
+        .enumerate_rows()
+        .step_by(step)
+        .flat_map(|(_, row)| row.step_by(step))
+        .map(|(_, _, Rgba([r, g, b, _]))| [*r, *g, *b])
+        .collect();
+    // Scans are never quite even, so look for similar colors first.
+    let similar = |color: [u8; 3]| color.map(|value| value >> 3);
+    let (shade, count) = most_common(samples.iter().map(|color| similar(*color)));
+    if count * 5 <= samples.len() {
+        return WHITE;
+    }
+    let shades = samples.into_iter().filter(|color| similar(*color) == shade);
+    let paper = Rgb(most_common(shades).0);
+    let Lab { l, a, b } = paper.into();
+    let is_paper = a.hypot(b) < COLORFUL && !(0.4..0.8).contains(&l);
+    if is_paper { paper } else { WHITE }
+}
+
+/// Maps the page's colors onto those of a theme.
 ///
 /// Lightness is interpolated between the two target colors and the hue is
 /// carried over, in Oklab, so that a red stays red and equally readable.
 struct Night {
+    /// What becomes of blank paper. It has to match what surrounds the page to
+    /// the bit, or its edges show.
+    blank: ([u8; 3], [u8; 3]),
     background: Lab,
     foreground: Lab,
+    paper: Lab,
+    /// Lightness of the page's ink.
+    ink: f32,
+    /// How far midtones lean towards the ink.
+    lean: f32,
 }
 
 impl Night {
-    fn new(background: Rgb<u8>, foreground: Rgb<u8>) -> Self {
+    fn new(background: Rgb<u8>, foreground: Rgb<u8>, paper: Rgb<u8>) -> Self {
+        let blank = (paper.0, background.0);
+        let paper = Lab::from(paper);
+        let (background, foreground) = (Lab::from(background), Lab::from(foreground));
+        let ink = if paper.l > 0.5 { 0.0 } else { 1.0 };
+        let is_flipped = (paper.l > ink) != (background.l > foreground.l);
         Self {
-            background: background.into(),
-            foreground: foreground.into(),
+            blank,
+            background,
+            foreground,
+            paper,
+            ink,
+            // The span between the two is shorter than from black to white, so
+            // midtones have to change more to stay as readable as they were.
+            lean: if is_flipped { 1.5 } else { 1.0 },
         }
     }
 
     fn map(&self, color: [u8; 3]) -> [u8; 3] {
-        // The span between the two is shorter than from black to white, so
-        // midtones lean towards the ink to stay as readable as they were.
-        const LEAN: f32 = 1.5;
-        let ink = Lab::from(Rgb(color));
-        let lightness = ink.l.clamp(0.0, 1.0).powf(LEAN);
-        let mix = |paper: f32, ink_color: f32| ink_color + (paper - ink_color) * lightness;
+        if color == self.blank.0 {
+            return self.blank.1;
+        }
+        let color = Lab::from(Rgb(color));
+        // From 0 for ink to 1 for paper, and a little more for what is even
+        // further from the ink than the paper is.
+        let share = ((color.l - self.ink) / (self.paper.l - self.ink)).clamp(0.0, 1.1);
+        let blend = share.powf(self.lean);
+        let mix = |paper: f32, ink: f32| ink + (paper - ink) * blend;
+        // Without the tint it has from the paper.
+        let tint = share.min(1.0);
         Lab {
             l: mix(self.background.l, self.foreground.l),
-            a: mix(self.background.a, self.foreground.a) + ink.a,
-            b: mix(self.background.b, self.foreground.b) + ink.b,
+            a: mix(self.background.a, self.foreground.a) + color.a - self.paper.a * tint,
+            b: mix(self.background.b, self.foreground.b) + color.b - self.paper.b * tint,
         }
         .to_rgb()
     }
@@ -426,7 +493,7 @@ mod tests {
 
     #[test]
     fn night_maps_paper_and_ink_to_the_theme() {
-        let night = Night::new(DARK, LIGHT);
+        let night = Night::new(DARK, LIGHT, Rgb([255; 3]));
         assert!(
             near(night.map([255; 3]), DARK.0),
             "{:?}",
@@ -437,7 +504,7 @@ mod tests {
 
     #[test]
     fn night_keeps_hues_apart() {
-        let night = Night::new(DARK, LIGHT);
+        let night = Night::new(DARK, LIGHT, Rgb([255; 3]));
         let [r, g, b] = night.map([220, 30, 30]);
         assert!(r > g && r > b, "red turned into {r} {g} {b}");
         let [r, g, b] = night.map([20, 140, 40]);
@@ -447,8 +514,44 @@ mod tests {
     }
 
     #[test]
+    fn a_dark_page_stays_dark_and_becomes_light_in_a_light_theme() {
+        let paper = Rgb([0x14, 0x12, 0x2A]);
+        let night = Night::new(DARK, LIGHT, paper);
+        assert_eq!(night.map(paper.0), DARK.0);
+        assert!(near(night.map([255; 3]), LIGHT.0));
+        let day = Night::new(LIGHT, DARK, paper);
+        assert_eq!(day.map(paper.0), LIGHT.0);
+        assert!(near(day.map([255; 3]), DARK.0));
+    }
+
+    #[test]
+    fn paper_is_what_most_of_the_page_shows() {
+        // A page with some text, and a picture on a quarter of it.
+        let page = |paper: [u8; 3], picture: [u8; 3]| {
+            RgbaImage::from_fn(300, 400, |x, y| {
+                let [r, g, b] = if x < 150 && y < 200 {
+                    picture
+                } else if y % 12 < 2 && x % 3 == 0 {
+                    [120; 3]
+                } else {
+                    paper
+                };
+                Rgba([r, g, b, 255])
+            })
+        };
+        let (cream, navy) = ([250, 244, 228], [20, 18, 42]);
+        let red = [200, 30, 30];
+        for paper in [[255; 3], cream, navy, [0; 3]] {
+            assert_eq!(paper_of(&page(paper, red)).0, paper);
+        }
+        // A cover is not paper, and neither is a gray picture.
+        assert_eq!(paper_of(&page(red, red)).0, [255; 3]);
+        assert_eq!(paper_of(&page([140; 3], red)).0, [255; 3]);
+    }
+
+    #[test]
     fn the_color_memo_agrees_with_the_mapping() {
-        let night = Night::new(DARK, LIGHT);
+        let night = Night::new(DARK, LIGHT, Rgb([255; 3]));
         let mut memo = Memo::new(&night);
         for seed in 0..60_000_u32 {
             let [r, g, b, _] = seed.wrapping_mul(2_654_435_761).to_le_bytes();
