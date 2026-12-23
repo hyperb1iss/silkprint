@@ -4,7 +4,7 @@
 //! italics and bold in classes such as `.calibre7`. Only text styling is
 //! read; layout is the theme's job.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use scraper::node::Element;
 
@@ -108,7 +108,12 @@ impl Hint {
 /// Rules for selectors made of a tag, a class, or a tag with a class.
 #[derive(Debug, Clone, Default)]
 pub struct Css {
-    rules: HashMap<(String, String), Hint>,
+    /// With the place each has in the sheets, because the last one wins.
+    rules: HashMap<(String, String), (usize, Hint)>,
+    count: usize,
+    /// Classes the page shows some of the time: the tab that was clicked last,
+    /// or a column on wide screens. What can't be told here counts as shown.
+    shown: HashSet<String>,
     /// Show what the page hides.
     pub reveal: bool,
 }
@@ -117,23 +122,37 @@ impl Css {
     /// Read a stylesheet. Later sheets win over earlier ones.
     pub fn add(&mut self, sheet: &str) {
         let sheet = without_comments(sheet);
-        let mut rest = sheet.as_str();
-        while let Some(open) = rest.find('{') {
-            // Anything before a `;` is a statement such as `@import`.
-            let selectors = rest[..open].rsplit(';').next().unwrap_or_default();
-            let body_end = block_end(&rest[open..]);
-            let body = &rest[open + 1..open + body_end];
-            rest = rest.get(open + body_end + 1..).unwrap_or_default();
-            if selectors.trim_start().starts_with('@') {
+        for (selectors, body) in blocks(&sheet) {
+            let Some(condition) = selectors.strip_prefix('@') else {
+                self.rule(selectors, body, false);
                 continue;
+            };
+            let is_group = ["media", "supports", "container", "layer"]
+                .iter()
+                .any(|name| condition.starts_with(name));
+            if is_group && !condition.contains("print") {
+                for (selectors, body) in blocks(body) {
+                    self.rule(selectors, body, true);
+                }
             }
-            let mut hint = Hint::default();
-            hint.declare(body);
-            if hint == Hint::default() {
-                continue;
-            }
-            for selector in selectors.split(',').filter_map(simple_selector) {
-                self.rules.entry(selector).or_default().cover(hint);
+        }
+    }
+
+    fn rule(&mut self, selectors: &str, body: &str, conditional: bool) {
+        let mut hint = Hint::default();
+        hint.declare(body);
+        if hint == Hint::default() {
+            return;
+        }
+        for selector in selectors.split(',') {
+            let simple = simple_selector(selector).filter(|_| !conditional);
+            if let Some(selector) = simple {
+                self.count += 1;
+                let rule = self.rules.entry(selector).or_default();
+                rule.0 = self.count;
+                rule.1.cover(hint);
+            } else if hint.hidden == Some(false) {
+                self.shown.extend(revealed_classes(selector));
             }
         }
     }
@@ -146,17 +165,29 @@ impl Css {
         };
         if !self.rules.is_empty() {
             let tag = element.name().to_ascii_lowercase();
-            let mut cover = |tag: &str, class: &str| {
-                if let Some(rule) = self.rules.get(&(tag.to_string(), class.to_string())) {
+            let rule =
+                |tag: &str, class: &str| self.rules.get(&(tag.to_string(), class.to_string()));
+            let mut cover = |mut rules: Vec<&(usize, Hint)>| {
+                rules.sort_by_key(|(place, _)| *place);
+                for (_, rule) in rules {
                     hint.cover(*rule);
                 }
             };
-            cover(&tag, "");
-            for class in element.classes() {
-                cover("", class);
-            }
-            for class in element.classes() {
-                cover(&tag, class);
+            cover(rule(&tag, "").into_iter().collect());
+            cover(
+                element
+                    .classes()
+                    .filter_map(|class| rule("", class))
+                    .collect(),
+            );
+            cover(
+                element
+                    .classes()
+                    .filter_map(|class| rule(&tag, class))
+                    .collect(),
+            );
+            if element.classes().any(|class| self.shown.contains(class)) {
+                hint.hidden = None;
             }
         }
         if let Some(style) = element.attr("style") {
@@ -167,6 +198,23 @@ impl Css {
         hint
     }
 
+    /// Learn from an element that's visible in spite of its class: others with
+    /// that class are waiting for their turn, like the tabs that aren't open.
+    pub fn notice(&mut self, element: &Element) {
+        let hiding = |class: &&str| {
+            let rule = self.rules.get(&(String::new(), (*class).to_string()));
+            rule.is_some_and(|(_, hint)| hint.hidden == Some(true))
+        };
+        let toggled: Vec<String> = element
+            .classes()
+            .filter(hiding)
+            .map(str::to_string)
+            .collect();
+        if !toggled.is_empty() && self.hint(element).hidden != Some(true) {
+            self.shown.extend(toggled);
+        }
+    }
+
     /// Whether an element and everything in it stays out of sight.
     pub fn hides(&self, element: &Element) -> bool {
         // Saved while its script was running, a page can say it's hidden.
@@ -174,6 +222,20 @@ impl Css {
             && !matches!(element.name(), "html" | "body")
             && self.hint(element).hidden == Some(true)
     }
+}
+
+/// What stands in front of each pair of braces, and what's inside.
+fn blocks(sheet: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut rest = sheet;
+    std::iter::from_fn(move || {
+        let open = rest.find('{')?;
+        // Anything before a `;` is a statement such as `@import`.
+        let selectors = rest[..open].rsplit(';').next().unwrap_or_default();
+        let body_end = open + block_end(&rest[open..]);
+        let body = &rest[open + 1..body_end];
+        rest = rest.get(body_end + 1..).unwrap_or_default();
+        Some((selectors.trim(), body))
+    })
 }
 
 fn without_comments(sheet: &str) -> String {
@@ -205,6 +267,21 @@ fn block_end(text: &str) -> usize {
         }
     }
     text.len()
+}
+
+/// Classes of the elements a selector is about. Hovering doesn't count, since it
+/// shows things only for a moment.
+fn revealed_classes(selector: &str) -> impl Iterator<Item = String> {
+    let element = selector
+        .trim()
+        .rsplit([' ', '>', '~', '+'])
+        .next()
+        .filter(|_| !selector.contains(":hover") && !selector.contains(":focus"))
+        .unwrap_or_default();
+    element.split('.').skip(1).map(|class| {
+        let end = class.find([':', '[', '#']).unwrap_or(class.len());
+        class[..end].to_string()
+    })
 }
 
 fn simple_selector(selector: &str) -> Option<(String, String)> {

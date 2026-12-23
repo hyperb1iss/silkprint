@@ -2455,6 +2455,41 @@ mod tests {
     }
 
     #[test]
+    fn tabs_are_all_shown() {
+        for (sheet, open) in [
+            (
+                ".tab{display:none} .tab.active{display:block}",
+                "class='tab active'",
+            ),
+            (
+                ".tab{display:none} .active{display:block}",
+                "class='tab active'",
+            ),
+            (
+                ".tab{display:none} #a:checked ~ .tab{display:block}",
+                "class=tab",
+            ),
+            (
+                ".tab{display:none} @media (min-width:1px){.tab{display:block}}",
+                "class=tab",
+            ),
+            (".tab{display:none}", "class=tab style='display:block'"),
+        ] {
+            let page = format!(
+                "<style>{sheet}</style><p>Pick.<div {open}>Linux</div><div class=tab>Mac</div>"
+            );
+            assert_eq!(body(&page), "Pick.\n\nLinux\n\nMac\n", "{sheet}");
+        }
+        for sheet in [
+            ".tab{display:none} p:hover .tab{display:block}",
+            ".tab{display:none} @media print{.tab{display:block}}",
+        ] {
+            let page = format!("<style>{sheet}</style><p>Pick.<div class=tab>Mac</div>");
+            assert_eq!(body(&page), "Pick.\n", "{sheet}");
+        }
+    }
+
+    #[test]
     fn text_beside_code_in_a_table_is_kept() {
         assert_eq!(
             body("<table class=code><tr><td><p>Before</p><pre>x = 1</pre><p>After</p></table>"),

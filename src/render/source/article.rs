@@ -32,6 +32,9 @@ pub struct Article {
 /// told to show what the page hides.
 pub fn find(page: &Html, css: &mut Css) -> Article {
     let root = page.tree.root();
+    for element in elements(root) {
+        css.notice(element.value());
+    }
     let mut survey = Survey::of(root, css);
     let mut navigation = survey.navigation(root);
     let all = survey.size(root);
