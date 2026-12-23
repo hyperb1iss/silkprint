@@ -42,7 +42,7 @@ pub fn emit_html_block(
     warnings: &mut WarningCollector,
 ) -> String {
     if tags::too_deep(html) {
-        warnings.nested_too_deeply();
+        warnings.push(SilkprintWarning::NestedTooDeeply);
         return format!("\n{}\n", escape_typst_content(&plain_text(html)));
     }
 
@@ -65,7 +65,7 @@ pub fn emit_html_inline(
     warnings: &mut WarningCollector,
 ) -> String {
     if tags::too_deep(html) {
-        warnings.nested_too_deeply();
+        warnings.push(SilkprintWarning::NestedTooDeeply);
         return escape_typst_content(&plain_text(html));
     }
 
@@ -116,7 +116,7 @@ fn emit_dom_node(
                 let mut text = String::new();
                 collect_text(node, &mut text);
                 out.push_str(&escape_typst_content(&text));
-                warnings.nested_too_deeply();
+                warnings.push(SilkprintWarning::NestedTooDeeply);
                 return;
             }
             emit_element(el.name(), node, el, out, images, warnings, ctx);

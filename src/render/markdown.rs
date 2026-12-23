@@ -615,7 +615,7 @@ fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
         } else {
             ctx.push(&text);
         }
-        ctx.warnings.nested_too_deeply();
+        ctx.warnings.push(SilkprintWarning::NestedTooDeeply);
         return;
     }
     ctx.nesting += nesting;
@@ -1513,7 +1513,7 @@ impl Footnotes<'_, '_> {
         emit_children(node, &mut ctx);
         let body = ctx.out;
         if (has_references && body.len() > MAX_COMBINED) || !can_be_nested(&body) {
-            self.warnings.nested_too_deeply();
+            self.warnings.push(SilkprintWarning::NestedTooDeeply);
             return escape_typst_content(&plain_text(node));
         }
         body

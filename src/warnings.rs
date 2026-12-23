@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fmt;
 
 /// Non-fatal warnings collected during rendering.
@@ -146,6 +147,7 @@ impl fmt::Display for SilkprintWarning {
 #[derive(Debug, Default)]
 pub struct WarningCollector {
     warnings: Vec<SilkprintWarning>,
+    seen: HashSet<String>,
 }
 
 impl WarningCollector {
@@ -153,16 +155,11 @@ impl WarningCollector {
         Self::default()
     }
 
+    /// Collect a warning, unless it was given before. A document with a hundred
+    /// blocks in the same unknown language is told once.
     pub fn push(&mut self, warning: SilkprintWarning) {
-        self.warnings.push(warning);
-    }
-
-    /// Say that nested content was flattened, once for the whole document.
-    pub(crate) fn nested_too_deeply(&mut self) {
-        let known =
-            |warning: &SilkprintWarning| matches!(warning, SilkprintWarning::NestedTooDeeply);
-        if !self.warnings.iter().any(known) {
-            self.warnings.push(SilkprintWarning::NestedTooDeeply);
+        if self.seen.insert(warning.to_string()) {
+            self.warnings.push(warning);
         }
     }
 
@@ -176,5 +173,28 @@ impl WarningCollector {
 
     pub fn is_empty(&self) -> bool {
         self.warnings.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_is_said_twice() {
+        let unknown = |lang: &str| SilkprintWarning::UnknownLanguage { lang: lang.into() };
+        let mut warnings = WarningCollector::new();
+        for lang in ["fish", "fish", "zig", "fish"] {
+            warnings.push(unknown(lang));
+        }
+        let given: Vec<String> = warnings
+            .warnings()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            given,
+            [unknown("fish"), unknown("zig")].map(|w| w.to_string())
+        );
     }
 }
