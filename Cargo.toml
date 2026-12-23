@@ -52,6 +52,7 @@ terminal = [
     "dep:directories",
     "dep:notify",
     "dep:nucleo-matcher",
+    "dep:flate2",
     "dep:ignore",
     "dep:ab_glyph",
     "dep:resvg",
@@ -104,6 +105,7 @@ resvg = { version = "0.47", optional = true }
 notify = { version = "9", optional = true }
 nucleo-matcher = { version = "0.3.1", optional = true }
 ignore = { version = "0.4.33", optional = true }
+flate2 = { version = "1", optional = true }
 opaline = { version = "0.5", default-features = false, features = ["builtin-themes", "gradients", "widgets"], optional = true }
 nix = { version = "0.32", default-features = false, features = ["poll"], optional = true }
 

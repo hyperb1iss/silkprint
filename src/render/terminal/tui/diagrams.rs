@@ -4,6 +4,7 @@
 //! SVG with resvg (already in the tree via typst) onto an opaque page-colored
 //! background so the result is a flat RGBA image ready for ratatui-image.
 
+use std::io::Read as _;
 use std::sync::{Arc, LazyLock};
 
 use image::{DynamicImage, RgbaImage};
@@ -30,6 +31,9 @@ pub(super) static FONTDB: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(
     fontdb.set_monospace_family("JetBrains Mono");
     Arc::new(fontdb)
 });
+
+/// Largest drawing to parse. It takes some ten times as much memory.
+const MAX_SVG: usize = 16 * 1024 * 1024;
 
 /// Reject oversized mermaid input and cap the rasterized output dimensions so
 /// untrusted documents can't drive unbounded render/allocation work.
@@ -89,6 +93,19 @@ pub(super) fn raster_svg(svg: &[u8], bg: Rgb, limits: RasterLimits) -> Option<Dy
         ..usvg::Options::default()
     };
 
+    let mut unpacked = Vec::new();
+    let svg = if svg.starts_with(&[0x1f, 0x8b]) {
+        // A few kilobytes can unpack to gigabytes.
+        let limit = u64::try_from(MAX_SVG).ok()? + 1;
+        let mut packed = flate2::read::MultiGzDecoder::new(svg).take(limit);
+        packed.read_to_end(&mut unpacked).ok()?;
+        unpacked.as_slice()
+    } else {
+        svg
+    };
+    if svg.len() > MAX_SVG {
+        return None;
+    }
     let tree = usvg::Tree::from_data(svg, &options).ok()?;
     let size = tree.size();
     let (sw, sh) = (size.width().max(1.0), size.height().max(1.0));
@@ -157,6 +174,26 @@ mod tests {
         // Pictures inside the drawing are part of it.
         let data = url::form_urlencoded::byte_serialize(&png).collect::<String>();
         assert!(shows(&draw(&format!("data:image/png,{data}")), ink));
+    }
+
+    #[test]
+    fn packed_svg_is_unpacked_only_so_far() {
+        use std::io::Write as _;
+
+        let draw = |padding: usize| {
+            let svg = format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'><!--{}--></svg>",
+                " ".repeat(padding)
+            );
+            let level = flate2::Compression::fast();
+            let mut packed = flate2::write::GzEncoder::new(Vec::new(), level);
+            packed.write_all(svg.as_bytes()).expect("pack");
+            let packed = packed.finish().expect("pack");
+            assert!(packed.len() < MAX_SVG / 100);
+            raster_svg(&packed, Rgb(255, 255, 255), SVG_LIMITS)
+        };
+        assert!(draw(10).is_some());
+        assert!(draw(MAX_SVG).is_none());
     }
 
     #[test]
