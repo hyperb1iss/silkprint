@@ -8,12 +8,14 @@ mod archive;
 mod article;
 mod css;
 mod detect;
+mod epub;
 mod html;
 mod language;
 pub mod markup;
 mod mathml;
 mod table;
 mod text;
+mod xml;
 
 use std::fmt::Write as _;
 use std::fs::File;
@@ -142,16 +144,13 @@ pub fn from_bytes(name: Option<&str>, bytes: Vec<u8>) -> Result<SourceDocument, 
     let converted = match &kind {
         SourceKind::Markdown => Ok(text::decode(&bytes, None).into()),
         SourceKind::Html => Ok(html::convert(&bytes)),
+        SourceKind::Epub => epub::convert(&bytes),
         SourceKind::Csv => Ok(text::table(&bytes).into()),
         SourceKind::Json => Ok(text::json(&bytes).into()),
         SourceKind::Code(lang) => Ok(text::code(lang, &bytes).into()),
         SourceKind::Text => Ok(text::plain(&bytes).into()),
         SourceKind::Image => Ok(image(path, stem.as_deref(), bytes)),
-        SourceKind::Pdf
-        | SourceKind::Epub
-        | SourceKind::Docx
-        | SourceKind::Notebook
-        | SourceKind::Unsupported(_) => {
+        SourceKind::Pdf | SourceKind::Docx | SourceKind::Notebook | SourceKind::Unsupported(_) => {
             return Err(unsupported(&display_name(name), &kind));
         }
     };
