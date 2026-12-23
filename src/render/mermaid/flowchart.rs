@@ -205,12 +205,12 @@ impl<'a> Reader<'a> {
                 self.group();
             }
             "direction" | "classDef" | "linkStyle" if stands_alone => {
-                let line = self.line();
-                let _ = writeln!(self.out, "{line}");
+                let settings = self.settings();
+                let _ = writeln!(self.out, "{settings}");
             }
             // Nothing on paper can be clicked.
             "click" if stands_alone => {
-                self.line();
+                self.settings();
             }
             _ if STYLES.contains(&word) && stands_alone => self.style(word),
             _ if REMARKS.contains(&word) && (stands_alone || after.starts_with(':')) => {
@@ -227,6 +227,19 @@ impl<'a> Reader<'a> {
         let (line, rest) = self.rest.split_at(end);
         self.rest = rest;
         line.trim()
+    }
+
+    /// Take the rest of a statement that isn't made of nodes. It ends with the
+    /// line, or with a semicolon that isn't quoted.
+    fn settings(&mut self) -> &'a str {
+        let mut is_quoted = false;
+        let end = self.rest.find(|ch: char| {
+            is_quoted ^= ch == '"';
+            ch == '\n' || (ch == ';' && !is_quoted)
+        });
+        let (settings, rest) = self.rest.split_at(end.unwrap_or(self.rest.len()));
+        self.rest = rest;
+        settings.trim()
     }
 
     fn skip_blanks(&mut self) {
@@ -249,8 +262,8 @@ impl<'a> Reader<'a> {
         let (names, rest) = self.rest.split_at(end.unwrap_or(self.rest.len()));
         self.rest = rest;
         let names: Vec<String> = names.split(',').map(|name| self.alias(name)).collect();
-        let line = self.line();
-        let _ = writeln!(self.out, "{word} {} {line}", names.join(","));
+        let settings = self.settings();
+        let _ = writeln!(self.out, "{word} {} {settings}", names.join(","));
     }
 
     /// `subgraph id [title]`, or either of them alone.
@@ -900,6 +913,14 @@ mod tests {
                 "A n_x=x n_o=o xylem A>n_x A>n_o n_x>xylem n_o>xylem",
             ),
             ("A --> B\nclick B call go() \"tip\"", "A B A>B"),
+            (
+                "A --> B; click A \"x;y\" \"tip\"; B --> C; style A fill:#fff; C --> D",
+                "A B C D A>B B>C C>D",
+            ),
+            (
+                "click A \"x\"; A --> B; classDef hot fill:#f00; B --> C; linkStyle 0 color:red; C --> D",
+                "A B C D A>B B>C C>D",
+            ),
         ] {
             assert_eq!(drawn(source), expected, "{source}");
         }
