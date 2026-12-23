@@ -1,7 +1,9 @@
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use comrak::nodes::{AstNode, NodeValue};
 use typst::visualize::{ExchangeFormat, ImageFormat, RasterFormat, VectorFormat};
@@ -94,22 +96,46 @@ impl PreparedImages {
         sources: ImageSources<'_>,
         warnings: &mut WarningCollector,
     ) -> Self {
-        let mut prepared = Self::default();
-
+        let mut found: Vec<String> = Vec::new();
         for node in root.descendants() {
             let data = node.data.borrow();
             match &data.value {
-                NodeValue::Image(link) => prepared.prepare_source(&link.url, sources, warnings),
+                NodeValue::Image(link) => found.push(link.url.clone()),
                 NodeValue::HtmlBlock(block) => {
-                    prepared.prepare_html(&block.literal, sources, warnings);
+                    found.extend(super::html::collect_image_sources(&block.literal));
                 }
                 NodeValue::HtmlInline(html) if html.to_ascii_lowercase().contains("<img") => {
-                    prepared.prepare_html(html, sources, warnings);
+                    found.extend(super::html::collect_image_sources(html));
                 }
                 _ => {}
             }
         }
+        let mut known = HashSet::new();
+        found.retain(|src| known.insert(src.clone()));
 
+        let mut fetched = match sources.mode {
+            ImageMode::Compile => fetch_all(&found),
+            ImageMode::TypstOnly => HashMap::new(),
+        };
+        let mut prepared = Self::default();
+        for src in found {
+            let image = match fetched.remove(&src) {
+                Some(Ok(bytes)) => prepared.embed(&src, bytes, sources, warnings),
+                Some(Err(message)) => {
+                    warnings.push(SilkprintWarning::RemoteImageFetchFailed {
+                        url: src.clone(),
+                        message,
+                    });
+                    PreparedImage::Skipped
+                }
+                None if is_remote_image(&src) => {
+                    warnings.push(SilkprintWarning::RemoteImageSkipped { url: src.clone() });
+                    PreparedImage::Skipped
+                }
+                None => prepared.prepare_local(&src, sources, warnings),
+            };
+            prepared.images.insert(src, image);
+        }
         prepared
     }
 
@@ -143,52 +169,29 @@ impl PreparedImages {
         }
     }
 
-    fn prepare_html(
-        &mut self,
-        html: &str,
-        sources: ImageSources<'_>,
-        warnings: &mut WarningCollector,
-    ) {
-        for src in super::html::collect_image_sources(html) {
-            self.prepare_source(&src, sources, warnings);
-        }
-    }
-
-    fn prepare_source(
+    fn prepare_local(
         &mut self,
         src: &str,
         sources: ImageSources<'_>,
         warnings: &mut WarningCollector,
-    ) {
-        if self.images.contains_key(src) {
-            return;
-        }
-
-        let prepared = if is_remote_image(src) {
-            match sources.mode {
-                ImageMode::Compile => self.fetch(src, sources, warnings),
-                ImageMode::TypstOnly => skip_remote(src, warnings),
-            }
-        } else {
-            let bytes = match sources.assets.get(src) {
-                Some(bytes) => Ok(bytes.to_vec()),
-                None => read_local(src, sources.root_dir),
-            };
-            match bytes {
-                Ok(bytes) => match sources.mode {
-                    ImageMode::Compile => self.embed(src, bytes, sources, warnings),
-                    // Dumped source keeps the author's own path.
-                    ImageMode::TypstOnly => PreparedImage::Available {
-                        typst_path: src.to_string(),
-                    },
-                },
-                Err(warning) => {
-                    warnings.push(warning);
-                    PreparedImage::Missing
-                }
-            }
+    ) -> PreparedImage {
+        let bytes = match sources.assets.get(src) {
+            Some(bytes) => Ok(bytes.to_vec()),
+            None => read_local(src, sources.root_dir),
         };
-        self.images.insert(src.to_string(), prepared);
+        match bytes {
+            Ok(bytes) => match sources.mode {
+                ImageMode::Compile => self.embed(src, bytes, sources, warnings),
+                // Dumped source keeps the author's own path.
+                ImageMode::TypstOnly => PreparedImage::Available {
+                    typst_path: src.to_string(),
+                },
+            },
+            Err(warning) => {
+                warnings.push(warning);
+                PreparedImage::Missing
+            }
+        }
     }
 
     /// Register an image under a virtual path, if Typst can draw it.
@@ -221,43 +224,43 @@ impl PreparedImages {
             }
         }
     }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn fetch(
-        &mut self,
-        url: &str,
-        sources: ImageSources<'_>,
-        warnings: &mut WarningCollector,
-    ) -> PreparedImage {
-        match super::remote::fetch_remote_bytes(url) {
-            Ok(bytes) => self.embed(url, bytes, sources, warnings),
-            Err(message) => {
-                warnings.push(SilkprintWarning::RemoteImageFetchFailed {
-                    url: url.to_string(),
-                    message,
-                });
-                PreparedImage::Skipped
-            }
-        }
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    #[allow(clippy::unused_self)]
-    fn fetch(
-        &mut self,
-        url: &str,
-        _sources: ImageSources<'_>,
-        warnings: &mut WarningCollector,
-    ) -> PreparedImage {
-        skip_remote(url, warnings)
-    }
 }
 
-fn skip_remote(url: &str, warnings: &mut WarningCollector) -> PreparedImage {
-    warnings.push(SilkprintWarning::RemoteImageSkipped {
-        url: url.to_string(),
-    });
-    PreparedImage::Skipped
+/// Fetch every remote image among `sources`.
+#[cfg(not(target_arch = "wasm32"))]
+fn fetch_all(sources: &[String]) -> HashMap<String, Result<Vec<u8>, String>> {
+    let remote: Vec<&String> = sources.iter().filter(|src| is_remote_image(src)).collect();
+    side_by_side(&remote, super::remote::fetch_remote_bytes)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn fetch_all(_sources: &[String]) -> HashMap<String, Result<Vec<u8>, String>> {
+    HashMap::new()
+}
+
+/// Run `task` for every address, several at once. A README can have dozens of
+/// badges, and each of them is mostly waiting.
+#[cfg(not(target_arch = "wasm32"))]
+fn side_by_side<T: Send>(
+    addresses: &[&String],
+    task: impl Fn(&str) -> T + Sync,
+) -> HashMap<String, T> {
+    const AT_ONCE: usize = 8;
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        while let Some(address) = addresses.get(next.fetch_add(1, Ordering::Relaxed)) {
+            done.push(((*address).clone(), task(address)));
+        }
+        done
+    };
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..AT_ONCE.min(addresses.len()))
+            .map(|_| scope.spawn(work))
+            .collect();
+        let results = workers.into_iter().filter_map(|worker| worker.join().ok());
+        results.flatten().collect()
+    })
 }
 
 /// Read an image file from the project the document lives in.
@@ -494,6 +497,26 @@ mod tests {
     }
 
     const PIXEL: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>";
+
+    #[test]
+    fn remote_images_are_fetched_side_by_side() {
+        use std::sync::{Condvar, Mutex};
+        let (waiting, arrived) = (Mutex::new(0), Condvar::new());
+        let addresses: Vec<String> = (0..4).map(|n| n.to_string()).collect();
+        let met_others = side_by_side(&addresses.iter().collect::<Vec<_>>(), |_| {
+            let mut count = waiting.lock().expect("lock");
+            *count += 1;
+            arrived.notify_all();
+            let patience = std::time::Duration::from_secs(10);
+            let alone = |count: &mut i32| *count < 4;
+            let (_count, waited) = arrived
+                .wait_timeout_while(count, patience, alone)
+                .expect("lock");
+            !waited.timed_out()
+        });
+        assert_eq!(met_others.len(), 4);
+        assert!(met_others.values().all(|met| *met));
+    }
 
     fn prepare(body: &str, root_dir: &Path) -> (PreparedImages, Vec<SilkprintWarning>) {
         prepare_with(body, root_dir, &Assets::default())
