@@ -30,9 +30,9 @@ const HELP_TEMPLATE: &str = "\
 )]
 #[allow(clippy::struct_excessive_bools)]
 pub struct Cli {
-    /// Markdown, HTML, EPUB, Word, Jupyter, CSV, source code, text, or image
-    /// file. Opens in the terminal reader by default; renders a PDF with
-    /// `-o`/`--output` or the `pdf` subcommand.
+    /// Markdown, PDF, HTML, EPUB, Word, Jupyter, CSV, JSON, source code, text,
+    /// an image, or a folder. Opens in the terminal; `-o` or the `pdf`
+    /// subcommand make a PDF of it instead.
     pub input: Option<PathBuf>,
 
     /// Theme name or path to .toml file.
