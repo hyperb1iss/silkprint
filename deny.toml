@@ -9,12 +9,17 @@ all-features = true
 # Use `ignore` to suppress specific advisories if needed.
 [advisories]
 ignore = [
-    # All transitive deps from typst/syntect/rust-embed — no action until upstream migrates.
-    { id = "RUSTSEC-2024-0320", reason = "yaml-rust: transitive via typst → syntect" },
-    { id = "RUSTSEC-2025-0141", reason = "bincode: transitive via typst → syntect" },
-    { id = "RUSTSEC-2024-0436", reason = "paste: transitive via typst → hayagriva" },
-    { id = "RUSTSEC-2024-0370", reason = "proc-macro-error: transitive via rust-embed" },
-    { id = "RUSTSEC-2026-0009", reason = "time DoS: transitive via typst — no user input path" },
+    # Every entry waits on typst or syntect; no release of either avoids it yet.
+    { id = "RUSTSEC-2024-0320", reason = "yaml-rust, unmaintained: via syntect" },
+    { id = "RUSTSEC-2025-0141", reason = "bincode, unmaintained: via syntect" },
+    { id = "RUSTSEC-2024-0436", reason = "paste, unmaintained: via typst → hayagriva" },
+    { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml, unmaintained: via typst → serde_yaml, and serde_yaml_ng" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser, unmaintained: via typst → fontdb and rustybuzz" },
+    { id = "RUSTSEC-2026-0206", reason = "rustybuzz, unmaintained: via typst's text shaping" },
+    # Denial of service only, in the reader for CSL citation styles. Generated
+    # markup never cites; Typst code inside a math block could load a style.
+    { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.38: via typst → hayagriva → citationberg" },
+    { id = "RUSTSEC-2026-0195", reason = "quick-xml 0.38: via typst → hayagriva → citationberg" },
 ]
 
 # ── License compliance ────────────────────────────────────────
@@ -33,6 +38,13 @@ allow = [
     "BSL-1.0",
     "CC0-1.0",
     "OpenSSL",
+]
+exceptions = [
+    # Mozilla's CA list, for HTTPS image fetches. A permissive data license.
+    { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
+    # Fuzzing shim behind image's AVIF encoder, which ratatui-image's
+    # "image-defaults" feature enables and nothing here uses.
+    { allow = ["NCSA"], crate = "libfuzzer-sys" },
 ]
 confidence-threshold = 0.8
 
