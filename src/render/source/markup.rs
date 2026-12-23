@@ -355,8 +355,10 @@ const MAX_NESTING: usize = 24;
 
 /// Write blocks as a Markdown document.
 pub fn to_markdown(blocks: &[Block]) -> String {
+    let (anchors, places) = resolve_anchors(blocks);
     let writer = Writer {
-        anchors: resolve_anchors(blocks),
+        anchors,
+        places,
         footnotes: defined_footnotes(blocks),
     };
     let mut out = writer.blocks(blocks, 0);
@@ -366,12 +368,13 @@ pub fn to_markdown(blocks: &[Block]) -> String {
     out
 }
 
-/// Map each anchor key to the heading a reader should land on: the next one
-/// when nothing sits in between, otherwise the one above.
-fn resolve_anchors(blocks: &[Block]) -> HashMap<String, String> {
-    let mut anchors = HashMap::new();
+/// Give a name to every place that something links to. Right in front of a
+/// heading, that's the one of the heading. Returns the names by key, and the
+/// keys of the places that need a mark of their own.
+fn resolve_anchors(blocks: &[Block]) -> (HashMap<String, String>, HashSet<String>) {
+    let mut names = HashMap::new();
     let mut counter = AnchorCounter::default();
-    let mut current: Option<String> = None;
+    let mut elsewhere: Vec<&String> = Vec::new();
     let mut waiting: Vec<&String> = Vec::new();
     for block in blocks {
         match block {
@@ -379,29 +382,73 @@ fn resolve_anchors(blocks: &[Block]) -> HashMap<String, String> {
             Block::Heading { content, .. } if !content.is_blank() => {
                 let slug = counter.next(&content.plain());
                 for key in waiting.drain(..) {
-                    anchors.insert(key.clone(), slug.clone());
+                    names.insert(key.clone(), slug.clone());
                 }
-                current = Some(slug);
             }
             _ => {
-                let mut inner = Vec::new();
-                collect_anchor_keys(block, &mut inner);
-                if let Some(slug) = &current {
-                    for key in waiting.drain(..).chain(inner) {
-                        anchors.insert(key.clone(), slug.clone());
-                    }
-                } else {
-                    waiting.extend(inner);
-                }
+                elsewhere.append(&mut waiting);
+                collect_anchor_keys(block, &mut elsewhere);
             }
         }
     }
-    if let Some(slug) = current {
-        for key in waiting {
-            anchors.insert(key.clone(), slug.clone());
+    elsewhere.append(&mut waiting);
+
+    let mut linked = HashSet::new();
+    for block in blocks {
+        collect_links(block, &mut linked);
+    }
+    let mut places = HashSet::new();
+    for key in elsewhere {
+        if linked.contains(key.as_str()) && !names.contains_key(key) {
+            let name = key.rsplit_once('#').map_or(key.as_str(), |(_, name)| name);
+            names.insert(key.clone(), counter.next(&format!("at {name}")));
+            places.insert(key.clone());
         }
     }
-    anchors
+    (names, places)
+}
+
+/// The keys that links lead to. One into a file also counts for the file.
+fn collect_links<'a>(block: &'a Block, out: &mut HashSet<&'a str>) {
+    let mut lines: Vec<&Inlines> = Vec::new();
+    let mut nested: Vec<&Block> = Vec::new();
+    match block {
+        Block::Heading { content, .. } | Block::Paragraph(content) => lines.push(content),
+        Block::Quote(blocks) | Block::Alert { blocks, .. } | Block::Footnote { blocks, .. } => {
+            nested.extend(blocks);
+        }
+        Block::List { items, .. } => nested.extend(items.iter().flat_map(|item| &item.blocks)),
+        Block::Definition { term, details } => {
+            lines.push(term);
+            nested.extend(details);
+        }
+        Block::Table { header, rows, .. } => lines.extend(rows.iter().flatten().chain(header)),
+        Block::Code { .. }
+        | Block::Math(_)
+        | Block::Image { .. }
+        | Block::Anchor(_)
+        | Block::Raw(_)
+        | Block::Rule => {}
+    }
+    for run in lines.into_iter().flat_map(|line| &line.0) {
+        if let Some(Link::Internal(key)) = &run.link {
+            out.insert(key);
+            out.extend(key.split_once('#').map(|(file, _)| file));
+        }
+    }
+    for block in nested {
+        collect_links(block, out);
+    }
+}
+
+/// Whether a mark can go on the same line as the start of a block.
+fn opens_with_text(block: &Block) -> bool {
+    let (Block::Paragraph(line) | Block::Definition { term: line, .. }) = block else {
+        return false;
+    };
+    let mut runs = line.0.iter().filter(|run| !run.is_blank());
+    runs.next()
+        .is_some_and(|run| matches!(run.piece, Piece::Text(_) | Piece::Code(_)))
 }
 
 fn collect_anchor_keys<'a>(block: &'a Block, out: &mut Vec<&'a String>) {
@@ -438,7 +485,10 @@ fn defined_footnotes(blocks: &[Block]) -> HashSet<String> {
 }
 
 struct Writer {
+    /// What links to each key of an anchor lead to.
     anchors: HashMap<String, String>,
+    /// The keys among them that aren't those of headings.
+    places: HashSet<String>,
     footnotes: HashSet<String>,
 }
 
@@ -448,7 +498,12 @@ impl Writer {
         // Neighbouring lists merge unless their markers differ.
         let mut alternate = false;
         let mut previous_list: Option<bool> = None;
+        let mut places = String::new();
         for block in blocks {
+            if let Block::Anchor(key) = block {
+                places.push_str(&self.place(key));
+                continue;
+            }
             let list = match block {
                 Block::List { start, .. } => Some(start.is_some()),
                 _ => None,
@@ -463,9 +518,28 @@ impl Writer {
             if !out.is_empty() {
                 out.push_str("\n\n");
             }
+            if !places.is_empty() {
+                out.push_str(&places);
+                places.clear();
+                if !opens_with_text(block) {
+                    out.push_str("\n\n");
+                }
+            }
             out.push_str(&written);
         }
+        if !places.is_empty() {
+            if !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            out.push_str(&places);
+        }
         out
+    }
+
+    /// What marks a place that something links to.
+    fn place(&self, key: &str) -> String {
+        let name = self.anchors.get(key).filter(|_| self.places.contains(key));
+        name.map_or_else(String::new, |name| format!("<a id=\"{name}\"></a>"))
     }
 
     fn block(&self, block: &Block, depth: usize, alternate_marker: bool) -> String {
@@ -620,7 +694,11 @@ impl Writer {
         if let [Block::Paragraph(text), nested @ Block::List { start, .. }] = visible.as_slice()
             && matches!(start, None | Some(1))
         {
-            let text = self.inlines(text, Context::Paragraph);
+            let places = blocks.iter().filter_map(|block| match block {
+                Block::Anchor(key) => Some(self.place(key)),
+                _ => None,
+            });
+            let text = places.collect::<String>() + &self.inlines(text, Context::Paragraph);
             let nested = self.block(nested, depth + 1, false);
             let gap = if text.is_empty() || nested.is_empty() {
                 ""
@@ -1551,9 +1629,21 @@ mod tests {
     }
 
     #[test]
-    fn internal_links_follow_the_nearest_heading() {
+    fn internal_links_lead_to_the_exact_place() {
+        let anchor = |key: &str| Block::Anchor(key.to_string());
+        let item = |blocks| ListItem {
+            blocks,
+            ..ListItem::default()
+        };
         let mut links = Inlines::default();
-        for key in ["next", "inside", "gone"] {
+        for key in [
+            "next",
+            "inside",
+            "f.html#Item 2",
+            "g.html#gone",
+            "code",
+            "gone",
+        ] {
             let link = Some(Link::Internal(key.to_string()));
             links.push(Piece::Text(key.to_string()), PLAIN, link);
             links.push(Piece::Text(" ".to_string()), PLAIN, None);
@@ -1570,12 +1660,32 @@ mod tests {
                 level: 2,
                 content: Inlines::text("Part One"),
             },
-            Block::Quote(vec![Block::Anchor("inside".to_string()), para("deep")]),
+            Block::Quote(vec![anchor("inside"), para("deep")]),
+            anchor("g.html"),
+            anchor("nobody links here"),
+            Block::List {
+                start: None,
+                items: vec![
+                    item(vec![para("one")]),
+                    item(vec![anchor("f.html#Item 2"), para("two")]),
+                ],
+            },
+            anchor("code"),
+            Block::Code {
+                lang: String::new(),
+                text: "x".to_string(),
+            },
         ]);
 
-        assert!(
-            markdown.starts_with("[next](#part-one) [inside](#part-one-1) gone\n"),
-            "{markdown}"
+        assert_eq!(
+            markdown,
+            "[next](#part-one) [inside](#at-inside) [f.html#Item 2](#at-item-2) \
+             [g.html#gone](#at-ghtml) [code](#at-code) gone\n\n\
+             ## Part One\n\ntext\n\n## Part One\n\n\
+             > <a id=\"at-inside\"></a>deep\n\n\
+             <a id=\"at-ghtml\"></a>\n\n\
+             - one\n- <a id=\"at-item-2\"></a>two\n\n\
+             <a id=\"at-code\"></a>\n\n```\nx\n```\n"
         );
     }
 

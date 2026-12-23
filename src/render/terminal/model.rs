@@ -298,6 +298,8 @@ pub struct RenderedDoc {
     /// Block index of each anchor outside the outline: footnotes, and headings
     /// inside folds.
     pub anchors: HashMap<String, usize>,
+    /// Block index of each place that HTML gives a name.
+    pub places: HashMap<String, usize>,
     pub title: Option<String>,
     pub origin: Option<DocumentOrigin>,
 }
@@ -310,6 +312,7 @@ impl RenderedDoc {
             .find(|item| item.anchor == anchor)
             .map(|item| item.block_index)
             .or_else(|| self.anchors.get(anchor).copied())
+            .or_else(|| self.places.get(anchor).copied())
     }
 
     /// Every code block that names its language, however deeply nested.

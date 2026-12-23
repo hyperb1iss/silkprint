@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use comrak::nodes::{AstNode, NodeValue};
+
 pub(crate) fn code_fence_language(info: &str) -> &str {
     info.split([' ', ',', '\t']).next().unwrap_or("")
 }
@@ -14,6 +16,19 @@ pub(crate) fn is_http_url(value: &str) -> bool {
     uri_scheme(value).is_some_and(|scheme| {
         scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
     })
+}
+
+/// All the HTML inside a Markdown block.
+pub(crate) fn html_within<'a>(node: &'a AstNode<'a>) -> String {
+    let mut out = String::new();
+    for node in node.descendants() {
+        match &node.data.borrow().value {
+            NodeValue::HtmlInline(html) => out.push_str(html),
+            NodeValue::HtmlBlock(html) => out.push_str(&html.literal),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Anchor for a heading: lowercase words joined by single dashes.

@@ -658,7 +658,7 @@ mod tests {
 
         assert_eq!(
             converted.body,
-            "## First\n\nSee [there](#second), [all](#second), gone.\n\n![A](asset:OPS/img/a.png)\n\n## Section\n\n_Some_ text[^1]\n\n[^1]: Note one\n\n## Second\n\nEnd[^2]\n\n[^2]: Note two\n"
+            "## First\n\nSee [there](#at-x), [all](#second), gone.\n\n![A](asset:OPS/img/a.png)\n\n## Section\n\n_Some_ text[^1]\n\n[^1]: Note one\n\n## Second\n\n<a id=\"at-x\"></a>End[^2]\n\n[^2]: Note two\n"
         );
         assert_eq!(
             converted

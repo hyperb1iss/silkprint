@@ -86,6 +86,13 @@ impl Containers {
         !self.open.is_empty()
     }
 
+    /// Whether what comes next goes inside a `<details>`.
+    pub(super) fn in_fold(&self) -> bool {
+        self.open
+            .iter()
+            .any(|open| matches!(open, Open::Details { .. }))
+    }
+
     /// Close what `html` says has ended. It comes from inside the block added
     /// last, such as `text</details>`.
     pub(super) fn close_from_within(&mut self, html: &str) {

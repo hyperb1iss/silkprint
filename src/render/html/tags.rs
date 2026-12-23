@@ -65,6 +65,45 @@ fn closes_itself(name: &str) -> bool {
     name == COMMENT || NAMES.iter().any(|known| name.eq_ignore_ascii_case(known))
 }
 
+/// The names under which links can reach places in `html`.
+pub(crate) fn places(html: &str) -> Vec<String> {
+    tags(html)
+        .filter(|(_, _, name, closes)| !closes && *name != COMMENT)
+        .flat_map(|(start, end, name, _)| {
+            let names_place = move |key: &str| {
+                key.eq_ignore_ascii_case("id")
+                    || key.eq_ignore_ascii_case("name") && name.eq_ignore_ascii_case("a")
+            };
+            attributes(&html[start + 1 + name.len()..end])
+                .filter(move |(key, value)| names_place(key) && !value.is_empty())
+        })
+        .map(|(_, value)| value.to_string())
+        .collect()
+}
+
+/// The names and values in a tag, from behind its own name on.
+fn attributes(mut rest: &str) -> impl Iterator<Item = (&str, &str)> {
+    std::iter::from_fn(move || {
+        let is_gap = |ch: char| ch.is_ascii_whitespace() || ch == '/';
+        rest = rest.trim_start_matches(is_gap);
+        let length = rest.find(|ch: char| is_gap(ch) || matches!(ch, '=' | '>'))?;
+        let name;
+        (name, rest) = rest.split_at(length);
+        let Some(after) = rest.trim_start().strip_prefix('=') else {
+            return (!name.is_empty()).then_some((name, ""));
+        };
+        let after = after.trim_start();
+        let quoted = after.chars().next().filter(|ch| matches!(ch, '"' | '\''));
+        let value;
+        (value, rest) = if let Some(quote) = quoted {
+            after[1..].split_once(quote)?
+        } else {
+            after.split_at(after.find(|ch: char| ch.is_ascii_whitespace() || ch == '>')?)
+        };
+        Some((name, value))
+    })
+}
+
 /// Whether parsing `html` would take unreasonably long.
 pub(crate) fn too_deep(html: &str) -> bool {
     let mut open: Vec<&str> = Vec::new();
@@ -118,6 +157,15 @@ mod tests {
         assert!(!too_deep(&"<b/><br><p>x".repeat(over)));
         assert!(!too_deep(&"<td><b title='>'>x</b><tr>".repeat(over)));
         assert!(!too_deep(&"<!-- <div> --> 1 < 2".repeat(over)));
+    }
+
+    #[test]
+    fn places_have_an_id_or_an_older_name() {
+        let html = "<a name='one'></a><p class=\"x > y\" ID = two>x</p><!-- <a id=no> -->\
+                    <input name=\"no\" disabled id=\"three\"/><b id=\"\" data-id=\"no\">id=\"no\"</b>\
+                    <a id=four>";
+        assert_eq!(places(html), ["one", "two", "three", "four"]);
+        assert_eq!(places("<a = id=\"x\"> <a id=\"open> <a id"), [""; 0]);
     }
 
     #[test]

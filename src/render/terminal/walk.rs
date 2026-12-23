@@ -10,9 +10,10 @@ use std::collections::HashMap;
 
 use comrak::nodes::{AstNode, ListType, NodeValue, TableAlignment};
 
+use crate::render::html::tags;
 use crate::render::image::{self, PictureSize};
 use crate::render::origin::DocumentOrigin;
-use crate::render::semantics::{code_fence_language, wikilink_target};
+use crate::render::semantics::{code_fence_language, html_within, wikilink_target};
 use crate::warnings::{SilkprintWarning, WarningCollector};
 
 use super::containers::Containers;
@@ -41,6 +42,7 @@ pub fn walk_with_origin<'a>(
         doc: RenderedDoc::default(),
         origin,
         depth: 0,
+        places: Vec::new(),
         _marker: std::marker::PhantomData,
     };
 
@@ -51,6 +53,12 @@ pub fn walk_with_origin<'a>(
     source_lines.resize(blocks.len(), end);
 
     let mut doc = walker.doc;
+    doc.places = walker
+        .places
+        .into_iter()
+        .rev()
+        .map(|(name, line, in_fold)| (name, block_at(&source_lines, line, in_fold)))
+        .collect();
     dedupe_anchors(&mut blocks, &mut HashMap::new());
     doc.source_lines = source_lines;
     doc.title = first_heading_text(&blocks);
@@ -61,17 +69,14 @@ pub fn walk_with_origin<'a>(
     doc
 }
 
-/// All the HTML inside a Markdown block.
-fn html_within<'a>(node: &'a AstNode<'a>) -> String {
-    let mut out = String::new();
-    for node in node.descendants() {
-        match &node.data.borrow().value {
-            NodeValue::HtmlInline(html) => out.push_str(html),
-            NodeValue::HtmlBlock(html) => out.push_str(&html.literal),
-            _ => {}
-        }
+/// The block that starts on a source line. What shows nothing has none, and
+/// then the next one is meant, or the fold it's in.
+fn block_at(starts: &[usize], line: usize, in_fold: bool) -> usize {
+    let at = starts.partition_point(|start| *start < line);
+    if starts.get(at) != Some(&line) && in_fold {
+        return at.saturating_sub(1);
     }
-    out
+    at.min(starts.len().saturating_sub(1))
 }
 
 /// Blocks and inlines nested deeper than this flatten to their text.
@@ -84,6 +89,9 @@ struct Walker<'a, 'w> {
     doc: RenderedDoc,
     origin: Option<&'w DocumentOrigin>,
     depth: usize,
+    /// The places that HTML gives a name, each with the line of the block it's
+    /// in, and whether that's inside a fold.
+    places: Vec<(String, usize, bool)>,
     _marker: std::marker::PhantomData<&'a ()>,
 }
 
@@ -112,10 +120,14 @@ impl<'a> Walker<'a, '_> {
             let line = data.sourcepos.start.line;
             if let NodeValue::HtmlBlock(html) = &data.value {
                 out.html(line, &html.literal, |fragment| self.html_blocks(fragment));
+                self.note_places(&html.literal, line, out.in_fold());
             } else {
                 drop(data);
                 let mut blocks = Vec::new();
                 self.block_node(child, &mut blocks);
+                if self.depth == 1 {
+                    self.note_places(&html_within(child), line, out.in_fold());
+                }
                 out.markdown(line, blocks);
                 if out.is_open() {
                     out.close_from_within(&html_within(child));
@@ -124,6 +136,13 @@ impl<'a> Walker<'a, '_> {
         }
         self.depth -= 1;
         out.finish()
+    }
+
+    fn note_places(&mut self, html: &str, line: usize, in_fold: bool) {
+        if self.depth == 1 {
+            let places = tags::places(html).into_iter();
+            self.places.extend(places.map(|name| (name, line, in_fold)));
+        }
     }
 
     fn html_blocks(&mut self, html: &str) -> Vec<Block> {
@@ -636,6 +655,7 @@ fn collect_footnotes<'a>(
             doc: RenderedDoc::default(),
             origin,
             depth: 0,
+            places: Vec::new(),
             _marker: std::marker::PhantomData,
         };
         let blocks = sub.block_children(node);
@@ -1069,6 +1089,33 @@ mod tests {
             .find(|span| span.text == "site")
             .expect("linked span");
         assert_eq!(span.link, Some(0));
+    }
+
+    #[test]
+    fn html_names_places_that_links_reach() {
+        let source = "one <b id=\"b\">x</b>\n\n<a name=\"alone\"></a>\n\n# Title\n\n\
+                      - item\n- <a id=\"item\"></a>item\n\n<div id=\"div\">\n\ntext\n\n</div>\n\n\
+                      <details id=\"fold\">\n<summary>s</summary>\n\n<a id=\"folded\"></a>\n\ntext\n\n\
+                      </details>\n<a id=\"after\"></a>\n\nlast\n\n<a id=\"end\"></a>\n";
+        let arena = Arena::new();
+        let root = crate::render::markdown::parse(&arena, source);
+        let doc = walk(root, &mut WarningCollector::new());
+
+        assert_eq!(doc.blocks.len(), 6, "{:?}", doc.blocks);
+        for (name, block) in [
+            ("b", 0),
+            ("alone", 1),
+            ("title", 1),
+            ("item", 2),
+            ("div", 3),
+            ("fold", 4),
+            ("folded", 4),
+            ("after", 5),
+            ("end", 5),
+        ] {
+            assert_eq!(doc.anchor_block(name), Some(block), "{name}");
+        }
+        assert_eq!(doc.anchor_block("gone"), None);
     }
 
     #[test]
