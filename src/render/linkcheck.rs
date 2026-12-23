@@ -31,8 +31,11 @@ pub fn validate_links<'a>(
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn validate_remote(_url: &str, _warnings: &mut WarningCollector) {}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn validate_remote(url: &str, warnings: &mut WarningCollector) {
-    #[cfg(not(target_arch = "wasm32"))]
     if let Err(message) = crate::render::remote::validate_remote_link(url) {
         warnings.push(SilkprintWarning::LinkValidationFailed {
             target: url.to_string(),

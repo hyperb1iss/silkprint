@@ -1,4 +1,4 @@
-use url::{Host, Url};
+use url::Url;
 
 use super::semantics::is_http_url;
 
@@ -382,7 +382,9 @@ fn all_addrs_are_global<'a>(addrs: impl IntoIterator<Item = &'a std::net::Socket
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn host_is_public(host: &Host<&str>) -> bool {
+fn host_is_public(host: &url::Host<&str>) -> bool {
+    use url::Host;
+
     match host {
         Host::Domain(domain) => {
             let lower = domain.to_ascii_lowercase();
