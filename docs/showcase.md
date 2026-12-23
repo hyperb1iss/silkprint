@@ -1,124 +1,105 @@
 ---
-title: SilkPrint Showcase
-subtitle: Beautiful PDFs from Markdown
-author: Stefanie Jane
-date: 2025-06-15
+title: Silk
+author: Hyperbliss
+date: 2026-12-23
 toc: false
-title_page: false
 ---
 
-# SilkPrint
+# Silk
 
-Transform your Markdown into stunning, publication-ready PDFs with **40 built-in themes** across 8 aesthetic families.
+One thread, several hundred meters long, spun by a caterpillar in about three
+days. This page follows it from the cocoon to the loom and stops at **every kind
+of thing** that silkprint can set: *emphasis*, ==highlights==, `code`, and
+[links](themes.md) among them.
 
-## Syntax Highlighting
+## Three weaves
 
-SilkPrint renders code blocks with rich, theme-aware syntax highlighting powered by TextMate grammars.
+| Weave | Over | Under | Feels |
+|:------|-----:|------:|:------|
+| **Plain** | 1 | 1 | crisp, like taffeta |
+| **Twill** | 2 | 1 | soft, and falls well |
+| **Satin** | 4 | 1 | glossy on one side |
 
-```rust
-use silkprint::Theme;
-
-#[derive(Debug, Clone)]
-struct Document {
-    title: String,
-    content: String,
-    theme: Theme,
-}
-
-impl Document {
-    fn render(&self) -> Result<Vec<u8>, Error> {
-        let typst = emit_typst(&self.content, &self.theme)?;
-        compile_pdf(typst)
-    }
-}
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let doc = Document {
-        title: "Hello, World".into(),
-        content: std::fs::read_to_string("input.md")?,
-        theme: Theme::load("silk-light")?,
-    };
-    std::fs::write("output.pdf", doc.render()?)?;
-    Ok(())
-}
-```
+A weave is a rule, repeated. That makes it easy to write down:
 
 ```python
-from dataclasses import dataclass, field
-from pathlib import Path
+def weave(over, under, threads=24, rows=4):
+    """Draw a weave: full blocks where the thread lies on top."""
+    repeat = over + under
+    for row in range(rows):
+        yield "".join(
+            "█" if (thread + row) % repeat < over else "░"
+            for thread in range(threads)
+        )
 
-@dataclass
-class ThemeConfig:
-    name: str
-    variant: str = "light"
-    colors: dict[str, str] = field(default_factory=dict)
-    print_safe: bool = True
-
-    def resolve_color(self, key: str) -> str:
-        """Two-level color resolution within [colors] table."""
-        value = self.colors.get(key, "#000000")
-        return self.colors.get(value, value)
-
-themes = [
-    ThemeConfig("silk-light", colors={"primary": "#4a5dbd"}),
-    ThemeConfig("nord", colors={"primary": "#5e81ac"}),
-    ThemeConfig("dracula", variant="dark", print_safe=False),
-]
-
-for theme in themes:
-    print(f"{theme.name}: {theme.resolve_color('primary')}")
+print("\n".join(weave(over=2, under=1)))
 ```
 
-## Tables
+> [!TIP]
+> Press `t` and move through the themes with this page open. It shows all that
+> a theme can change.
 
-| Theme Family | Themes | Variants | Description |
-|:------------|:------:|:--------:|:------------|
-| **Signature** | 4 | Light + Dark | Clean, professional defaults |
-| **SilkCircuit** | 5 | Dark + Dawn | Electric meets elegant |
-| **Developer** | 10 | Mixed | Nord, Dracula, Solarized, and more |
-| **Classic** | 4 | Light | Academic, typewriter, newspaper |
-| **Nature** | 5 | Mixed | Forest, ocean, sunset, arctic, sakura |
-| **Futuristic** | 5 | Dark | Cyberpunk, terminal, matrix |
-| **Artistic** | 4 | Mixed | Noir, candy, blueprint, witch |
-| **Greyscale** | 3 | Light | Warm, cool, high-contrast |
+> The threads are finer than anything a hand could make, and stronger than they
+> look.
 
-## Alerts
+## From cocoon to cloth
+
+```mermaid
+flowchart LR
+    A(cocoon) --> B[reel]
+    B --> C[throw]
+    C --> D{color first?}
+    D -- yes --> E[dye] --> F([weave])
+    D -- no --> F
+```
+
+1. **Reel.** Warm water loosens the gum, and several threads are wound as one.
+2. **Throw.** Twisting gives them strength.
+   - Lightly for the *weft*, the thread that crosses
+   - Tightly for the *warp*, the thread that is stretched
+3. **Weave,** dyed or not.
+
+- [x] Find the end of the thread
+- [x] Don't lose it
+- [ ] Repeat a few thousand times
+
+## How thin is it?
+
+Silk is sold by weight: a thread of 2 denier weighs 2 grams for every 9,000
+meters.[^denier] From the mass $m$, the length $L$, and the density $\rho$ of
+about 1.3 g/cm^3^, its diameter follows:
+
+$$
+d = \sqrt{\frac{4m}{\pi \rho L}} \approx 15\,\mu\text{m}
+$$
+
+A human hair is about five times as thick.
+
+[^denier]: The denier was a small French coin, and its weight became the unit.
+
+## Words of the trade
+
+Sericin
+: The gum that holds a cocoon together. Washing it out makes silk soft and
+  shiny.
+
+Momme
+: The weight of a cloth. ~~More is always better.~~ Between 16 and 22 suits most
+  clothes.
+
+<details>
+<summary>The other four kinds of alert</summary>
 
 > [!NOTE]
-> SilkPrint supports all 5 GitHub-style alert types with custom theming per alert level.
+> Something worth knowing.
 
-> [!TIP]
-> Use `silkprint input.md --theme nord -o output.pdf` to render with any of 40 built-in themes.
+> [!IMPORTANT]
+> Something you need.
 
 > [!WARNING]
-> Dark themes are not print-safe. Use `--list-themes` to check which themes support printing.
+> Something to be careful with.
 
-## Mathematics
+> [!CAUTION]
+> Something that goes wrong.
 
-Typst-native math rendering with full equation support:
-
-The quadratic formula: $x = (-b plus.minus sqrt(b^2 - 4a c)) / (2a)$
-
-Display equations render beautifully:
-
-$$ integral_0^infinity e^(-x) dif x = 1 $$
-
-$$ sum_(k=0)^infinity x^k / k! = e^x $$
-
-## Blockquotes
-
-> "Any sufficiently advanced technology is indistinguishable from magic."
->
-> --- Arthur C. Clarke
-
-## Features at a Glance
-
-- **40 built-in themes** across 8 aesthetic families
-- Rich **syntax highlighting** for 20+ languages
-- **GitHub-style alerts** (note, tip, important, warning, caution)
-- **Typst-native math** with inline and display equations
-- **Tables** with alignment, striping, and formatting
-- **YAML front matter** for document metadata
-- **Task lists**, footnotes, and description lists
-- Print-safe themes validated with **WCAG contrast checks**
-- **Custom themes** via TOML with 24 configurable sections
+</details>

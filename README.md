@@ -2,319 +2,182 @@
 
 # 💎 silkprint
 
-### Read Markdown in your terminal — or render it to a stunning PDF.
+### Every document, beautifully, in your terminal.
 
-One themed engine. Forty themes. Two beautiful destinations.
-
-<p>
-  <a href="#-the-terminal-reader"><img src="https://img.shields.io/badge/Terminal-Reader-e135ff?style=for-the-badge&logo=gnometerminal&logoColor=white" alt="Terminal Reader"></a>
-  <a href="#-themes"><img src="https://img.shields.io/badge/Themes-40_Built--in-80ffea?style=for-the-badge&logo=palette&logoColor=black" alt="40 Themes"></a>
-  <a href="#-pdf-output"><img src="https://img.shields.io/badge/Output-PDF-ff6ac1?style=for-the-badge&logo=adobeacrobatreader&logoColor=white" alt="PDF Output"></a>
-  <a href="#-the-terminal-reader"><img src="https://img.shields.io/badge/Images-Kitty_·_iTerm2_·_Sixel-f1fa8c?style=for-the-badge&logoColor=black" alt="Inline Images"></a>
-</p>
+Markdown, PDFs, books, web pages, Word files, notebooks, code.<br>
+And when you need paper, the same document becomes a typeset PDF.
 
 <br>
 
-<img src="docs/screenshots/reader-demo.gif" width="820" alt="silkprint terminal reader: scrolling, mermaid diagrams, live theme switching, and search">
+<a href="#-start"><img src="docs/img/reel.gif" width="880" alt="silkprint reading Markdown, a PDF, and an illustrated book, trying on themes, and writing a PDF"></a>
 
 <br>
 
-<sub>scroll · mermaid diagrams · live theme switching across the SilkCircuit family · search — all in your terminal</sub>
-
-<br><br>
-
-<a href="#-quick-start">Quick Start</a> &nbsp;·&nbsp;
-<a href="#-the-terminal-reader">Terminal Reader</a> &nbsp;·&nbsp;
+<a href="#-start">Start</a> &nbsp;·&nbsp;
+<a href="#-what-it-reads">What it reads</a> &nbsp;·&nbsp;
+<a href="#-the-reader">The reader</a> &nbsp;·&nbsp;
+<a href="#-pdfs-from-anything">PDFs from anything</a> &nbsp;·&nbsp;
 <a href="#-themes">Themes</a> &nbsp;·&nbsp;
-<a href="#-pdf-output">PDF Output</a> &nbsp;·&nbsp;
-<a href="#-cli-reference">CLI</a> &nbsp;·&nbsp;
-<a href="#-custom-themes">Custom Themes</a>
+<a href="#-guides">Guides</a>
 
 </div>
 
 ---
 
-**silkprint** turns Markdown into something beautiful, two ways, from a single
-themed engine. A rich **terminal reader** for everyday reading, and
-**publication-ready PDFs** when you need a document. The same 40 themes drive
-both, so what you read in your terminal is exactly what lands on the page.
-
-## ⚡ Quick Start
+## ⚡ Start
 
 ```bash
-# Install from source (requires Rust 1.94+)
-cargo install --path .
+cargo install --git https://github.com/hyperb1iss/silkprint   # Rust 1.94 or newer
 
-# Read a Markdown file in your terminal (scrollable reader)
-silkprint README.md
-
-# Read everything in a directory, or whatever comes down a pipe
-silkprint docs/
-gh pr view 42 --json body -q .body | silkprint
-
-# Pipe styled Markdown anywhere
-silkprint CHANGELOG.md | less -R
-
-# Render a PDF — the `pdf` subcommand, or just add -o
-silkprint pdf report.md --theme nord
-silkprint report.md -o report.pdf
-
-# Browse all 40 themes
-silkprint --list-themes
+sp README.md
 ```
 
-A bare `silkprint <file>` **reads in your terminal**: the interactive reader in
-a TTY, styled one-shot ANSI when piped. PDF rendering kicks in with the `pdf`
-subcommand or any PDF flag (`-o`, `--check`, `--dump-typst`, `--open`).
+`sp` is `silkprint` with less typing. Give it anything:
 
-## 📖 The Terminal Reader
+```bash
+sp paper.pdf                    # a PDF, page by page
+sp novel.epub                   # a book, with its pictures
+sp docs/                        # a folder: its README, with the files alongside
+sp gh:ratatui/ratatui           # a README on GitHub
+sp https://example.com          # the article on a web page
+git diff | sp                   # whatever comes down a pipe
+sp notes.md -o notes.pdf        # paper
+```
 
-`silkprint <file>` opens a scrollable reader built on the very same themed
-pipeline as the PDF path. Headings, code, tables, alerts, **images**, and
-**diagrams** all render with your chosen theme; the chrome is themed to match.
+## 📚 What it reads
 
-<img src="docs/screenshots/reader-hero.png" width="100%" alt="silkprint reader in silkcircuit-neon: outline sidebar, gradient banner image, and syntax-highlighted Rust">
+|  |  |
+|:--|:--|
+| **Markdown** | GitHub's flavor with images, Mermaid diagrams, math, alerts, footnotes, and folding sections, set in real type |
+| **PDF** | the actual pages, in the colors of your theme or their own, with search, links, a table of contents, and text you can select; or reflowed into plain text |
+| **Web pages** | the article, without the page around it |
+| **EPUB** | whole books, with covers, chapters, and illustrations |
+| **Word** | `.docx` with its headings, lists, tables, footnotes, and pictures |
+| **Jupyter** | notebooks, with their outputs and plots |
+| **CSV and TSV** | as tables |
+| **JSON and code** | highlighted, in over 170 languages |
+| **Images** | PNG, JPEG, SVG, WebP, GIF, AVIF, and more |
 
-### Everything renders
+silkprint goes by what a file contains, so a wrong extension or none at all is
+fine. [More about each format](docs/formats.md)
+
+## 📖 The reader
 
 <table>
 <tr>
-<td width="50%" valign="top"><img src="docs/screenshots/reader-mermaid.png" alt="Mermaid diagram, table, and GitHub alerts in the reader"></td>
-<td width="50%" valign="top"><img src="docs/screenshots/reader-picker.png" alt="Live theme picker previewing silkcircuit-glow"></td>
+<td width="50%"><img src="docs/img/reader/pdf.webp" alt="A PDF in the colors of the theme, with search hits marked"></td>
+<td width="50%"><img src="docs/img/reader/book.webp" alt="A page of an illustrated EPUB with its color plate"></td>
 </tr>
 <tr>
-<td align="center"><strong>Mermaid diagrams</strong>, tables &amp; alerts — inline</td>
-<td align="center"><strong>Live theme picker</strong> — instant preview, no restart</td>
+<td align="center"><strong>PDFs</strong> in the colors of your theme</td>
+<td align="center"><strong>Books</strong>, pictures and all</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="docs/screenshots/reader-search.png" alt="In-document search with highlighted matches"></td>
-<td width="50%" valign="top"><img src="docs/screenshots/reader-oneshot.png" alt="One-shot piped ANSI output"></td>
+<td width="50%"><img src="docs/img/reader/diagrams.webp" alt="A Mermaid diagram and typeset formulas"></td>
+<td width="50%"><img src="docs/img/reader/themes.webp" alt="The theme picker, with the document changing behind it"></td>
 </tr>
 <tr>
-<td align="center"><strong>Search</strong> with highlighted matches</td>
-<td align="center"><strong>Pipe-friendly</strong> one-shot ANSI</td>
+<td align="center"><strong>Diagrams and math</strong>, drawn in place</td>
+<td align="center"><strong>Themes</strong>, tried on live</td>
 </tr>
 </table>
 
-- **Real type for titles.** On terminals that draw images, headings are set in
-  the theme's own heading font. They still search, select, and copy as text.
-- **Images, diagrams, and math** drawn in the flow with the Kitty, iTerm2, and
-  Sixel protocols, and half blocks everywhere else. Mermaid takes its colors
-  from your theme, and a diagram with a mistake in it says what's wrong.
-- **Fast.** Small files open in about 50 ms, a 33,000-line one in about 300.
-  Code is highlighted in the background, so it never holds up the page.
-- **Links go places.** Follow them with the mouse or by letter (`f`), across
-  files and headings, with history. Links stay inside the repository the
-  document lives in; web links open in your browser.
-- **Find anything**: text in this document (`/`), a heading (`@`), a file
-  (`Ctrl-p`), or text in every document here (`S`).
-- **Live reload.** Save the file and the page follows, and your place holds.
-- **Reads as it streams.** Pipe something slow into `silkprint` and the page
-  grows as text arrives.
-- **Picks up where you left off** in each document.
-- Works down to 256, 16, or no colors, and from Nerd Font glyphs to ASCII.
+- **It opens instantly.** A short file is on screen in about 50 ms, one of
+  33,000 lines in about 300. Diagrams, code colors, and PDF pages are drawn in
+  the background and never hold up a key.
+- **Links go places.** Click them, or press `f` and a letter. They lead across
+  files, headings, and pages, and `b` brings you back.
+- **You can find anything:** words in this document with `/`, a heading or page
+  with `@`, a file with `Ctrl-p`, words in every document here with `S`.
+- **It keeps your place** in every document, and follows along when the file
+  changes on disk.
+- **It works in the terminal you have.** Kitty, Ghostty, WezTerm, and iTerm2
+  draw everything, and so do terminals with Sixel. Without graphics, PDFs show
+  as text and everything else still looks good, down to 16 colors or none.
 
-### Keys
+Press `?` for every key, or `:` to look for a command by name. These get you far:
 
-Press `?` for all of them, or `:` to search commands by name.
+| | | | |
+|:--|:--|:--|:--|
+| `j` `k` `d` `u` `Space` | move | `/` `n` `N` | search, next, previous |
+| `]]` `[[` | next, previous heading | `@` | go to a heading or page |
+| `J` `K` | next, previous PDF page | `f` `b` | follow a link, go back |
+| `o` `e` | contents, files | `t` | theme |
+| `p` | see it as pages, or as text | `i` | a PDF's own colors |
+| `z` | fold this section | `q` | quit |
 
-| Key | Action | | Key | Action |
-|:----|:-------|---|:----|:-------|
-| `j` `k` | scroll | | `/` `n` `N` | search, next, previous |
-| `d` `u` | half a page | | `@` | go to a heading |
-| `Space` `PgUp` | a page | | `Ctrl-p` | open a file |
-| `gg` `G` | top, bottom | | `S` | search every file here |
-| `]]` `[[` | next, previous heading | | `f` | follow a link by its letter |
-| `o` `e` | contents, files | | `b` `F` | back, forward |
-| `t` | theme, previewed live | | `L` `H` `x` | next, previous, close tab |
-| `w` | column width | | `c` | copy a code block |
-| `z` `Z` | fold this, fold all | | `E` | open in `$EDITOR` |
-| `r` | show the source | | `q` | quit |
+[The whole guide to the reader](docs/reader.md), with settings and key bindings.
 
-Drag to select and copy, double-click for a word, triple-click for a paragraph.
+## 📄 PDFs from anything
 
-### Settings
+Add `-o`, and what you were reading becomes a PDF: real typography, a table of
+contents, links that work, and the same theme. Press `p` in the reader to see it
+first; the preview follows while you write.
 
-`config.toml` lives in `~/.config/silkprint` on Linux and
-`~/Library/Application Support/tech.hyperbliss.silkprint` on macOS. Everything
-in it is optional.
-
-```toml
-default_theme = "nord"
-measure = 100       # reading column width; 0 uses the whole window
-motion = false      # jump instead of easing when you page
-
-[keybindings]
-half_down = "ctrl-d"
-find_file = "ctrl-o"
+```bash
+sp report.md -o report.pdf
+silkprint pdf report.md --theme academic --paper letter
+silkprint report.md --check --validate-links       # for CI
 ```
+
+<table>
+<tr>
+<td width="25%"><img src="docs/img/paper/silkcircuit-dawn.webp" alt="A page in silkcircuit-dawn"></td>
+<td width="25%"><img src="docs/img/paper/academic.webp" alt="The same page in academic"></td>
+<td width="25%"><img src="docs/img/paper/sakura.webp" alt="The same page in sakura"></td>
+<td width="25%"><img src="docs/img/paper/tokyo-night.webp" alt="The same page in tokyo-night"></td>
+</tr>
+<tr>
+<td align="center">silkcircuit-dawn</td>
+<td align="center">academic</td>
+<td align="center">sakura</td>
+<td align="center">tokyo-night</td>
+</tr>
+</table>
+
+[Everything about making PDFs](docs/pdf.md): title pages, front matter, math,
+and which themes are safe to print.
 
 ## 🎨 Themes
 
-**40 themes across 8 families** — and every one styles *both* the terminal
-reader and the PDF. The SilkCircuit family alone spans five moods:
+Forty of them, for the terminal and for paper alike. Press `t` and arrow through
+them with your document right there, or make your own in a few lines.
 
-<img src="docs/screenshots/reader-themes.png" width="100%" alt="The same document across eight themes: silkcircuit neon, dawn, vibrant, soft, glow, nord, dracula, and silk-light">
+<a href="docs/themes.md"><img src="docs/img/themes.webp" width="100%" alt="The same document in all 40 themes"></a>
 
-<div align="center"><sub>top to bottom: silkcircuit-neon · dawn · vibrant · soft · glow · nord · dracula · silk-light</sub></div>
+[See them all, and how to write one](docs/themes.md)
 
-| Family | Themes | Variants |
-|:-------|:-------|:---------|
-| **Signature** | silk-light, silk-dark, manuscript, monochrome | Light + Dark |
-| **SilkCircuit** | silkcircuit-dawn, neon, vibrant, soft, glow | Dark + Dawn |
-| **Developer** | nord, dracula, solarized-light/dark, catppuccin-latte/mocha, gruvbox-light/dark, tokyo-night, rose-pine | Mixed |
-| **Classic** | academic, typewriter, newspaper, parchment | Light |
-| **Nature** | forest, ocean, sunset, arctic, sakura | Mixed |
-| **Futuristic** | cyberpunk, terminal, hologram, synthwave, matrix | Dark |
-| **Artistic** | noir, candy, blueprint, witch | Mixed |
-| **Greyscale** | greyscale-warm, greyscale-cool, high-contrast | Light |
+## 🔮 Guides
 
-Run `silkprint --list-themes` for descriptions, variants, and print-safe status.
-
-## 📄 PDF Output
-
-The same Markdown, the same theme — rendered through Typst to a crisp,
-publication-ready PDF.
-
-<table>
-<tr>
-<td width="50%"><img src="docs/screenshots/hero-silkcircuit-neon.png" alt="SilkCircuit Neon PDF"></td>
-<td width="50%"><img src="docs/screenshots/theme-silk-light.png" alt="Silk Light PDF"></td>
-</tr>
-<tr>
-<td align="center"><strong>silkcircuit-neon</strong></td>
-<td align="center"><strong>silk-light</strong></td>
-</tr>
-</table>
-
-```bash
-silkprint pdf document.md --theme academic --paper letter -o report.pdf
-silkprint document.md --open          # render + open in the system viewer
-silkprint document.md --check         # validate without rendering (CI-friendly)
-silkprint document.md -o - | lpr      # stream the PDF
-```
-
-- **Syntax highlighting** for 20+ languages via TextMate grammars
-- **GitHub-style alerts**, **Typst-native math**, **tables** with striping &amp; alignment
-- **YAML front matter** → title pages, **table of contents**, **footnotes**
-- **Print-safe themes** validated with WCAG contrast checks
-- **Color emoji** via bundled Noto Color Emoji
-
-```yaml
----
-title: My Document
-author: Jane Doe
-date: 2026-05-31
-theme: nord
-toc: true
-paper: letter
----
-```
-
-## 🔮 CLI Reference
-
-```
-silkprint [OPTIONS] [FILE]            Read [FILE] in the terminal (TUI),
-                                      or emit one-shot ANSI when piped
-silkprint pdf [OPTIONS] [FILE]        Render [FILE] to a PDF
-silkprint read [OPTIONS] [FILE]       Force the reader (TUI or one-shot ANSI)
-silkprint --list-themes               List all themes and exit
-
-Reader options:
-      --glyphs <MODE>   Glyph tier: nerdfont (default), unicode, ascii
-      --no-images       Disable inline image rendering
-      --plain           Force one-shot ANSI even in an interactive terminal
-      --width <COLS>    Wrap one-shot output to COLS columns
-
-PDF options:
-  -o, --output <PATH>   Output path ("-" for stdout). Implies PDF [default: <stem>.pdf]
-  -p, --paper <SIZE>    Paper size: a4, letter, a5, legal [default: front matter, or a4]
-      --check           Validate input + theme without rendering. Implies PDF
-      --dump-typst      Emit generated Typst markup instead of a PDF. Implies PDF
-      --open            Open the PDF in the system viewer. Implies PDF
-      --toc / --no-toc  Force table of contents on / off
-      --no-title-page   Suppress the title page
-
-Shared options:
-  -t, --theme <NAME>    Theme name or path to a .toml file [default: silkcircuit-dawn]
-      --font-dir <DIR>  Additional font search directory
-      --color <WHEN>    Color output: auto, always, never [default: auto]
-  -v, --verbose...      Increase verbosity (-v, -vv, -vvv)
-  -q, --quiet           Suppress all output except errors
-```
-
-> **Coming from a PDF-first workflow?** A bare `silkprint file.md` now opens the
-> reader instead of writing a PDF. Use `silkprint pdf file.md`, or add `-o`.
-
-## 🪄 Custom Themes
-
-Drop a `.toml` file with 24 configurable sections — it works everywhere a theme
-name does, terminal *and* PDF:
-
-```toml
-[meta]
-name = "My Theme"
-variant = "light"
-print_safe = true
-
-[colors]
-primary    = "#4a5dbd"
-background = "#ffffff"
-text       = "#1a1a2e"
-
-[headings]
-color = "primary"
-
-[syntax]
-keyword  = { color = "#7c3aed", bold = true }
-string   = { color = "#059669", italic = true }
-comment  = { color = "#9ca3af", italic = true }
-# ... 13 more token types
-```
-
-```bash
-silkprint document.md --theme ./my-theme.toml          # read it
-silkprint pdf document.md --theme ./my-theme.toml      # render it
-```
-
-Full schema: see [`AGENTS.md`](AGENTS.md) or any built-in theme in [`themes/`](themes/).
-
-## 🏗️ Architecture
-
-One Markdown parse and one theme resolution feed two renderers:
-
-```
-                       ┌─ Typst markup → World compile → PDF
-Markdown → comrak AST ─┤
-                       └─ terminal walker → RenderedDoc → ANSI / TUI
-```
-
-| Stage | Component | Technology |
-|:------|:----------|:-----------|
-| Parse | Markdown → AST | comrak 1.4 (GFM + extensions) |
-| Theme | TOML → tokens | serde + two-level color resolution |
-| PDF | AST → Typst → PDF | custom emitter + typst 0.15 via World trait |
-| Terminal | AST → `RenderedDoc` → ANSI | width-independent role model + ratatui TUI |
-
-The terminal renderer stores semantic style *roles* rather than colors, so a
-live theme switch only re-resolves styles — it never re-walks the source.
+- [The reader](docs/reader.md): keys, PDFs, files and tabs, settings, terminals
+- [Formats](docs/formats.md): what to expect from each kind of document
+- [Making PDFs](docs/pdf.md): front matter, options, printing
+- [Themes](docs/themes.md): the gallery, and writing your own
+- [The demo](docs/demo.md) and [the showcase](docs/showcase.md): open these with
+  `sp` to see it all at once
 
 ## 🧪 Development
 
 ```bash
-cargo check                  # type-check
-cargo clippy                 # lint (pedantic)
-cargo test                   # run all tests
-cargo run -- README.md       # read this file in the terminal
+cargo run -- docs/demo.md     # read the demo
+cargo test --all-features     # everything, including PDFs
+cargo clippy --all-targets --all-features
 ```
 
-Requires **Rust 1.94+** (edition 2024). The terminal reader lives behind the
-default `terminal` feature; `--no-default-features` builds a PDF-only library.
+One parser and one theme feed both sides: comrak reads the Markdown, [Typst]
+sets the PDFs, [ratatui] draws the reader, and [hayro] draws the pages of PDFs.
+Other formats become Markdown first. All of it is Rust, in a single binary, with
+the fonts inside. [`AGENTS.md`](AGENTS.md) has the map of the code.
+
+Without the default features, silkprint is a library that makes PDFs.
+
+[Typst]: https://typst.app
+[ratatui]: https://ratatui.rs
+[hayro]: https://github.com/LaurenzV/hayro
 
 ---
 
 <div align="center">
-  <a href="https://github.com/hyperb1iss/silkprint"><img src="https://img.shields.io/github/stars/hyperb1iss/silkprint?style=social" alt="Star on GitHub"></a>
-  <br><br>
-  <sub>✦ Built with obsession by <a href="https://hyperbliss.tech"><strong>Hyperbliss Technologies</strong></a> ✦</sub>
+  <sub>Built with obsession by <a href="https://hyperbliss.tech"><strong>Hyperbliss Technologies</strong></a>
+  · Apache 2.0</sub>
 </div>

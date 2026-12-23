@@ -1,36 +1,37 @@
 ---
-title: SilkPrint
-subtitle: Markdown, beautifully rendered
+title: silkprint
+subtitle: Every document, beautifully, in your terminal
 author: Hyperbliss
-date: 2026-05-31
+date: 2026-12-23
 theme: silkcircuit-neon
 ---
 
-# SilkPrint
+# silkprint
 
-**Read Markdown in your terminal, or render it to a stunning PDF** — from one
-themed engine, with 40 built-in themes that drive both.
+**Read Markdown, PDFs, books, and just about anything else in your terminal.**
+When you need paper, the same document becomes a typeset PDF.
 
-![SilkCircuit gradient banner](img/banner.png "Electric meets elegant")
+![Silk threads from purple to cyan, twisting once](img/banner.png "Electric meets elegant")
 
 > [!TIP]
-> Press `t` to flip themes live, `/` to search, `o` for the outline, and click
-> any link to follow it.
+> Press `t` for themes, `/` to search, `o` for the contents, and `f` to follow a
+> link without the mouse.
 
-## Syntax highlighting
-
-Code blocks are tokenized with TextMate grammars and colored by the active
-theme — the very same palette your PDF uses, so the page matches the screen.
+## Code
 
 ```rust
-use silkprint::{Document, Theme};
+use silkprint::{RenderOptions, ThemeSource, render};
 
-fn main() -> anyhow::Result<()> {
-    let doc = Document::open("README.md")?
-        .with_theme(Theme::load("silkcircuit-neon")?);
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let markdown = std::fs::read_to_string("report.md")?;
+    let options = RenderOptions {
+        theme: ThemeSource::BuiltIn("silkcircuit-neon".into()),
+        ..RenderOptions::default()
+    };
 
-    doc.read()?;             // scrollable terminal reader
-    doc.render("out.pdf")?;  // publication-ready PDF
+    let (pdf, warnings) = render(&markdown, None, &options)?;
+    std::fs::write("report.pdf", pdf.bytes)?;
+    println!("{} pages, {} warnings", pdf.page_count, warnings.len());
     Ok(())
 }
 ```
@@ -47,53 +48,63 @@ class Theme:
     def print_safe(self) -> bool:
         return self.variant == "light"
 
-picks = [Theme("silkcircuit-neon"), Theme("nord", "light")]
+picks = [Theme("silkcircuit-neon"), Theme("academic", "light")]
 print([t.name for t in picks if t.print_safe])
 ```
 
-## Architecture
+## Diagrams
 
-One parse, one theme resolution, two renderers:
+Mermaid diagrams are drawn right here, in the colors of the theme.
 
 ```mermaid
 flowchart LR
-    MD["Markdown"] --> AST["comrak AST"]
-    AST --> PDF["Typst → PDF"]
-    AST --> TUI["RenderedDoc → terminal"]
-    style MD fill:#e135ff,color:#ffffff
-    style TUI fill:#80ffea,color:#000000
-    style PDF fill:#ff6ac1,color:#000000
+    A[Markdown] --> R[silkprint]
+    B[PDF] --> R
+    C[EPUB, Word, HTML] --> R
+    R --> T[Your terminal]
+    R --> P[A typeset PDF]
 ```
 
-## Themes at a glance
+## Math
 
-| Family          | Themes | Print-safe |
-|:----------------|:------:|:----------:|
-| **SilkCircuit** |   5    |     ✦      |
-| **Developer**   |  10    |    some    |
-| **Classic**     |   4    |     ✓      |
-| **Nature**      |   5    |    some    |
+A formula can sit in a sentence, like $e^{i\pi} + 1 = 0$, or stand on its own:
+
+$$\int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}$$
+
+$$\hat{f}(\xi) = \int_{\mathbb{R}} f(x)\, e^{-2\pi i x \xi}\,dx \qquad \sum_{n=1}^{\infty} \frac{1}{n^2} = \frac{\pi^2}{6}$$
+
+## Tables
+
+| Family          | Themes | A favorite       | Feels like               |
+|:----------------|-------:|:-----------------|:-------------------------|
+| **SilkCircuit** |      5 | silkcircuit-neon | electric, a little loud  |
+| **Developer**   |     10 | tokyo-night      | your editor, but calmer  |
+| **Nature**      |      5 | sakura           | a slow walk in April     |
+| **Classic**     |      4 | academic         | the good paper           |
 
 ## Alerts
 
 > [!NOTE]
-> Every theme styles the reader chrome and the document content together.
+> A theme colors the page and everything around it.
 
 > [!WARNING]
-> Dark themes are gorgeous on screen but not print-safe — check `--list-themes`.
+> Dark themes look great on a screen and drink ink on paper.
+> `silkprint --list-themes` shows which ones are safe to print.
 
-## Math
+<details>
+<summary>Folded away until you ask</summary>
 
-Inline math like $E = m c^2$ sits in the prose; display math stands alone:
+Press `z` to fold or unfold the section you're reading, and `Z` for all of them.
 
-$$ integral_0^infinity e^(-x^2) dif x = sqrt(pi) / 2 $$
+</details>
 
-## What it does
+## Before you go
 
-- [x] Scrollable terminal reader with an outline sidebar
-- [x] Inline images — Kitty, iTerm2, Sixel, halfblock fallback
-- [x] Mermaid diagrams and live theme switching
-- [ ] Your next beautiful document
+- [x] Read it in the terminal
+- [x] Follow a link into [another file](showcase.md) and come back with `b`
+- [ ] Press `p` to see this page the way it would print[^paper]
 
-Explore [the showcase](showcase.md) for more, or read the full
-[reference](../README.md).
+[^paper]: The preview keeps up while you edit the file, and with every theme
+    you try.
+
+More in [the showcase](showcase.md) and the [README](../README.md).
