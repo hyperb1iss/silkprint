@@ -473,6 +473,9 @@ fn emit_code_block_rule(out: &mut String, t: &crate::theme::tokens::ThemeTokens)
         out,
         "    #set par(justify: false, leading: {code_leading:.2}em)"
     );
+    // It has done its work once the code is highlighted.
+    let invisible = u32::from(super::tripwire::INVISIBLE);
+    let _ = writeln!(out, "    #show \"\\u{{{invisible:x}}}\": none");
     out.push_str("    #it\n");
     out.push_str("  ]\n");
     out.push_str("}\n\n");

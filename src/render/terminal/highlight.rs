@@ -8,11 +8,13 @@
 //! coloring is driven by the silkprint theme — the same source of truth as the
 //! PDF — and a live theme switch needs no re-tokenization.
 
+use std::borrow::Cow;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use syntect::highlighting::ScopeSelectors;
 use syntect::parsing::{ParseState, ScopeStack, SyntaxSet};
 
+use crate::render::tripwire;
 use crate::theme::syntax::TOKEN_SCOPE_MAP;
 
 use super::model::{Mods, RenderedDoc, Role, Span, SyntaxRole};
@@ -134,6 +136,20 @@ pub fn highlight_document(doc: &mut RenderedDoc) {
 ///
 /// Unknown languages (or plain text) yield a single `Text` span per line.
 pub fn highlight_block(code: &str, lang: Option<&str>) -> CodeLines {
+    let guarded = tripwire::defuse(lang.unwrap_or_default(), code);
+    let mut lines = highlight_lines(&guarded, lang);
+    if let Cow::Owned(_) = guarded {
+        for line in &mut lines {
+            for span in line.iter_mut() {
+                span.text = span.text.replace(tripwire::INVISIBLE, "");
+            }
+            line.retain(|span| !span.text.is_empty());
+        }
+    }
+    lines
+}
+
+fn highlight_lines(code: &str, lang: Option<&str>) -> CodeLines {
     let ss = syntax_set();
     let syntax = lang
         .and_then(|l| ss.find_syntax_by_token(l))
@@ -216,6 +232,17 @@ mod tests {
                 "{lang}: {roles:?}"
             );
         }
+    }
+
+    #[test]
+    fn javascript_with_a_comment_at_the_end_of_a_line_finishes() {
+        for lang in ["js", "javascript", "html", "vue", "svelte"] {
+            let code = "<script>\nx = 1  /* one */\na: 2\n  /* two\n  */\n</script>";
+            let lines = highlight_block(code, Some(lang));
+            assert_eq!(flatten(&lines), code, "{lang}");
+        }
+        let lines = highlight_block("val a: b@- c", Some("scala"));
+        assert_eq!(flatten(&lines), "val a: b@- c");
     }
 
     #[test]

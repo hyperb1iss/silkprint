@@ -933,6 +933,7 @@ fn emit_code_block(ctx: &mut EmitContext<'_>, lang: &str, literal: &str) {
     // Use enough backticks to avoid collision with content
     let fence = backtick_fence(literal);
     let content = literal.strip_suffix('\n').unwrap_or(literal);
+    let content = super::tripwire::defuse(lang, content);
     if lang.is_empty() || is_ident(lang) {
         let _ = writeln!(ctx.out, "{fence}{lang}\n{content}\n{fence}");
     } else {

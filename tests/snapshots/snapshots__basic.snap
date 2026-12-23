@@ -110,6 +110,7 @@ expression: typst
   )[
     #set text(font: "JetBrains Mono", size: 9pt, ligatures: false)
     #set par(justify: false, leading: 0.50em)
+    #show "\u{feff}": none
     #it
   ]
 }

@@ -17,6 +17,7 @@ pub mod remote;
 mod semantics;
 #[cfg(feature = "terminal")]
 pub mod terminal;
+mod tripwire;
 pub mod typst;
 
 use std::path::Path;

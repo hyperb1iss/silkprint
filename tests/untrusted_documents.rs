@@ -125,6 +125,9 @@ fn a_formula_that_runs_code_is_shown_as_source() {
 
 /// Bodies that used to fail to compile, with the text the page must show.
 const ODD_ELEMENTS: &[(&str, &str)] = &[
+    // Comments that the JavaScript grammar never gets past.
+    ("```js\nx = 1  /* one */\n```", "x = 1  /* one"),
+    ("```html\n<script>\nx = 1  /* one\n*/\n```", "x = 1  /* one"),
     ("H<sub>2</sub>(g)", "H2(g)"),
     ("- [ ] (optional) step", "(optional) step"),
     ("and/**or**", "and/or"),
