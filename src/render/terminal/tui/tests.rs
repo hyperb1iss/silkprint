@@ -1257,3 +1257,18 @@ fn changing_tabs_ends_a_search() {
     assert_eq!(reader.app.active, 0);
     assert!(reader.app.searching.is_none());
 }
+#[test]
+fn an_open_fold_stays_open_while_its_content_changes() {
+    let before = "# T\n\n<details><summary>More</summary>\n\nfirst\n\n</details>\n";
+    let dir = project(&[("a.md", before)]);
+    let mut reader = Reader::file(&dir.path().join("a.md"));
+    assert!(!reader.screen_page().contains("first"));
+    let fold = reader.find("More");
+    reader.click(fold);
+    assert!(reader.screen_page().contains("first"));
+    std::fs::write(dir.path().join("a.md"), before.replace("first", "changed")).expect("write");
+    reader.app.reload(0);
+    reader.draw();
+    assert!(reader.screen_page().contains("changed"));
+}
+

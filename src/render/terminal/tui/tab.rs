@@ -211,11 +211,13 @@ impl TabState {
         if body == self.source {
             return;
         }
-        let old = std::mem::take(&mut self.fingerprints);
+        let before: HashSet<u64> = self.fingerprints.drain(..).collect();
         let folds = std::mem::take(&mut self.folds);
+        let headings = |doc: &RenderedDoc| doc.blocks.iter().map(fold_fingerprint).collect();
+        let old: Vec<u64> = headings(&self.doc);
         self.parse(body);
-        self.folds = moved_folds(&folds, &old, &self.fingerprints);
-        let before: HashSet<u64> = old.into_iter().collect();
+        let new: Vec<u64> = headings(&self.doc);
+        self.folds = moved_folds(&folds, &old, &new);
         self.changed = (0..self.fingerprints.len())
             .filter(|idx| !before.contains(&self.fingerprints[*idx]))
             .collect();
@@ -768,6 +770,17 @@ fn moved_folds(folds: &BTreeMap<usize, bool>, old: &[u64], new: &[u64]) -> BTree
             Some((same.nth(earlier)?, *folded))
         })
         .collect()
+}
+
+/// Identifies a fold by what shows when it's closed, so that it stays open
+/// while what's inside changes.
+fn fold_fingerprint(block: &Block) -> u64 {
+    let Block::Details { summary, .. } = block.uncentered() else {
+        return block_fingerprint(block);
+    };
+    let mut hasher = DefaultHasher::new();
+    summary.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Identifies a block by what it says.
