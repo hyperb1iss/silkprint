@@ -606,6 +606,34 @@ fn is_straight(path: &BezPath, transform: Affine) -> bool {
     })
 }
 
+/// Whether a path is a box with round corners: it follows its bounds, and has
+/// curves but no slanted lines. An outline can be a path around the line.
+fn is_rounded_box(path: &BezPath, transform: Affine, bounds: kurbo::Rect) -> bool {
+    const NEAR: f64 = 0.5;
+    const LINE: f64 = 4.0;
+    let mut sides = 0;
+    let mut last = kurbo::Point::ZERO;
+    let is_along = path.elements().iter().all(|element| {
+        let (to, is_line) = match element {
+            PathEl::MoveTo(to) | PathEl::QuadTo(_, to) | PathEl::CurveTo(_, _, to) => (*to, false),
+            PathEl::LineTo(to) => (*to, true),
+            PathEl::ClosePath => return true,
+        };
+        let to = transform * to;
+        let step = to - last;
+        last = to;
+        if is_line && step.hypot() > NEAR {
+            sides += 1;
+        }
+        let from_edge = (to.x - bounds.x0)
+            .min(bounds.x1 - to.x)
+            .min(to.y - bounds.y0)
+            .min(bounds.y1 - to.y);
+        from_edge < LINE && (!is_line || step.x.abs().min(step.y.abs()) < NEAR)
+    });
+    is_along && sides >= 2
+}
+
 fn rect_from(rect: kurbo::Rect) -> Rect {
     Rect::new(
         f32_from(rect.x0),
@@ -619,12 +647,14 @@ impl<'a> Device<'a> for Scanner {
     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, _: &DrawMode) {
         self.tick();
         if self.sees_marks() {
+            let bounds = props.transform.transform_rect_bbox(path.bounding_box());
             let kind = if is_straight(path, props.transform) {
                 Kind::Straight
+            } else if is_rounded_box(path, props.transform, bounds) {
+                Kind::Rounded
             } else {
                 Kind::Shape
             };
-            let bounds = props.transform.transform_rect_bbox(path.bounding_box());
             self.mark(rect_from(bounds.inflate(LINE, LINE)), kind);
         }
         self.vet_mask(props.soft_mask.as_ref());

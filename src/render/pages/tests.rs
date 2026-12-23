@@ -1689,6 +1689,53 @@ mod figures {
         )
     }
 
+    /// What a PDF made from this Markdown reads like.
+    fn round_trip(markdown: &str, theme: &str) -> Reflowed {
+        let options = crate::RenderOptions {
+            theme: crate::ThemeSource::BuiltIn(theme.to_string()),
+            ..crate::RenderOptions::default()
+        };
+        let (pdf, _) = crate::render(markdown, None, &options).expect("a PDF");
+        open(pdf.bytes).reflow().expect("pages should be readable")
+    }
+
+    #[test]
+    fn code_and_notes_are_never_taken_for_drawings() {
+        let table = "| Key | Use |\n|--|--|\n| `ONE` | down |\n| `TWO` | up |\n| `THREE` | on |\n";
+        let code = "```sh\necho FOUR\n```\n\n```sh\necho FIVE\n```\n";
+        let notes = "> [!NOTE]\n> SIX.\n\n> [!TIP]\n> SEVEN.\n\n> EIGHT.\n";
+        let page = [table, code, notes, table].join("\n");
+        for theme in ["silkcircuit-dawn", "academic", "nord", "typewriter"] {
+            let text = round_trip(&page, theme);
+            assert_eq!(text.figures, [], "{theme}");
+            for word in ["ONE", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT"] {
+                assert!(text.markdown.contains(word), "{theme}: {word}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_chart_keeps_to_itself() {
+        let chart = "```mermaid\nflowchart LR\n a[Open it] --> b(Read) --> c{Fine?}\n\
+             c --> d[Show it]\n c --> e[Tell the author]\n```\n";
+        let plain = "```mermaid\nflowchart LR\n a[ABOVE] --- b[BELOW] --- c[INSIDE]\n```\n";
+        let table = "| Key | Use |\n|--|--|\n| ONE | down |\n| TWO | up |\n";
+        let code = "```sh\necho FOUR\n```\n";
+        let page = [table, chart, code, plain, table].join("\n");
+        for theme in ["silkcircuit-dawn", "academic", "nord", "typewriter"] {
+            let text = round_trip(&page, theme);
+            assert_eq!(text.figures.len(), 2, "{theme}");
+            let count = |word: &str| text.markdown.matches(word).count();
+            assert_eq!(
+                (count("ONE"), count("TWO"), count("FOUR")),
+                (2, 2, 1),
+                "{theme}: {}",
+                text.markdown
+            );
+            assert_eq!(count("INSIDE"), 0, "{theme}: labels are in the picture");
+        }
+    }
+
     #[test]
     fn a_rounded_box_is_a_figure_only_when_it_is_empty() {
         // A fill, an outline, and a thick left edge, which is curved as well.
