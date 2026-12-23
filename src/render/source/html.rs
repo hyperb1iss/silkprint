@@ -21,10 +21,10 @@ type NodeOf<'a> = NodeRef<'a, Node>;
 
 /// Elements nested deeper than this contribute their text and nothing else.
 const MAX_DEPTH: usize = 192;
-/// Longest text that still passes for the title of a callout.
-const MAX_TITLE_LEN: usize = 200;
 /// Longest text that still passes for a footnote.
 const MAX_NOTE_LEN: usize = 6000;
+/// Longest text that still passes for the title of a callout.
+const MAX_TITLE_LEN: usize = 200;
 
 /// The document around a page: where its links lead and its images live.
 pub trait Host {
@@ -88,13 +88,11 @@ pub fn convert(bytes: &[u8]) -> Converted {
         css.add(&sheet.text().collect::<String>());
     }
     let mut host = Page::default();
-    let mut numbering = 0;
-    let article = article::find(&page);
-    let mut blocks = read_page(&page, article.root, &css, true, &mut numbering, &mut host);
+    let article = article::find(&page, &mut css);
+    let mut blocks = read_page(&page, &css, &article.navigation, &mut 0, &mut host);
     if blocks.is_empty() {
-        // Some pages hide everything until their script has run.
-        css.reveal = true;
-        blocks = read_page(&page, article.root, &css, true, &mut numbering, &mut host);
+        // On a page that only leads to others, the links are the content.
+        blocks = read_page(&page, &css, &HashSet::new(), &mut 0, &mut host);
     }
     let titled = |title: &str| {
         let mut headings = blocks.iter().filter_map(|block| match block {
@@ -155,27 +153,26 @@ pub fn fragment(source: &str, assets: &mut Assets) -> Vec<Block> {
     let mut host = Page {
         assets: std::mem::take(assets),
     };
-    let root = page.tree.root();
-    let blocks = read_page(&page, root, &Css::default(), false, &mut 0, &mut host);
+    let blocks = read_page(&page, &Css::default(), &HashSet::new(), &mut 0, &mut host);
     *assets = host.assets;
     blocks
 }
 
-/// Read everything under `root`. `numbering` counts footnotes across pages of
-/// one document.
+/// Read everything on a page except the elements in `navigation`. `numbering`
+/// counts footnotes across pages of one document.
 pub fn read_page(
     page: &Html,
-    root: NodeOf<'_>,
     css: &Css,
-    skip_chrome: bool,
+    navigation: &HashSet<NodeId>,
     numbering: &mut usize,
     host: &mut dyn Host,
 ) -> Vec<Block> {
+    let root = page.tree.root();
     let notes = Notes::find(root, host, numbering);
     let mut reader = Reader {
         host,
         css,
-        skip_chrome,
+        navigation,
         tex: TexDelimiters::of(page),
         notes: &notes,
         inline_notes: Vec::new(),
@@ -320,7 +317,7 @@ impl Flow {
 struct Reader<'a> {
     host: &'a mut dyn Host,
     css: &'a Css,
-    skip_chrome: bool,
+    navigation: &'a HashSet<NodeId>,
     tex: TexDelimiters,
     notes: &'a Notes,
     /// Footnotes written out where they are mentioned.
@@ -401,12 +398,7 @@ impl Reader<'_> {
             // Notes are shown at the end; links to them still land here.
             return;
         }
-        let hint = self.css.hint(element);
-        let hidden = hint.hidden == Some(true) && !matches!(name, "html" | "body");
-        if is_invisible(node, element) || hidden && math_in(node).is_none() {
-            return;
-        }
-        if self.skip_chrome && article::is_chrome(node) {
+        if self.leaves_out(node, element) {
             return;
         }
         if let Some(id) = element.id().or_else(|| element.attr("name"))
@@ -420,9 +412,10 @@ impl Reader<'_> {
             }
             flow.anchors.push(self.host.anchor(id));
         }
-        if is_page_number(element) {
+        if is_page_number(node, element) {
             return;
         }
+        let hint = self.css.hint(element);
         let mut context = context.clone();
         context.style = hint.apply(context.style);
         let context = &mut context;
@@ -432,7 +425,7 @@ impl Reader<'_> {
             "hr" | "rp" => {}
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => self.heading(node, name, context, flow),
             "ul" | "ol" | "menu" | "dir" => {
-                context.in_note_list |= is_note_list(element);
+                context.in_note_list |= self.is_note_list(node, element);
                 self.list(node, element, context, flow);
             }
             "dl" => {
@@ -481,7 +474,7 @@ impl Reader<'_> {
                 self.callout(node, element, context, flow);
             }
             _ if is_block(name) => {
-                context.in_note_list |= is_note_list(element);
+                context.in_note_list |= self.is_note_list(node, element);
                 self.block(node, context, flow);
             }
             _ if hint.block == Some(true) => {
@@ -491,6 +484,18 @@ impl Reader<'_> {
             }
             _ => self.inline_element(node, element, context, flow),
         }
+    }
+
+    /// Whether an element is nothing to read.
+    fn leaves_out(&self, node: NodeOf<'_>, element: &Element) -> bool {
+        is_invisible(node, element)
+            || self.navigation.contains(&node.id())
+            || self.css.hides(element) && math_in(node).is_none()
+    }
+
+    /// Whether the notes in here are shown elsewhere, all of them footnotes.
+    fn is_note_list(&self, node: NodeOf<'_>, element: &Element) -> bool {
+        is_note_list(element) && elements(node).any(|child| self.notes.bodies.contains(&child.id()))
     }
 
     fn callout(&mut self, node: NodeOf<'_>, element: &Element, context: &Context, flow: &mut Flow) {
@@ -673,11 +678,15 @@ impl Reader<'_> {
         {
             return;
         }
+        if internal && matches!(label, "¶" | "#" | "§" | "\u{200b}" | "🔗") {
+            return;
+        }
         if context.in_heading && internal {
             // A permalink next to the title, or the title linking to itself.
             if !label.chars().any(char::is_alphanumeric)
                 && node.children().all(|child| child.value().is_text())
                 || label.eq_ignore_ascii_case("permalink")
+                || element.attr("aria-hidden") == Some("true")
             {
                 return;
             }
@@ -794,7 +803,7 @@ impl Reader<'_> {
                         _ => blocks.into_iter().for_each(|block| flow.push(block)),
                     }
                 }
-                _ if groups_terms() && !is_invisible(child, element) => {
+                _ if groups_terms() && !self.leaves_out(child, element) => {
                     self.descend(child, context, flow, |reader, flow| {
                         reader.definitions(child, context, flow);
                     });
@@ -824,7 +833,9 @@ impl Reader<'_> {
         if is_layout(element, &rows) {
             flow.flush();
             for cell in rows.iter().flat_map(|row| &row.cells) {
-                self.block(**cell, context, flow);
+                if !self.leaves_out(**cell, cell.value()) {
+                    self.block(**cell, context, flow);
+                }
             }
             return;
         }
@@ -1001,7 +1012,10 @@ pub fn text_of(node: NodeOf<'_>) -> String {
             Edge::Open(child) => match child.value() {
                 _ if hidden.is_some() => {}
                 Node::Text(text) => out.push_str(text),
-                Node::Element(element) if child != node && is_invisible(child, element) => {
+                Node::Element(element)
+                    if child != node
+                        && (is_invisible(child, element) || element.attr("hidden").is_some()) =>
+                {
                     hidden = Some(child.id());
                 }
                 Node::Element(element) if element.name() == "br" => out.push('\n'),
@@ -1014,7 +1028,12 @@ pub fn text_of(node: NodeOf<'_>) -> String {
     out
 }
 
-fn is_block(name: &str) -> bool {
+/// Whether an element is part of a line of text.
+pub fn is_inline(name: &str) -> bool {
+    !is_block(name) && !starts_block(name)
+}
+
+pub fn is_block(name: &str) -> bool {
     matches!(
         name,
         "address"
@@ -1079,14 +1098,17 @@ fn starts_block(name: &str) -> bool {
 }
 
 /// Page numbers of a print edition, scattered through a book's text.
-fn is_page_number(element: &Element) -> bool {
-    element.attr("role") == Some("doc-pagebreak")
+///
+/// The same names are given to whole chapters that start on a new page.
+fn is_page_number(node: NodeOf<'_>, element: &Element) -> bool {
+    let marked = element.attr("role") == Some("doc-pagebreak")
         || element
             .attr("epub:type")
             .is_some_and(|kind| kind.contains("pagebreak"))
         || element
             .classes()
-            .any(|class| matches!(class, "pagenum" | "pageno" | "pagebreak"))
+            .any(|class| matches!(class, "pagenum" | "pageno" | "pagebreak"));
+    marked && !has_picture(node) && text_of(node).trim().chars().count() <= 16
 }
 
 /// The kind of callout an element is, across the names documentation tools
@@ -1150,10 +1172,6 @@ fn callout_title(callout: NodeOf<'_>) -> Option<ElementRef<'_>> {
 /// Elements that never show text, whatever the page is about.
 pub fn is_invisible(node: NodeOf<'_>, element: &Element) -> bool {
     let name = element.name();
-    if matches!(name, "html" | "body") {
-        // Saved with a dialog open, a page says it's hidden behind it.
-        return false;
-    }
     let dead = matches!(
         name,
         "style"
@@ -1171,22 +1189,20 @@ pub fn is_invisible(node: NodeOf<'_>, element: &Element) -> bool {
             | "textarea"
             | "datalist"
             | "title"
-            | "map"
     );
-    // Formulas are hidden from sight because an image stands in for them.
-    let formula = |element: &Element| {
-        element.classes().any(|class| {
-            class.starts_with("mwe-math-mathml")
-                || class == "MJX_Assistive_MathML"
-                || class == "katex-mathml"
-        })
-    };
-    dead || name == "script"
+    let is_script = name == "script"
         && !element
             .attr("type")
-            .is_some_and(|kind| kind.starts_with("math/"))
-        || (element.attr("hidden").is_some() || element.attr("aria-hidden") == Some("true"))
-            && !formula(element)
+            .is_some_and(|kind| kind.starts_with("math/"));
+    let is_closed = name == "dialog" && element.attr("open").is_none();
+    // MathJax draws a formula next to the source it keeps for screen readers.
+    let is_drawn = name == "mjx-math"
+        || matches!(name, "nobr" | "img") && element.attr("aria-hidden") == Some("true")
+        // Doxygen's search results, before anyone has searched.
+        || element.id() == Some("MSearchResultsWindow");
+    dead || is_script
+        || is_closed
+        || is_drawn
         || element.classes().any(|class| {
             matches!(
                 class,
@@ -1198,12 +1214,12 @@ pub fn is_invisible(node: NodeOf<'_>, element: &Element) -> bool {
                         | "mw-editsection"
                         | "mw-cite-backlink"
                         | "MathJax_Preview"
-                        | "headerlink"
-                        | "anchorjs-link"
-                        | "hash-link"
-                        | "header-anchor"
+                        | "katex-html"
                         | "zeroclipboard-container"
                 )
+                // The text is the name of an icon, which a font turns into it.
+                || class.starts_with("material-icons")
+                || class.starts_with("material-symbols")
         })
 }
 
@@ -2283,22 +2299,159 @@ mod tests {
         }
     }
 
+    const PROSE: &str = "A paragraph with enough ordinary words in it to count as prose.";
+    const MENU: &str =
+        "<ul><li><a href=/a>One page of many</a><li><a href=/b>Another page</a></ul>";
+
     #[test]
     fn site_chrome_is_left_behind() {
-        let text = "A paragraph with enough words in it to look like the actual article on this page, rather than a teaser. ".repeat(3);
         let page = format!(
             "<!doctype html><title>Post | Site</title><style>p{{}}</style><script>alert(1)</script>
-             <header role=banner><h1>Site</h1></header><nav><a href=/>Home</a></nav>
-             <div class=sidebar><p>Popular</p></div>
+             <header role=banner><a href=/>Site</a><form><label>Search</label><input><button>Go</button></form></header>
+             <nav><a href=/>Home</a></nav><div class=sidebar><h3>Popular</h3>{MENU}</div>
              <main><article><header><h1>Post<a class=headerlink href=#p>¶</a></h1></header>
-             <p>{text}</p><div class=share-buttons>Tweet</div><button>Copy</button>
+             <p>{PROSE}</p><div role=toolbar><label>Tweet</label></div><button>Copy</button>
              <p hidden>secret</p></article></main>
-             <footer>Copyright</footer>"
+             <footer>{MENU}</footer>"
         );
         let converted = convert(page.as_bytes());
 
-        assert_eq!(converted.body, format!("# Post\n\n{}\n", text.trim()));
+        assert_eq!(converted.body, format!("# Post\n\n{PROSE}\n"));
         assert_eq!(converted.metadata.title.as_deref(), Some("Post"));
+    }
+
+    #[test]
+    fn a_name_alone_drops_nothing() {
+        for name in [
+            "related",
+            "comments",
+            "sidebar",
+            "sidebar-layout",
+            "menu",
+            "footer",
+            "toc",
+            "navigation",
+            "share",
+            "code-header",
+            "advert",
+            "breadcrumbs",
+        ] {
+            for tag in ["div", "section", "aside", "footer", "header"] {
+                let page = format!(
+                    "<main><h1>Post</h1><p>{PROSE}</p></main>
+                     <{tag} id={name} class={name}><h2>Part</h2><p>Kept.</p></{tag}>"
+                );
+                assert_eq!(
+                    body(&page),
+                    format!("# Post\n\n{PROSE}\n\n## Part\n\nKept.\n"),
+                    "{tag} {name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn links_are_a_menu_only_where_one_would_be() {
+        let links = "[One page of many](/a)";
+        for (page, is_kept) in [
+            (format!("<div class=menu>{MENU}</div><p>{PROSE}"), false),
+            (format!("<main><p>{PROSE}</main><div>{MENU}</div>"), false),
+            (format!("<footer>{MENU}</footer><p>{PROSE}"), false),
+            // What the page is about may well be a list of links.
+            (format!("<h2>See also</h2>{MENU}<p>{PROSE}"), true),
+            (format!("<main><p>{PROSE}</p>{MENU}</main>"), true),
+            (
+                format!("<main><p>{PROSE}</p><div>{MENU}</div></main>"),
+                true,
+            ),
+            // The chapters of a book, on its first page.
+            (
+                format!(
+                    "<section id=contents><h2>Contents</h2><div class=toctree>{MENU}</div></section><p>{PROSE}"
+                ),
+                true,
+            ),
+            (format!("<nav>{MENU}</nav>"), true),
+        ] {
+            assert_eq!(
+                body(&page).contains(links),
+                is_kept,
+                "{page}\n{}",
+                body(&page)
+            );
+        }
+    }
+
+    #[test]
+    fn a_contents_list_of_the_page_itself_is_left_out() {
+        let list = "<ul><li><a href=#a>Everything there is to know at the start</a>
+             <li><a href=page.html#b>And what comes at the very end</a></ul>";
+        for toc in [
+            format!("<div class=toc><h3>Contents</h3>{list}</div>"),
+            format!("<details><summary>Table of Contents</summary>{list}</details>"),
+        ] {
+            let page = format!("<h1>Post</h1>{toc}<h2 id=a>Start</h2><p>{PROSE}<h2 id=b>End</h2>");
+            assert_eq!(
+                body(&page),
+                format!("# Post\n\n## Start\n\n{PROSE}\n\n## End\n"),
+                "{toc}"
+            );
+        }
+    }
+
+    #[test]
+    fn steps_to_the_next_page_are_left_out_with_their_titles() {
+        let steps = "<table><tr><th colspan=2>Chapter 4. Security</th></tr><tr>
+             <td><a accesskey=p href=a>Prev</a><td><a accesskey=n href=b>Next</a>
+             <tr><td>4.1. Names<td>4.3. Users</table>";
+        let page = |end: &str| {
+            format!("<div class=navheader>{steps}</div><h1>4.2. Calls</h1><p>{PROSE}</p>{end}")
+        };
+        let expected = format!("# 4.2. Calls\n\n{PROSE}\n");
+        assert_eq!(body(&page("")), expected);
+
+        // Anything longer isn't a title.
+        let long = format!(
+            "<div class=navigation>{steps}<p>{}</p></div>",
+            PROSE.repeat(5)
+        );
+        assert!(body(&page(&long)).contains(PROSE), "{}", body(&page(&long)));
+        let footer = "<footer><a rel=prev href=a>Previous</a><a rel=next href=b>Next</a>
+             <p>Copyright 2020, Someone</p></footer>";
+        assert!(
+            body(&page(footer)).ends_with("Copyright 2020, Someone\n"),
+            "{}",
+            body(&page(footer))
+        );
+    }
+
+    #[test]
+    fn navigation_that_holds_the_page_is_read() {
+        for page in [
+            format!("<nav><h1>Post</h1><p>{PROSE}</nav>"),
+            format!("<div role=navigation><main><h1>Post</h1><p>{PROSE}</main></div>"),
+        ] {
+            assert_eq!(body(&page), format!("# Post\n\n{PROSE}\n"), "{page}");
+        }
+    }
+
+    #[test]
+    fn menus_in_the_cells_of_a_page_layout_are_left_out() {
+        let page = format!("<table><tr><td class=navbar>{MENU}<td><h1>Post</h1><p>{PROSE}</table>");
+        assert_eq!(body(&page), format!("# Post\n\n{PROSE}\n"));
+    }
+
+    #[test]
+    fn hidden_text_shows_when_there_is_nothing_else() {
+        let page = format!("<title>T</title><div hidden><p>{PROSE}</div>");
+        assert_eq!(body(&page), format!("# T\n\n{PROSE}\n"));
+        let page = format!("<p>{PROSE}<p hidden>A note to nobody.");
+        assert_eq!(body(&page), format!("{PROSE}\n"));
+        // Hidden from screen readers is not hidden.
+        assert_eq!(
+            body("<p>One <span aria-hidden=true>two</span>"),
+            "One two\n"
+        );
     }
 
     #[test]

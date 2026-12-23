@@ -1,368 +1,440 @@
-//! Finds the article on a web page.
+//! Tells a page's navigation from what the page says.
 //!
-//! Most pages say where their content is, through `<article>`, `<main>`, or a
-//! class their publishing tool always uses. The rest are judged by where the
-//! paragraphs are.
+//! What an element holds decides, never what it's called or where it sits. A
+//! class such as `sidebar`, or a place outside of `<main>`, only raises the
+//! suspicion that something is a menu. It is one if it holds nothing but links
+//! and controls. Text stays, whatever is around it: a stray menu is a blemish,
+//! and a missing section can't even be noticed.
 
 use std::collections::{HashMap, HashSet};
 
 use ego_tree::iter::Edge;
 use ego_tree::{NodeId, NodeRef};
+use scraper::node::Element;
 use scraper::{ElementRef, Html, Node};
 
-use super::html::{elements, is_invisible, text_of};
+use super::css::Css;
+use super::html::{elements, is_block, is_inline, is_invisible, text_of};
 
-/// Content shorter than this is more likely a teaser than the article.
-const MIN_ARTICLE_LEN: usize = 140;
+/// More text than this is something to read, even inside of `<nav>`. Pages that
+/// forget to close theirs have everything in it.
+const PASSAGE: usize = 200;
 
-pub struct Article<'a> {
-    pub root: NodeRef<'a, Node>,
+pub struct Article {
     pub title: Option<String>,
+    /// Elements that only lead to other places.
+    pub navigation: HashSet<NodeId>,
 }
 
-pub fn find(page: &Html) -> Article<'_> {
-    let everything = page.tree.root();
-    let body = elements(everything)
-        .find(|element| element.value().name() == "body")
-        .map_or(everything, |body| *body);
-    let sizes = Sizes::below(body);
-    let root = marked_root(body, &sizes).unwrap_or_else(|| innermost_root(body, &sizes));
+/// Find what a page is about and which of its parts are navigation.
+///
+/// Some pages hide everything until their script has run. For those, `css` is
+/// told to show what the page hides.
+pub fn find(page: &Html, css: &mut Css) -> Article {
+    let root = page.tree.root();
+    let mut survey = Survey::of(root, css);
+    let mut navigation = survey.navigation(root);
+    let all = survey.size(root);
+    let menus: usize = navigation
+        .iter()
+        .filter_map(|node| survey.sizes.get(node))
+        .map(|size| size.text())
+        .sum();
+    if survey.hidden > 4 * all.text().saturating_sub(menus) {
+        css.reveal = true;
+        survey = Survey::of(root, css);
+        navigation = survey.navigation(root);
+    }
     Article {
-        root,
-        title: title(everything, root),
+        title: title(root, &navigation),
+        navigation,
     }
 }
 
-/// How specifically an element claims to be the content, most specific first.
-fn claim(element: ElementRef<'_>) -> Option<usize> {
-    let value = element.value();
-    let named = |names: &[&str]| {
-        value
-            .classes()
-            .chain(value.id())
-            .any(|name| names.contains(&name.to_ascii_lowercase().as_str()))
-    };
-    if value.attr("itemprop") == Some("articleBody")
-        || named(&[
-            "markdown-body",
-            "mw-parser-output",
-            "entry-content",
-            "post-content",
-            "article-content",
-            "article-body",
-            "post-body",
-            "theme-doc-markdown",
-            "rst-content",
-            "sl-markdown-content",
-            "main-page-content",
-        ])
-    {
-        return Some(0);
-    }
-    if value.name() == "article" || value.attr("role") == Some("article") {
-        return Some(1);
-    }
-    if value.name() == "main" || value.attr("role") == Some("main") {
-        return Some(2);
-    }
-    named(&[
-        "content",
-        "main-content",
-        "maincontent",
-        "bodycontent",
-        "main",
-        "prose",
-    ])
-    .then_some(3)
+fn is_marked_navigation(element: &Element) -> bool {
+    element.name() == "nav" || element.attr("role") == Some("navigation")
 }
 
-/// The element a page says its content is in, unless much of the page's prose
-/// is somewhere else.
-fn marked_root<'a>(body: NodeRef<'a, Node>, sizes: &Sizes) -> Option<NodeRef<'a, Node>> {
-    let candidates: Vec<(usize, Size, ElementRef<'_>)> = elements(body)
-        .filter_map(|element| Some((claim(element)?, sizes.of(*element), element)))
-        .collect();
-    let longest = candidates.iter().map(|(_, size, _)| size.text).max()?;
-    let prose = sizes.of(body).prose;
-    candidates
-        .into_iter()
-        .filter(|(claim, size, _)| {
-            // `id="content"` is on the wrong element more often than `<main>`.
-            let spare = if *claim < 3 {
-                (prose * 15 / 100).max(200)
-            } else {
-                spare_prose(prose)
-            };
-            size.text >= MIN_ARTICLE_LEN && size.text * 2 >= longest && prose - size.prose <= spare
-        })
-        .min_by_key(|(claim, size, _)| (*claim, usize::MAX - size.text))
-        .map(|(_, _, element)| *element)
+/// Elements that say they hold the content.
+fn is_marked_content(element: &Element) -> bool {
+    matches!(element.name(), "main" | "article")
+        || matches!(element.attr("role"), Some("main" | "article"))
+        || element.attr("itemprop") == Some("articleBody")
 }
 
-/// The smallest container with practically all of the prose.
-fn innermost_root<'a>(body: NodeRef<'a, Node>, sizes: &Sizes) -> NodeRef<'a, Node> {
-    let all = sizes.of(body);
-    let holds_all = |node: &NodeRef<'_, Node>| {
-        let size = sizes.of(*node);
-        let is_container = node.value().as_element().is_some_and(|element| {
-            matches!(
-                element.name(),
-                "div" | "section" | "main" | "article" | "center" | "form" | "font" | "span"
-            )
-        });
-        is_container
-            && size.text >= MIN_ARTICLE_LEN
-            // A page of links has hardly any prose to go by.
-            && size.text * 2 >= all.text
-            && all.prose - size.prose <= spare_prose(all.prose)
-    };
-    let mut root = body;
-    while let Some(inner) = root.children().find(holds_all) {
-        root = inner;
-    }
-    root
-}
-
-/// How much prose may be left behind: a copyright line, not a section.
-fn spare_prose(all: usize) -> usize {
-    (all / 50).clamp(40, 200)
-}
-
-/// How much there is to read below an element.
+/// What there is below an element, in letters and digits.
 #[derive(Debug, Clone, Copy, Default)]
 struct Size {
-    text: usize,
-    /// Text outside of links, which is what sets an article apart from a menu.
+    /// Text outside of links, controls, and headings.
     prose: usize,
+    headings: usize,
+    /// Text of links and controls.
+    linked: usize,
+    /// The part of `linked` that leads to a place on the same page.
+    nearby: usize,
+    /// Links that say they lead to the page before or after this one.
+    steps: usize,
+    /// Holds what the page marks as its content, or its only title.
+    content: bool,
 }
 
-struct Sizes(HashMap<NodeId, Size>);
-
-impl Sizes {
-    fn of(&self, node: NodeRef<'_, Node>) -> Size {
-        self.0.get(&node.id()).copied().unwrap_or_default()
+impl Size {
+    fn text(self) -> usize {
+        self.prose + self.headings + self.linked
     }
 
-    /// Measure everything below `root` that would survive conversion.
-    fn below(root: NodeRef<'_, Node>) -> Self {
-        let mut content = HashSet::new();
-        for element in elements(root).filter(|element| is_content(*element)) {
-            for around in element.ancestors() {
-                if !content.insert(around.id()) {
-                    break;
-                }
-            }
-        }
-        let holds_content = |node: NodeRef<'_, Node>| content.contains(&node.id());
+    fn add(&mut self, inner: Self) {
+        self.prose += inner.prose;
+        self.headings += inner.headings;
+        self.linked += inner.linked;
+        self.nearby += inner.nearby;
+        self.steps += inner.steps;
+        self.content |= inner.content;
+    }
+
+    /// Whether there is nothing to read here but links, and what they're under.
+    fn is_all_links(self) -> bool {
+        !self.content
+            && self.linked > 0
+            && self.prose * 10 <= self.linked
+            && self.headings <= self.linked
+    }
+
+    /// Whether this leads to the pages before and after. The titles of those
+    /// stand next to the links.
+    fn is_all_steps(self) -> bool {
+        !self.content && self.steps > 0 && self.prose + self.headings <= PASSAGE
+    }
+}
+
+/// Why an element could be navigation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Suspicion {
+    None,
+    /// It's next to the content instead of in it.
+    Outside,
+    /// It's named like a menu.
+    Menu,
+    /// It's called navigation, and may name the pages around this one.
+    Steps,
+    /// It's called a table of contents.
+    Contents,
+}
+
+struct Survey {
+    sizes: HashMap<NodeId, Size>,
+    /// Text the page hides.
+    hidden: usize,
+    /// Whether most of the text is in elements marked as the content, so that
+    /// being outside of them means something.
+    marked: bool,
+}
+
+/// What the text at one place in the page counts as.
+#[derive(Debug, Default)]
+struct Place {
+    links: usize,
+    nearby: usize,
+    headings: usize,
+    marked: usize,
+}
+
+impl Survey {
+    fn of(root: NodeRef<'_, Node>, css: &Css) -> Self {
+        let ids: HashSet<&str> = elements(root)
+            .flat_map(|element| [element.value().id(), element.value().attr("name")])
+            .flatten()
+            .collect();
+        let mut titles = elements(root).filter(|element| element.value().name() == "h1");
+        let only_title = titles.next().filter(|_| titles.next().is_none());
 
         let mut sizes = HashMap::new();
         let mut open = vec![Size::default()];
-        let mut links = 0_usize;
-        let mut hidden: Option<NodeId> = None;
-        let is_link = |node: NodeRef<'_, Node>| {
-            let element = node.value().as_element();
-            element.is_some_and(|element| element.name() == "a" && element.attr("href").is_some())
-        };
+        let mut place = Place::default();
+        let (mut hidden, mut marked) = (0, 0);
+        // The elements at which the page stopped being visible, or readable.
+        let mut unseen: Option<NodeId> = None;
+        let mut dead: Option<NodeId> = None;
         for edge in root.traverse() {
             match edge {
-                Edge::Open(node) if hidden.is_none() => match node.value() {
+                Edge::Open(_) if dead.is_some() => {}
+                Edge::Open(node) => match node.value() {
                     Node::Text(text) => {
-                        let len = text.split_whitespace().map(str::len).sum::<usize>();
-                        if let Some(size) = open.last_mut() {
-                            size.text += len;
-                            size.prose += if links == 0 { len } else { 0 };
+                        let len = text.chars().filter(|ch| ch.is_alphanumeric()).count();
+                        if unseen.is_some() {
+                            hidden += len;
+                        } else if let Some(size) = open.last_mut() {
+                            place.count(len, size);
+                            if place.marked > 0 && place.links == 0 {
+                                marked += len;
+                            }
                         }
                     }
-                    Node::Element(element)
-                        if node != root
-                            && (is_invisible(node, element)
-                                || is_chrome_given(node, &holds_content)) =>
-                    {
-                        hidden = Some(node.id());
+                    Node::Element(element) if is_invisible(node, element) => dead = Some(node.id()),
+                    Node::Element(element) if unseen.is_none() => {
+                        if css.hides(element) {
+                            unseen = Some(node.id());
+                            continue;
+                        }
+                        place.enter(element, &ids);
+                        open.push(Size {
+                            steps: usize::from(is_step(element)),
+                            content: is_marked_content(element)
+                                || only_title.is_some_and(|title| title.id() == node.id()),
+                            ..Size::default()
+                        });
                     }
-                    _ => {
-                        links += usize::from(is_link(node));
-                        open.push(Size::default());
-                    }
+                    _ => {}
                 },
-                Edge::Open(_) => {}
-                Edge::Close(node) => {
-                    if hidden == Some(node.id()) {
-                        hidden = None;
-                    } else if hidden.is_none()
-                        && !node.value().is_text()
+                Edge::Close(node) if dead == Some(node.id()) => dead = None,
+                Edge::Close(_) if dead.is_some() => {}
+                Edge::Close(node) if unseen == Some(node.id()) => unseen = None,
+                Edge::Close(node) if unseen.is_none() => {
+                    if let Some(element) = node.value().as_element()
                         && let Some(size) = open.pop()
                     {
-                        links -= usize::from(is_link(node));
+                        place.leave(element, &ids);
                         sizes.insert(node.id(), size);
                         if let Some(around) = open.last_mut() {
-                            around.text += size.text;
-                            around.prose += size.prose;
+                            around.add(size);
                         }
                     }
                 }
+                Edge::Close(_) => {}
             }
         }
-        Self(sizes)
+        let all = open.pop().unwrap_or_default();
+        sizes.insert(root.id(), all);
+        Self {
+            sizes,
+            hidden,
+            marked: marked > 0 && marked * 2 >= all.prose + all.headings,
+        }
+    }
+
+    fn size(&self, node: NodeRef<'_, Node>) -> Size {
+        self.sizes.get(&node.id()).copied().unwrap_or_default()
+    }
+
+    /// The outermost elements that are navigation.
+    fn navigation(&self, root: NodeRef<'_, Node>) -> HashSet<NodeId> {
+        let mut found = HashSet::new();
+        // Elements to look into, and whether their surroundings are suspicious.
+        let mut open = vec![(root, self.marked)];
+        while let Some((around, suspicious)) = open.pop() {
+            // Links in a line of text are part of the sentence.
+            let has_loose_text = around.children().any(|child| match child.value() {
+                Node::Text(text) => text.chars().any(char::is_alphanumeric),
+                Node::Element(element) => is_inline(element.name()) && self.size(child).prose > 0,
+                _ => false,
+            });
+            for child in around.children() {
+                let Some(element) = child.value().as_element() else {
+                    continue;
+                };
+                let size = self.size(child);
+                let marked = is_marked_navigation(element);
+                let in_sentence = has_loose_text && is_inline(element.name());
+                let suspicion = match suspicion(child, element, size) {
+                    Suspicion::None | Suspicion::Contents if suspicious && !in_sentence => {
+                        Suspicion::Outside
+                    }
+                    named => named,
+                };
+                let is_navigation = match suspicion {
+                    _ if marked => !size.content && size.prose <= size.linked.max(PASSAGE),
+                    Suspicion::None => false,
+                    Suspicion::Outside | Suspicion::Menu => size.is_all_links(),
+                    Suspicion::Steps => size.is_all_links() || size.is_all_steps(),
+                    // Both renderers list a document's own headings already.
+                    // Links to other pages would be missing.
+                    Suspicion::Contents => {
+                        size.is_all_links() && size.nearby * 10 >= size.linked * 9
+                    }
+                };
+                if is_navigation {
+                    found.insert(child.id());
+                    continue;
+                }
+                // Among links, a name stands between two menus. Among text,
+                // links belong to what it says.
+                let mostly_links = !matches!(suspicion, Suspicion::None | Suspicion::Contents)
+                    && size.linked > size.prose;
+                let is_container =
+                    is_block(element.name()) && !matches!(element.name(), "table" | "p");
+                let inside = if size.content {
+                    suspicious && !is_marked_content(element) || marked
+                } else {
+                    mostly_links && is_container
+                };
+                open.push((child, inside));
+            }
+        }
+        found
     }
 }
 
-/// Whether an element belongs to the site rather than the article.
-pub fn is_chrome(node: NodeRef<'_, Node>) -> bool {
-    is_chrome_given(node, &|node| elements(node).any(|child| is_content(child)))
+impl Place {
+    fn count(&self, len: usize, size: &mut Size) {
+        if self.headings > 0 {
+            size.headings += len;
+        } else if self.links > 0 {
+            size.linked += len;
+            size.nearby += if self.nearby > 0 { len } else { 0 };
+        } else {
+            size.prose += len;
+        }
+    }
+
+    fn enter(&mut self, element: &Element, ids: &HashSet<&str>) {
+        self.links += usize::from(is_link(element));
+        self.nearby += usize::from(is_nearby(element, ids));
+        self.headings += usize::from(is_heading(element));
+        self.marked += usize::from(is_marked_content(element));
+    }
+
+    fn leave(&mut self, element: &Element, ids: &HashSet<&str>) {
+        self.links -= usize::from(is_link(element));
+        self.nearby -= usize::from(is_nearby(element, ids));
+        self.headings -= usize::from(is_heading(element));
+        self.marked -= usize::from(is_marked_content(element));
+    }
 }
 
-fn is_chrome_given(
-    node: NodeRef<'_, Node>,
-    holds_content: &dyn Fn(NodeRef<'_, Node>) -> bool,
-) -> bool {
-    by_kind(node, holds_content) || by_name(node) && !holds_content(node) || is_contents(node)
+fn is_heading(element: &Element) -> bool {
+    matches!(
+        element.name(),
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "summary"
+    )
 }
 
-/// Elements that never sit in a menu or a footer.
-fn is_content(element: ElementRef<'_>) -> bool {
-    matches!(element.value().name(), "main" | "article" | "h1")
+/// Links, and controls that do what links do.
+fn is_link(element: &Element) -> bool {
+    element.name() == "a" && element.attr("href").is_some()
+        || element.name() == "label"
+        || matches!(
+            element.attr("role"),
+            Some("button" | "menuitem" | "option" | "switch" | "tab")
+        )
 }
 
-/// A folded table of contents, which both renderers build themselves.
-fn is_contents(node: NodeRef<'_, Node>) -> bool {
-    let is = |node: NodeRef<'_, Node>, name: &str| {
-        node.value()
-            .as_element()
-            .is_some_and(|element| element.name() == name)
+/// Whether a link leads to a place that exists on this page. Generated pages
+/// often spell out their own file name in front of it.
+fn is_nearby(element: &Element, ids: &HashSet<&str>) -> bool {
+    element.name() == "a"
+        && element
+            .attr("href")
+            .and_then(|href| href.split_once('#'))
+            .is_some_and(|(_, place)| ids.contains(place))
+}
+
+fn is_step(element: &Element) -> bool {
+    let steps = element.name() == "a"
+        && element.attr("accesskey").is_some_and(|key| {
+            // Set by every version of the DocBook stylesheets.
+            key.eq_ignore_ascii_case("p") || key.eq_ignore_ascii_case("n")
+        });
+    steps
+        || element.attr("rel").is_some_and(|rel| {
+            rel.split_whitespace()
+                .any(|rel| matches!(rel, "prev" | "next"))
+        })
+}
+
+fn suspicion(node: NodeRef<'_, Node>, element: &Element, size: Size) -> Suspicion {
+    const MENUS: &[&str] = &[
+        "menu",
+        "sidebar",
+        "breadcrumb",
+        "breadcrumbs",
+        "pagination",
+        "footer",
+        "skip",
+        "noprint",
+    ];
+    let around = node.parent().and_then(ElementRef::wrap);
+    let is_quoted =
+        around.is_some_and(|around| matches!(around.value().name(), "blockquote" | "figure"));
+    let has_role = matches!(
+        element.attr("role"),
+        Some("banner" | "contentinfo" | "search" | "menu" | "menubar" | "toolbar" | "tablist")
+    );
+    // The names of sections are made from their titles, and any word can be one.
+    let titled = |id: &str| {
+        size.headings > 0
+            && node
+                .descendants()
+                .take(8)
+                .filter(|child| child.value().as_element().is_some_and(is_heading))
+                .any(|heading| letters(&text_of(heading)) == letters(id))
     };
-    is(node, "details")
+    let words: Vec<String> = element
+        .classes()
+        .chain(element.id().filter(|id| !titled(id)))
+        .flat_map(|name| name.split(|ch: char| !ch.is_alphanumeric()))
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let named = |known: &str| {
+        words
+            .iter()
+            .any(|word| word.starts_with(known) || word.ends_with(known))
+    };
+    let is_footer = element.name() == "footer" && !is_quoted;
+    if named("nav") || named("navigation") {
+        Suspicion::Steps
+    } else if is_footer || has_role || MENUS.iter().any(|name| named(name)) {
+        Suspicion::Menu
+    } else if named("toc") || is_folded_contents(node, element) {
+        Suspicion::Contents
+    } else {
+        Suspicion::None
+    }
+}
+
+fn letters(text: &str) -> String {
+    text.chars()
+        .filter(|ch| ch.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// `<details>` that opens a table of contents.
+fn is_folded_contents(node: NodeRef<'_, Node>, element: &Element) -> bool {
+    element.name() == "details"
         && node
             .children()
-            .find(|child| is(*child, "summary"))
+            .filter_map(ElementRef::wrap)
+            .find(|child| child.value().name() == "summary")
             .is_some_and(|summary| {
-                let label = text_of(summary).trim().to_lowercase();
                 matches!(
-                    label.as_str(),
+                    text_of(*summary).trim().to_lowercase().as_str(),
                     "table of contents" | "contents" | "on this page"
                 )
             })
 }
 
-fn by_kind(node: NodeRef<'_, Node>, holds_content: &dyn Fn(NodeRef<'_, Node>) -> bool) -> bool {
-    let Some(element) = node.value().as_element() else {
-        return false;
-    };
-    let inside_quote = || {
-        node.parent()
-            .and_then(ElementRef::wrap)
-            .is_some_and(|parent| parent.value().name() == "blockquote")
-    };
-    match element.name() {
-        "nav" => true,
-        "footer" => !inside_quote() && !holds_content(node),
-        _ => matches!(
-            element.attr("role"),
-            Some(
-                "navigation"
-                    | "banner"
-                    | "contentinfo"
-                    | "search"
-                    | "dialog"
-                    | "alertdialog"
-                    | "menu"
-                    | "menubar"
-                    | "toolbar"
-                    | "tablist"
-            )
-        ),
-    }
-}
-
-/// Class and id names that publishing tools give to navigation and widgets.
-fn by_name(node: NodeRef<'_, Node>) -> bool {
-    const NAMES: &[&str] = &[
-        "nav",
-        "menu",
-        "navigation",
-        "footer",
-        "site-footer",
-        "site-header",
-        "toc",
-        "table-of-contents",
-        "on-this-page",
-        "page-toc",
-        "noprint",
-        "navbox",
-        "catlinks",
-        "printfooter",
-        "siteSub",
-        "jump-to-nav",
-        "skip-link",
-        "skip-to-content",
-        "share",
-        "sharing",
-        "social",
-        "related",
-        "recommended",
-        "read-next",
-        "prev-next",
-        "post-navigation",
-        "edit-this-page",
-        "ads",
-        "ad",
-        "copy-button",
-        "vector-body-before-content",
-        "ambox",
-        "sistersitebox",
-        "mw-jump-link",
-        "wy-breadcrumbs",
-        "example-header",
-        "language-name",
-        "code-header",
-        "baseline-indicator",
-        "article-footer",
-    ];
-    const PREFIXES: &[&str] = &[
-        "breadcrumb",
-        "cookie",
-        "navbar",
-        "sidebar",
-        "pagination",
-        "newsletter",
-        "sharedaddy",
-        "share-",
-        "social-",
-        "related-",
-        "comments",
-        "comment-",
-        "disqus",
-        "advert",
-        "promo-",
-        "subscribe",
-        "popup",
-        "modal",
-    ];
-    let Some(element) = node.value().as_element() else {
-        return false;
-    };
-    element.classes().chain(element.id()).any(|name| {
-        let lower = name.to_ascii_lowercase();
-        NAMES.contains(&name)
-            || NAMES.contains(&lower.as_str())
-            || PREFIXES.iter().any(|prefix| lower.starts_with(prefix))
-    })
-}
-
 /// The page's title without the site's name.
-fn title(page: NodeRef<'_, Node>, root: NodeRef<'_, Node>) -> Option<String> {
+fn title(page: NodeRef<'_, Node>, navigation: &HashSet<NodeId>) -> Option<String> {
     let tidy = |text: String| {
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         (!text.is_empty()).then_some(text)
     };
-    let headings = |node| -> Vec<String> {
-        elements(node)
-            .filter(|element| element.value().name() == "h1")
-            .filter_map(|heading| tidy(heading_text(heading)))
-            .collect()
-    };
-    if let [heading] = headings(root).as_slice() {
-        return Some(heading.clone());
+    let headings: Vec<(bool, String)> = elements(page)
+        .filter(|element| element.value().name() == "h1")
+        .filter(|heading| {
+            let mut around = heading.ancestors();
+            !around.any(|node| navigation.contains(&node.id()))
+        })
+        .filter_map(|heading| {
+            let mut around = heading.ancestors().filter_map(ElementRef::wrap);
+            let marked = around.any(|around| is_marked_content(around.value()));
+            Some((marked, tidy(heading_text(heading))?))
+        })
+        .collect();
+    let mut in_content = headings.iter().filter(|(marked, _)| *marked);
+    match (in_content.next(), in_content.next(), headings.as_slice()) {
+        (Some((_, heading)), None, _) | (None, _, [(_, heading)]) => return Some(heading.clone()),
+        _ => {}
     }
     let shared = elements(page).find_map(|element| {
         let value = element.value();
@@ -381,11 +453,11 @@ fn title(page: NodeRef<'_, Node>, root: NodeRef<'_, Node>) -> Option<String> {
         .map(|element| element.text().collect::<String>())
         .and_then(tidy);
     if let Some(full) = &full
-        && let Some(heading) = headings(page)
-            .into_iter()
-            .find(|heading| full.starts_with(heading.as_str()))
+        && let Some((_, heading)) = headings
+            .iter()
+            .find(|(_, heading)| full.starts_with(heading.as_str()))
     {
-        return Some(heading);
+        return Some(heading.clone());
     }
     shared.and_then(tidy).or_else(|| {
         let full = full?;

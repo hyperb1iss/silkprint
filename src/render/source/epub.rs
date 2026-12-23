@@ -58,12 +58,10 @@ pub fn convert(bytes: &[u8]) -> Result<Converted, Malformed> {
         let css = reader.styles(&page, path, &mut sheets);
         reader.page.clone_from(path);
         let mut blocks = vec![Block::Anchor(path.clone())];
-        let root = page.tree.root();
         blocks.extend(read_page(
             &page,
-            root,
             &css,
-            false,
+            &HashSet::new(),
             &mut numbering,
             &mut reader,
         ));

@@ -19,7 +19,7 @@ pub struct Hint {
     strike: Option<bool>,
     raised: Option<bool>,
     lowered: Option<bool>,
-    pub hidden: Option<bool>,
+    hidden: Option<bool>,
     /// On lines of its own, whatever the element.
     pub block: Option<bool>,
     pub align: Option<Align>,
@@ -140,7 +140,10 @@ impl Css {
 
     /// Everything the rules and the `style` attribute say about an element.
     pub fn hint(&self, element: &Element) -> Hint {
-        let mut hint = Hint::default();
+        let mut hint = Hint {
+            hidden: element.attr("hidden").map(|_| true),
+            ..Hint::default()
+        };
         if !self.rules.is_empty() {
             let tag = element.name().to_ascii_lowercase();
             let mut cover = |tag: &str, class: &str| {
@@ -161,8 +164,15 @@ impl Css {
             inline.declare(style);
             hint.cover(inline);
         }
-        hint.hidden = hint.hidden.filter(|_| !self.reveal);
         hint
+    }
+
+    /// Whether an element and everything in it stays out of sight.
+    pub fn hides(&self, element: &Element) -> bool {
+        // Saved while its script was running, a page can say it's hidden.
+        !self.reveal
+            && !matches!(element.name(), "html" | "body")
+            && self.hint(element).hidden == Some(true)
     }
 }
 
