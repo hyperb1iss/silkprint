@@ -7,7 +7,9 @@
 use std::time::Duration;
 
 use hayro::hayro_syntax::Filter;
-use hayro::hayro_syntax::object::Stream;
+use hayro::hayro_syntax::object::dict::keys;
+use hayro::hayro_syntax::object::{Dict, Object, Stream};
+use hayro_jbig2::{DecodeSettings, Page};
 
 /// Longest a document may take to open.
 pub(super) const OPEN_LIMIT: Duration = Duration::from_secs(30);
@@ -42,26 +44,67 @@ const MAX_JPX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub(super) struct Refusal(pub String);
 
 /// Checks an image before anything decodes it.
+///
+/// `width` and `height` are what the image dictionary claims. Several codecs
+/// take their size from elsewhere, so the claim alone says nothing about them.
+/// JPEG needs no check of its own: hayro shrinks its header to the claim.
 pub(super) fn vet_image(width: u32, height: u32, stream: &Stream<'_>) -> Result<(), Refusal> {
-    if u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS {
-        return Err(Refusal(format!("a {width}x{height} image")));
-    }
+    vet_size(width.into(), height.into())?;
     let filters = stream.filters();
-    if !filters.contains(&Filter::JpxDecode) {
-        return Ok(());
-    }
-    // Another filter in front hides the header, and no known producer does it.
-    if filters.first() != Some(&Filter::JpxDecode) {
-        return Err(Refusal("a wrapped JPEG 2000 image".to_owned()));
-    }
-    let cost = jpx::working_memory(&stream.raw_data());
-    if cost > MAX_JPX_BYTES {
-        return Err(Refusal(format!(
-            "a JPEG 2000 image that needs about {} GB to decode",
-            cost / 1_000_000_000
-        )));
+    for (position, filter) in filters.iter().enumerate() {
+        match filter {
+            Filter::CcittFaxDecode => vet_size(fax_columns(stream.dict()), height.into())?,
+            // Another filter in front hides the header, and no known producer
+            // does it.
+            Filter::Jbig2Decode if position > 0 => {
+                return Err(Refusal("a wrapped JBIG2 image".to_owned()));
+            }
+            Filter::JpxDecode if position > 0 => {
+                return Err(Refusal("a wrapped JPEG 2000 image".to_owned()));
+            }
+            Filter::Jbig2Decode => {
+                let (data, settings) = (stream.raw_data(), DecodeSettings::default());
+                // One that cannot be read will not be decoded either.
+                if let Ok(page) = Page::new_embedded(&data, None, &settings) {
+                    vet_size(page.width().into(), page.height().into())?;
+                }
+            }
+            Filter::JpxDecode => {
+                let cost = jpx::working_memory(&stream.raw_data());
+                if cost > MAX_JPX_BYTES {
+                    return Err(Refusal(format!(
+                        "a JPEG 2000 image that needs about {} GB to decode",
+                        cost / 1_000_000_000
+                    )));
+                }
+            }
+            _ => {}
+        }
     }
     Ok(())
+}
+
+fn vet_size(width: u64, height: u64) -> Result<(), Refusal> {
+    if width.saturating_mul(height) > MAX_IMAGE_PIXELS {
+        return Err(Refusal(format!("a {width}x{height} image")));
+    }
+    Ok(())
+}
+
+/// The widest row any fax parameters of a stream ask for.
+fn fax_columns(dict: &Dict<'_>) -> u64 {
+    const DEFAULT: u64 = 1728;
+    [keys::DP, keys::DECODE_PARMS]
+        .into_iter()
+        .filter_map(|key| dict.get::<Object<'_>>(key))
+        .flat_map(|params| match params {
+            Object::Array(list) => list.iter::<Object<'_>>().collect(),
+            single => vec![single],
+        })
+        .filter_map(Object::into_dict)
+        .filter_map(|params| params.get::<usize>(keys::COLUMNS))
+        .map(|columns| u64::try_from(columns).unwrap_or(u64::MAX))
+        .fold(DEFAULT, u64::max)
 }
 
 /// Reads just enough of a JPEG 2000 codestream to price it.

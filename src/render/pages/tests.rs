@@ -685,20 +685,15 @@ mod drawing {
         }
     }
 
-    #[test]
-    fn a_page_with_an_image_bomb_is_refused_and_the_rest_survives() {
-        // Ninety-odd bytes of JPEG 2000 header declaring 8.1 gigapixels.
-        let mut bomb = vec![0xFF, 0x4F, 0xFF, 0x51, 0, 41, 0, 0];
-        for value in [90_000_u32, 90_000, 0, 0, 90_000, 90_000, 0, 0] {
-            bomb.extend(value.to_be_bytes());
-        }
-        bomb.extend([
-            0, 1, 7, 1, 1, 0xFF, 0x52, 0, 12, 0, 0, 0, 1, 0, 5, 4, 4, 0, 0, 0xFF, 0xD9,
-        ]);
+    /// A page that draws one image, declared as 8 by 8 pixels, and says so.
+    fn image_page(filter: &str, data: &[u8]) -> PagedDocument {
         let mut builder = Builder::new();
         let image = builder.add_stream(
-            "/Type /XObject /Subtype /Image /Width 8 /Height 8 /Filter /JPXDecode",
-            &bomb,
+            &format!(
+                "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray \
+                 /BitsPerComponent 1 {filter}"
+            ),
+            data,
         );
         let trapped = builder.page(
             &format!(
@@ -709,15 +704,67 @@ mod drawing {
             &format!("/Resources << /Font << /F1 3 0 R >> /XObject << /I {image} 0 R >> >>"),
         );
         let fine = builder.page(&show(72.0, 700.0, 10.0, "fine"), LETTER, "");
-        let doc = open(builder.finish(&[trapped, fine], ""));
+        open(builder.finish(&[trapped, fine], ""))
+    }
 
-        let error = doc.render(0, 300, &PageStyle::default()).err();
-        assert!(
-            matches!(error, Some(SilkprintError::PdfPage { page: 1, .. })),
-            "{error:?}"
-        );
-        assert_eq!(doc.text(0).as_str(), "still text");
-        assert!(doc.render(1, 300, &PageStyle::default()).is_ok());
+    /// A JBIG2 stream that holds nothing but the size of its page.
+    fn jbig2(side: u32) -> Vec<u8> {
+        let mut data = vec![0, 0, 0, 0, 0x30, 0, 1, 0, 0, 0, 19];
+        for value in [side, side, 0, 0] {
+            data.extend(value.to_be_bytes());
+        }
+        data.extend([0, 0, 0]);
+        data
+    }
+
+    #[test]
+    fn an_image_bomb_is_refused_and_the_rest_survives() {
+        // Ninety-odd bytes of JPEG 2000 header declaring 8.1 gigapixels.
+        let mut jpx = vec![0xFF, 0x4F, 0xFF, 0x51, 0, 41, 0, 0];
+        for value in [90_000_u32, 90_000, 0, 0, 90_000, 90_000, 0, 0] {
+            jpx.extend(value.to_be_bytes());
+        }
+        jpx.extend([
+            0, 1, 7, 1, 1, 0xFF, 0x52, 0, 12, 0, 0, 0, 1, 0, 5, 4, 4, 0, 0, 0xFF, 0xD9,
+        ]);
+        let fax = [0xFF; 16];
+        let wide = "<< /K -1 /Columns 90000000 >>";
+        for (filter, data) in [
+            ("/Filter /JPXDecode".to_owned(), jpx),
+            ("/Filter /JBIG2Decode".to_owned(), jbig2(20_000)),
+            (
+                format!("/Filter /CCITTFaxDecode /DecodeParms {wide}"),
+                fax.to_vec(),
+            ),
+            (format!("/F /CCF /DP {wide}"), fax.to_vec()),
+            (
+                format!("/Filter [/ASCIIHexDecode /CCITTFaxDecode] /DecodeParms [null {wide}]"),
+                b"FFFFFFFF>".to_vec(),
+            ),
+        ] {
+            let doc = image_page(&filter, &data);
+            let error = doc.render(0, 300, &PageStyle::default()).err();
+            assert!(
+                matches!(error, Some(SilkprintError::PdfPage { page: 1, .. })),
+                "{filter}: {error:?}"
+            );
+            assert_eq!(doc.text(0).as_str(), "still text");
+            assert!(doc.render(1, 300, &PageStyle::default()).is_ok());
+        }
+    }
+
+    #[test]
+    fn ordinary_images_are_drawn() {
+        for (filter, data) in [
+            ("/Filter /JBIG2Decode", jbig2(8)),
+            (
+                "/Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 8 >>",
+                vec![0xFF; 16],
+            ),
+        ] {
+            let drawn = image_page(filter, &data).render(0, 300, &PageStyle::default());
+            assert!(drawn.is_ok(), "{filter}: {drawn:?}");
+        }
     }
 
     #[test]
