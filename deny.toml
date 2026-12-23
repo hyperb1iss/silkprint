@@ -39,14 +39,10 @@ confidence-threshold = 0.8
 # ── Crate bans ────────────────────────────────────────────────
 [bans]
 multiple-versions = "warn"
-# Warn on wildcards (mermaid-rs-renderer is a git dep pinned by tag;
-# tighten to "deny" once it's on crates.io)
-wildcards = "warn"
+wildcards = "deny"
 
 # ── Source restrictions ───────────────────────────────────────
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-allow-git = [
-    "https://github.com/1jehuang/mermaid-rs-renderer",
-]
+allow-git = []

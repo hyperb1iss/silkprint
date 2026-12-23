@@ -51,15 +51,7 @@ pub fn render_pipeline(
     let preamble = preamble::generate(theme, front_matter, options);
 
     // 3. Emit Typst content from AST (mermaid blocks become image refs)
-    let (content, mermaid_sources) = markdown::emit_typst(root, theme, &prepared_images, warnings);
-
-    // 3b. Render mermaid diagrams to SVGs (native Rust — always available)
-    let mermaid_svgs = if mermaid_sources.is_empty() {
-        std::collections::HashMap::new()
-    } else {
-        tracing::info!(count = mermaid_sources.len(), "rendering mermaid diagrams");
-        mermaid::render_all(&mermaid_sources, theme, warnings)
-    };
+    let (content, mermaid_svgs) = markdown::emit_typst(root, theme, &prepared_images, warnings);
 
     // 4. Combine preamble + content
     let typst_source = format!("{preamble}\n\n{content}");
@@ -100,7 +92,7 @@ pub fn render_to_typst_source(
     markdown::check_content(root, warnings);
 
     let preamble = preamble::generate(theme, front_matter, options);
-    let (content, _mermaid_sources) = markdown::emit_typst(root, theme, &prepared_images, warnings);
+    let (content, _mermaid_svgs) = markdown::emit_typst(root, theme, &prepared_images, warnings);
     Ok(format!("{preamble}\n\n{content}"))
 }
 

@@ -95,7 +95,10 @@ impl fmt::Display for SilkprintWarning {
                 write!(f, "remote image fetch failed for '{url}': {message}")
             }
             Self::MermaidRenderFailed { index, message } => {
-                write!(f, "mermaid diagram {index} failed to render: {message}")
+                write!(
+                    f,
+                    "mermaid diagram {index} is invalid, showing its source: {message}"
+                )
             }
             Self::UnsupportedHtmlTag { tag } => {
                 write!(f, "unsupported HTML tag <{tag}>, content may be lost")

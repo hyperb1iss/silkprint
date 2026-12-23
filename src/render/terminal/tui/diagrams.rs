@@ -61,7 +61,7 @@ pub fn mermaid_image(source: &str, theme: &ResolvedTheme, bg: Rgb) -> Option<Dyn
     if source.len() > MAX_MERMAID_BYTES {
         return None;
     }
-    let svg = crate::render::mermaid::render_one(source, theme)?;
+    let svg = crate::render::mermaid::render_one(source, theme).ok()?;
     raster_svg_to_image(&svg, bg, MERMAID_RASTER_LIMITS)
 }
 

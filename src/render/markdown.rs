@@ -9,6 +9,7 @@ use crate::warnings::{SilkprintWarning, WarningCollector};
 
 use super::escape::{escape_typst_content, escape_typst_string};
 use super::image::{PreparedImage, PreparedImages};
+use super::mermaid::Diagrams;
 use super::semantics::{code_fence_language, is_known_code_fence_language, wikilink_target};
 
 /// Configure comrak with all extensions enabled per SPEC Section 8.2.
@@ -190,18 +191,19 @@ fn mark_subscripts<'a>(root: &'a AstNode<'a>) {
 /// Footnote definitions are collected during traversal and inlined at their
 /// reference sites via `#footnote[...]`.
 ///
-/// Mermaid code blocks are emitted as image references to virtual SVG files.
-/// The collected mermaid sources are returned so the caller can render them
-/// before Typst compilation.
+/// Mermaid code blocks become image references to virtual SVG files, returned
+/// alongside the markup as a map from virtual path to SVG bytes.
 pub fn emit_typst<'a>(
     root: &'a AstNode<'a>,
-    _theme: &ResolvedTheme,
+    theme: &ResolvedTheme,
     images: &'a PreparedImages,
     warnings: &mut WarningCollector,
-) -> (String, Vec<String>) {
+) -> (String, HashMap<String, Vec<u8>>) {
+    let mut diagrams = Diagrams::new(theme);
+
     // First pass: collect footnote definitions by name so we can inline them
     // at the reference site (Typst's #footnote[...] model).
-    let footnotes = collect_footnote_definitions(root, images, warnings);
+    let footnotes = collect_footnote_definitions(root, images, &mut diagrams, warnings);
 
     let mut ctx = EmitContext {
         out: String::with_capacity(8192),
@@ -212,14 +214,14 @@ pub fn emit_typst<'a>(
         in_table_header: false,
         in_tight_list: false,
         images,
+        diagrams: &mut diagrams,
         warnings,
-        mermaid_sources: Vec::new(),
-        mermaid_counter: 0,
     };
 
     emit_node(root, &mut ctx);
 
-    (ctx.out, ctx.mermaid_sources)
+    let content = ctx.out;
+    (content, diagrams.into_svgs())
 }
 
 // ═══════════════════════════════════════════════════════════════════
@@ -236,9 +238,8 @@ struct EmitContext<'w> {
     in_table_header: bool,
     in_tight_list: bool,
     images: &'w PreparedImages,
+    diagrams: &'w mut Diagrams,
     warnings: &'w mut WarningCollector,
-    mermaid_sources: Vec<String>,
-    mermaid_counter: usize,
 }
 
 impl EmitContext<'_> {
@@ -653,14 +654,11 @@ fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
                 && let Some(rows) = super::csv::parse_rows(&literal)
             {
                 emit_csv_table(ctx, &rows);
-            } else if lang == "mermaid" {
-                // Emit image reference — SVG will be rendered before compilation
-                let idx = ctx.mermaid_counter;
-                ctx.mermaid_counter += 1;
-                ctx.mermaid_sources.push(literal.clone());
+            } else if lang == "mermaid"
+                && let Some(vpath) = ctx.diagrams.render(&literal, ctx.warnings)
+            {
                 ctx.newline();
-                let vpath = super::mermaid::MERMAID_VPATH_PREFIX;
-                let _ = writeln!(ctx.out, "#align(center)[#image(\"{vpath}{idx}.svg\")]");
+                let _ = writeln!(ctx.out, "#align(center)[#image(\"{vpath}\")]");
             } else {
                 // Use enough backticks to avoid collision with content
                 let fence = backtick_fence(&literal);
@@ -1233,6 +1231,7 @@ fn render_fragment(ctx: &mut EmitContext<'_>, render: impl FnOnce(&mut EmitConte
 fn collect_footnote_definitions<'a>(
     root: &'a AstNode<'a>,
     images: &'a PreparedImages,
+    diagrams: &mut Diagrams,
     warnings: &mut WarningCollector,
 ) -> HashMap<String, String> {
     let definitions: Vec<(String, &'a AstNode<'a>)> = root
@@ -1256,6 +1255,7 @@ fn collect_footnote_definitions<'a>(
             &mut started,
             &mut rendered,
             images,
+            diagrams,
             warnings,
         );
     }
@@ -1272,6 +1272,7 @@ fn render_footnote<'a>(
     started: &mut HashSet<String>,
     rendered: &mut HashMap<String, String>,
     images: &PreparedImages,
+    diagrams: &mut Diagrams,
     warnings: &mut WarningCollector,
 ) {
     let Some(&node) = definitions.get(name) else {
@@ -1286,7 +1287,15 @@ fn render_footnote<'a>(
             NodeValue::FootnoteReference(reference) => reference.name.clone(),
             _ => continue,
         };
-        render_footnote(&reference, definitions, started, rendered, images, warnings);
+        render_footnote(
+            &reference,
+            definitions,
+            started,
+            rendered,
+            images,
+            diagrams,
+            warnings,
+        );
     }
 
     let mut ctx = EmitContext {
@@ -1298,9 +1307,8 @@ fn render_footnote<'a>(
         in_table_header: false,
         in_tight_list: false,
         images,
+        diagrams,
         warnings,
-        mermaid_sources: Vec::new(),
-        mermaid_counter: 0,
     };
     emit_children(node, &mut ctx);
     let body = ctx.out;
@@ -1632,6 +1640,26 @@ mod tests {
         let images = PreparedImages::default();
         let mut warnings = WarningCollector::new();
         emit_typst(root, &theme, &images, &mut warnings).0
+    }
+
+    #[test]
+    fn emit_broken_mermaid_as_its_source() {
+        let result = emit("```mermaid\nflowchart LR\n  A -->\n```\n");
+        assert!(
+            result.contains("```mermaid\nflowchart LR\n  A -->\n```"),
+            "got: {result}"
+        );
+        assert!(!result.contains("#image"), "got: {result}");
+    }
+
+    #[test]
+    fn emit_mermaid_in_a_footnote_as_its_own_diagram() {
+        let result = emit(
+            "```mermaid\npie\n  \"a\": 1\n```\n\nNote[^a].\n\n\
+             [^a]: Look:\n\n    ```mermaid\n    pie\n      \"b\": 1\n    ```\n",
+        );
+        assert!(result.contains("/__mermaid_1.svg"), "got: {result}");
+        assert!(result.contains("/__mermaid_2.svg"), "got: {result}");
     }
 
     #[test]
