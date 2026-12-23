@@ -9,7 +9,8 @@ And when you need paper, the same document becomes a typeset PDF.
 
 <br>
 
-<a href="#-start"><img src="docs/img/reel.gif" width="880" alt="silkprint reading Markdown, a PDF, and an illustrated book, trying on themes, and writing a PDF"></a>
+<a href="https://github.com/user-attachments/assets/7380e8a1-f4b4-4b06-9975-3a410c81d029"><img src="docs/img/reel.gif" width="880" alt="silkprint reading Markdown, a PDF, and an illustrated book, trying on themes, and writing a PDF"></a><br>
+<sub>Click for the whole film (one minute)</sub>
 
 <br>
 
