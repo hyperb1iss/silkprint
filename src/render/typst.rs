@@ -10,7 +10,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
-use typst::diag::{FileError, FileResult};
+use typst::diag::{FileError, FileResult, SourceDiagnostic};
 use typst::foundations::{Bytes, Datetime, Duration};
 use typst::syntax::{FileId, Source, VirtualPath};
 use typst::text::{Font, FontBook};
@@ -18,10 +18,11 @@ use typst::utils::LazyHash;
 use typst::{Library, LibraryExt, World};
 use typst_layout::PagedDocument;
 
-use super::panics::contain;
 use crate::PdfOutput;
 use crate::error::SilkprintError;
 use crate::theme::ResolvedTheme;
+
+use super::panics::contain;
 
 /// The virtual path where the tmTheme XML is served to Typst.
 ///
@@ -246,15 +247,30 @@ pub(crate) fn check_snippet(
         .map(|(path, data)| (path.to_string(), Bytes::new(data.to_vec())))
         .collect();
     let world = SilkWorld::new(markup, fonts.clone(), files);
-    typst::compile::<PagedDocument>(&world)
+    let reason = |errors: &[SourceDiagnostic]| {
+        errors.first().map_or_else(
+            || "Typst could not compile it".to_string(),
+            |error| error.message.to_string(),
+        )
+    };
+    let document = typst::compile::<PagedDocument>(&world)
         .output
+        .map_err(|errors| reason(&errors))?;
+
+    // Photos have been decoded by now. A drawing can have pictures of its own,
+    // which nobody opens before the PDF is written.
+    let is_photo = |path: &str| matches!(path.rsplit('.').next(), Some("png" | "jpg"));
+    if file.is_none_or(|(path, _)| is_photo(path)) {
+        return Ok(());
+    }
+    let options = typst_pdf::PdfOptions {
+        tagged: false,
+        ..Default::default()
+    };
+    contain(|| typst_pdf::pdf(&document, &options))
+        .ok_or("it can't be put in a PDF")?
         .map(|_| ())
-        .map_err(|errors| {
-            errors.first().map_or_else(
-                || "Typst could not compile it".to_string(),
-                |error| error.message.to_string(),
-            )
-        })
+        .map_err(|errors| reason(&errors))
 }
 
 pub(crate) fn compile_paged(world: &SilkWorld) -> Result<PagedDocument, SilkprintError> {

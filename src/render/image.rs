@@ -443,6 +443,9 @@ mod tests {
         std::fs::write(dir.path().join("broken.pdf"), "%PDF-1.7 nope").expect("write");
         let linked = PIXEL.replace("/>", "><image href=\"photo.png\"/></svg>");
         std::fs::write(dir.path().join("linked.svg"), linked).expect("write");
+        let avatar = "<image width=\"1\" height=\"1\" href=\"data:image/gif;base64,R0lGODlhAQABAAAAAHp6enp6enp6\"/>";
+        let avatars = PIXEL.replace("/>", &format!(">{avatar}</svg>"));
+        std::fs::write(dir.path().join("avatars.svg"), avatars).expect("write");
 
         let bad = [
             "folder.png",
@@ -450,6 +453,7 @@ mod tests {
             "notes.png",
             "broken.pdf",
             "linked.svg",
+            "avatars.svg",
             "gone.png",
         ];
         let body: Vec<String> = bad.iter().map(|src| format!("![x]({src})")).collect();
