@@ -1,9 +1,11 @@
 //! Lays out table cells that span rows and columns.
 
+use super::html::flatten;
 use super::markup::{Align, Block, Inlines};
+use crate::render::csv::is_mostly_gaps;
 
-/// Cells a table may hold once spans are filled in.
-const MAX_CELLS: usize = 200_000;
+/// Empty cells that spans may add to a table. After that they count for one.
+const MAX_FILLED: usize = 200_000;
 /// Columns a single cell may span.
 const MAX_SPAN: usize = 200;
 
@@ -18,13 +20,15 @@ pub struct Cell {
 /// Build a table from rows of cells, the first `header_rows` of them headings.
 ///
 /// Markdown has no spans, so a spanning cell's text goes in its first position
-/// and the rest stay empty. `None` when there is nothing to show.
+/// and the rest stay empty. `None` when there is nothing to show. Rows are
+/// filled up to the widest one, so a table that would be nearly all gaps is
+/// written line by line instead.
 pub fn build_table(rows: Vec<Vec<Cell>>, header_rows: usize) -> Option<Block> {
     let mut grid: Vec<Vec<Inlines>> = Vec::with_capacity(rows.len());
     let mut aligns: Vec<Align> = Vec::new();
     // Rows each column is still covered by a cell from above.
     let mut covered: Vec<usize> = Vec::new();
-    let mut total = 0;
+    let mut filled = 0;
     for row in rows {
         let mut line: Vec<Inlines> = Vec::new();
         let skip_covered = |line: &mut Vec<Inlines>, covered: &mut Vec<usize>| {
@@ -33,10 +37,16 @@ pub fn build_table(rows: Vec<Vec<Cell>>, header_rows: usize) -> Option<Block> {
                 line.push(Inlines::default());
             }
         };
+        if filled > MAX_FILLED {
+            covered.clear();
+        }
+        let cells = row.len();
         for cell in row {
             skip_covered(&mut line, &mut covered);
             let mut content = Some(cell.content);
-            for _ in 0..cell.columns.clamp(1, MAX_SPAN) {
+            let is_full = filled + line.len() > MAX_FILLED + cells;
+            let widest = if is_full { 1 } else { MAX_SPAN };
+            for _ in 0..cell.columns.clamp(1, widest) {
                 let column = line.len();
                 if covered.len() <= column {
                     covered.resize(column + 1, 0);
@@ -50,10 +60,7 @@ pub fn build_table(rows: Vec<Vec<Cell>>, header_rows: usize) -> Option<Block> {
             }
         }
         skip_covered(&mut line, &mut covered);
-        total += line.len();
-        if total > MAX_CELLS {
-            break;
-        }
+        filled += line.len() - cells;
         grid.push(line);
     }
 
@@ -66,16 +73,19 @@ pub fn build_table(rows: Vec<Vec<Cell>>, header_rows: usize) -> Option<Block> {
         header = grid.remove(0);
         body.splice(..0, grid);
     }
-    let columns = body
-        .iter()
-        .chain([&header])
-        .filter_map(|row| {
-            let last = row.iter().rposition(|cell| !cell.is_blank());
-            last.map(|last| last + 1)
-        })
-        .max()?;
     for row in body.iter_mut().chain([&mut header]) {
-        row.truncate(columns);
+        let last = row.iter().rposition(|cell| !cell.is_blank());
+        row.truncate(last.map_or(0, |last| last + 1));
+    }
+    let widths: Vec<usize> = body.iter().chain([&header]).map(Vec::len).collect();
+    let columns = widths.iter().copied().max().filter(|width| *width > 0)?;
+    if is_mostly_gaps(widths.into_iter()) {
+        let table = Block::Table {
+            aligns,
+            header,
+            rows: body,
+        };
+        return Some(Block::Paragraph(flatten(&[table])));
     }
     aligns.truncate(columns);
     Some(Block::Table {
@@ -124,6 +134,38 @@ mod tests {
         let table = build_table(vec![vec![cell("a", usize::MAX, usize::MAX)]; 3], 0);
 
         assert!(matches!(table, Some(Block::Table { aligns, .. }) if aligns.len() <= 3 * MAX_SPAN));
+    }
+
+    #[test]
+    fn long_tables_keep_every_row() {
+        let rows = 70_000;
+        let table = build_table(vec![vec![cell("a", 1, 1); 3]; rows], 0);
+
+        assert!(matches!(table, Some(Block::Table { rows: kept, .. }) if kept.len() == rows));
+    }
+
+    #[test]
+    fn rows_that_the_spans_overrun_keep_their_text() {
+        let rows = vec![vec![cell("a", MAX_SPAN, 1); 10]; 1_000];
+        let words = |table: &Block| {
+            to_markdown(std::slice::from_ref(table))
+                .matches('a')
+                .count()
+        };
+
+        assert_eq!(build_table(rows, 0).as_ref().map(words), Some(10_000));
+    }
+
+    #[test]
+    fn a_table_that_is_nearly_all_gaps_is_written_as_text() {
+        let mut rows = vec![vec![cell("x", 1, 1)]; 2_000];
+        rows.push(vec![cell("y", 1, 1); 2_000]);
+        let table = build_table(rows, 0).expect("table");
+
+        assert!(matches!(table, Block::Paragraph(_)));
+        let markdown = to_markdown(&[table]);
+        assert_eq!(markdown.matches('x').count(), 2_000);
+        assert_eq!(markdown.matches('y').count(), 2_000);
     }
 
     #[test]

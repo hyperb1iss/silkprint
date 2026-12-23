@@ -19,15 +19,16 @@ pub fn parse_rows(source: &str) -> Option<Vec<Vec<String>>> {
     };
     let rows = records(source, delimiter, usize::MAX)?;
     let has_text = rows.iter().flatten().any(|cell| !cell.is_empty());
-    (has_text && !is_mostly_gaps(&rows)).then_some(rows)
+    (has_text && !is_mostly_gaps(rows.iter().map(Vec::len))).then_some(rows)
 }
 
 /// Whether filling the rows up to the widest one takes far more cells than
 /// there are. One long line among thousands of short ones would need millions.
-fn is_mostly_gaps(rows: &[Vec<String>]) -> bool {
-    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
-    let cells: usize = rows.iter().map(Vec::len).sum();
-    width.saturating_mul(rows.len()) > cells.max(50_000).saturating_mul(8)
+pub fn is_mostly_gaps(widths: impl ExactSizeIterator<Item = usize> + Clone) -> bool {
+    let rows = widths.len();
+    let width = widths.clone().max().unwrap_or(0);
+    let cells: usize = widths.sum();
+    width.saturating_mul(rows) > cells.max(50_000).saturating_mul(8)
 }
 
 /// Excel's `sep=;` first line, which names the delimiter outright.
