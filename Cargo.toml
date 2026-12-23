@@ -90,8 +90,8 @@ unicode-width = { version = "0.2", optional = true }
 ratatui = { version = "0.30.2", optional = true }
 # default-features = false skips the chafa-dyn feature (a C-library pkg-config
 # probe); ratatui-image keeps Kitty/iTerm2/Sixel + its own halfblock fallback.
-ratatui-image = { version = "12", default-features = false, features = ["crossterm", "image-defaults"], optional = true }
-image = { version = "0.25", default-features = false, optional = true }
+ratatui-image = { version = "12", default-features = false, features = ["crossterm"], optional = true }
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "qoi", "tga", "tiff", "webp"], optional = true }
 ab_glyph = { version = "0.2", optional = true }
 # Rasterizes mermaid SVGs for the reader. Tracks the release typst pins, so the
 # tree carries one copy.

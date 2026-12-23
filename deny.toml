@@ -42,9 +42,6 @@ allow = [
 exceptions = [
     # Mozilla's CA list, for HTTPS image fetches. A permissive data license.
     { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
-    # Fuzzing shim behind image's AVIF encoder, which ratatui-image's
-    # "image-defaults" feature enables and nothing here uses.
-    { allow = ["NCSA"], crate = "libfuzzer-sys" },
 ]
 confidence-threshold = 0.8
 
