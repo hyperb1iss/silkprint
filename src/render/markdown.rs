@@ -193,11 +193,18 @@ fn mark_subscripts<'a>(root: &'a AstNode<'a>) {
     for node in root.descendants() {
         let is_subscript = {
             let data = node.data.borrow();
-            let start = data.sourcepos.start;
+            let (start, end) = (data.sourcepos.start.column, data.sourcepos.end.column);
+            // An escaped character starts after its backslash, so the opening
+            // side alone can look one wider than it is.
+            let opens = |child: &AstNode<'a>| child.data.borrow().sourcepos.start.column;
+            let closes = |child: &AstNode<'a>| child.data.borrow().sourcepos.end.column;
             matches!(data.value, NodeValue::Strikethrough(_))
-                && node.first_child().is_some_and(|child| {
-                    child.data.borrow().sourcepos.start.column == start.column + 1
-                })
+                && (node
+                    .first_child()
+                    .is_some_and(|first| opens(first) == start + 1)
+                    || node
+                        .last_child()
+                        .is_some_and(|last| closes(last) + 1 == end))
         };
         if is_subscript {
             node.data.borrow_mut().value = NodeValue::Subscript;
@@ -1951,6 +1958,9 @@ mod tests {
         assert!(result.contains("H#sub[2];O"), "got: {result}");
         assert!(result.contains("#sub[#strong[bold];];"), "got: {result}");
         assert!(result.contains("#strike[gone]"), "got: {result}");
+        let result = emit("x ~\\+~ and ~~\\+~~");
+        assert!(result.contains("x #sub["), "got: {result}");
+        assert!(result.contains("#strike["), "got: {result}");
     }
 
     #[test]
