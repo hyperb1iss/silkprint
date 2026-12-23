@@ -10,6 +10,7 @@ pub mod markdown;
 mod math;
 pub mod mermaid;
 pub mod origin;
+mod panics;
 pub(crate) mod paths;
 pub mod preamble;
 pub mod remote;

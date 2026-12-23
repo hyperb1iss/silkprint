@@ -18,6 +18,7 @@ use typst::utils::LazyHash;
 use typst::{Library, LibraryExt, World};
 use typst_layout::PagedDocument;
 
+use super::panics::contain;
 use crate::PdfOutput;
 use crate::error::SilkprintError;
 use crate::theme::ResolvedTheme;
@@ -340,13 +341,27 @@ pub fn compile_to_pdf(
     // Title/author come from #set document() in the Typst source, NOT PdfOptions.
     let timestamp = build_utc_timestamp();
 
-    let pdf_options = typst_pdf::PdfOptions {
-        timestamp,
-        ..Default::default()
+    let export = |tagged| {
+        let options = typst_pdf::PdfOptions {
+            timestamp,
+            tagged,
+            ..Default::default()
+        };
+        typst_pdf::pdf(&document, &options)
     };
 
-    // Export to PDF
-    let bytes = typst_pdf::pdf(&document, &pdf_options).map_err(|diagnostics| {
+    // Typst describes the structure of the document to screen readers, and
+    // fails or panics when things inside a link are nested in ways it didn't
+    // expect. The pages themselves are fine.
+    let tagged = contain(|| export(true)).and_then(Result::ok);
+    let bytes = tagged.map_or_else(
+        || {
+            tracing::warn!("PDF can't be tagged, so screen readers will only find its text");
+            export(false)
+        },
+        Ok,
+    );
+    let bytes = bytes.map_err(|diagnostics| {
         let messages: Vec<String> = diagnostics.iter().map(|d| d.message.to_string()).collect();
 
         tracing::error!(count = messages.len(), "PDF export failed");

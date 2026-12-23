@@ -170,6 +170,8 @@ const ODD_ELEMENTS: &[(&str, &str)] = &[
     ),
     ("[a $$x$$ b](u) c", "c"),
     ("- [$$x$$ y](u) z", "z"),
+    ("[\u{AD}](u) text", "text"),
+    ("<a href='b'><i><summary>s</summary>:rocket: z", "z"),
     // The color ends up in the picture as it is, quotes and all.
     (
         "```mermaid\ngraph TD\n  A-->B\n  style A fill:\"#f9f\"\n```",
