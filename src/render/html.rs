@@ -145,10 +145,13 @@ fn emit_element(
     match tag {
         // ─── Headings ────────────────────────────────────────────
         "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
-            if ctx != Context::Block {
-                return;
+            if ctx == Context::Block {
+                emit_heading(tag, node, el, out, images, warnings);
+            } else {
+                // A cell or a link can't hold a section title, only bold text.
+                emit_call("strong", node, out, images, warnings, ctx);
+                out.push('\n');
             }
-            emit_heading(tag, node, el, out, images, warnings);
         }
 
         // ─── Block containers ────────────────────────────────────
@@ -162,12 +165,7 @@ fn emit_element(
         }
 
         // ─── Table ───────────────────────────────────────────────
-        "table" => {
-            if ctx != Context::Block {
-                return;
-            }
-            tables::emit(node, out, images, warnings);
-        }
+        "table" => tables::emit(node, out, images, warnings),
 
         // ─── Images ──────────────────────────────────────────────
         "img" => images::emit(el, out, images, ctx),
@@ -200,19 +198,8 @@ fn emit_element(
         }
 
         // ─── Lists ──────────────────────────────────────────────
-        "ul" => {
-            if ctx != Context::Block {
-                return;
-            }
-            emit_list(node, out, images, warnings, false);
-        }
-
-        "ol" => {
-            if ctx != Context::Block {
-                return;
-            }
-            emit_list(node, out, images, warnings, true);
-        }
+        "ul" => emit_list("list", node, out, images, warnings),
+        "ol" => emit_list("enum", node, out, images, warnings),
 
         // ─── Transparent wrappers ────────────────────────────────
         // Table section wrappers, stray row/cell elements, list items
@@ -286,27 +273,45 @@ fn emit_aligned_block(
     }
 }
 
-/// Emit list items with `- ` (unordered) or `+ ` (ordered) markers.
+/// Emit a list as a call to `func`, either `list` or `enum`.
 fn emit_list(
+    func: &str,
     node: NodeRef<'_, Node>,
     out: &mut String,
     images: &PreparedImages,
     warnings: &mut WarningCollector,
-    ordered: bool,
 ) {
-    let marker = if ordered { "+ " } else { "- " };
-
+    let mut items: Vec<String> = Vec::new();
     for child in node.children() {
-        if let Node::Element(ref el) = *child.value()
-            && el.name() == "li"
+        let mut content = String::new();
+        emit_dom_node(child, &mut content, images, warnings, Context::Inline);
+        let content = content.trim();
+        if child
+            .value()
+            .as_element()
+            .is_some_and(|el| el.name() == "li")
         {
-            out.push_str(marker);
-            let mut item_content = String::new();
-            emit_children(child, &mut item_content, images, warnings, Context::Inline);
-            out.push_str(item_content.trim());
-            out.push('\n');
+            items.push(content.to_string());
+        } else if !content.is_empty() {
+            // Not valid, but common: a nested list next to the items.
+            match items.last_mut() {
+                Some(item) => {
+                    item.push('\n');
+                    item.push_str(content);
+                }
+                None => items.push(content.to_string()),
+            }
         }
     }
+    if items.is_empty() {
+        return;
+    }
+
+    let _ = writeln!(out, "\n#{func}(");
+    for item in items {
+        let _ = writeln!(out, "  [{item}],");
+    }
+    out.push_str(")\n");
 }
 
 /// Emit an element as a call to a Typst function.
@@ -545,16 +550,16 @@ mod tests {
     fn test_unordered_list() {
         let mut w = WarningCollector::new();
         let result = emit_html_block("<ul><li>Alpha</li><li>Beta</li></ul>", &images(), &mut w);
-        assert!(result.contains("- Alpha"), "got: {result}");
-        assert!(result.contains("- Beta"), "got: {result}");
+        assert!(result.contains("#list(\n  [Alpha],"), "got: {result}");
+        assert!(result.contains("  [Beta],"), "got: {result}");
     }
 
     #[test]
     fn test_ordered_list() {
         let mut w = WarningCollector::new();
         let result = emit_html_block("<ol><li>One</li><li>Two</li></ol>", &images(), &mut w);
-        assert!(result.contains("+ One"), "got: {result}");
-        assert!(result.contains("+ Two"), "got: {result}");
+        assert!(result.contains("#enum(\n  [One],"), "got: {result}");
+        assert!(result.contains("  [Two],"), "got: {result}");
     }
 
     #[test]

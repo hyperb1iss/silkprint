@@ -133,6 +133,16 @@ const ODD_ELEMENTS: &[(&str, &str)] = &[
     ("<a name=\"top\"></a>\n\nbody", "body"),
     ("[[ ]] and [[a|b]]", "and b"),
     ("Two\nlines\n===", "Two lines"),
+    (
+        "<ul><li>a<ol><li>b</li></ol></li><ul><li>c</li></ul></ul>",
+        "a1.b◦c",
+    ),
+    (
+        "<table><td><h3>a</h3><ul><li>b</li></ul>c</td></table>",
+        "a•bc",
+    ),
+    ("<table><td>a<table><td>b</td></table></td></table>", "ab"),
+    ("<a href='u'><h2>title</h2></a>", "title"),
 ];
 
 #[test]

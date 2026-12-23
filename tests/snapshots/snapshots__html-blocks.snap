@@ -196,6 +196,7 @@ expression: typst
 
 
 == HTML Table
+
 #table(
   columns: 2,
   [#strong[Feature];],

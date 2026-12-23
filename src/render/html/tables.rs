@@ -29,7 +29,7 @@ pub(super) fn emit(
         return;
     }
 
-    let _ = writeln!(out, "#table(");
+    let _ = writeln!(out, "\n#table(");
     let _ = writeln!(out, "  columns: {num_cols},");
 
     for row in &rows {
