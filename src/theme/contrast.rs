@@ -36,15 +36,20 @@ pub fn contrast_ratio(fg_hex: &str, bg_hex: &str) -> Option<f64> {
 
 fn channels(hex: &str) -> Option<[u8; 3]> {
     let hex = hex.trim_start_matches('#');
-    if hex.len() != 6 || !hex.is_ascii() {
+    if !hex.is_ascii() {
         return None;
     }
-    let at = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
-    Some([at(0)?, at(2)?, at(4)?])
+    let digit = |i: usize| u8::from_str_radix(&hex[i..=i], 16).ok();
+    let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    match hex.len() {
+        3 => Some([digit(0)? * 17, digit(1)? * 17, digit(2)? * 17]),
+        6 => Some([byte(0)?, byte(2)?, byte(4)?]),
+        _ => None,
+    }
 }
 
 /// `from` with `amount` (0 to 1) of `to` stirred in. Returns `from` unchanged
-/// if either isn't a six-digit hex color.
+/// if either isn't a hex color.
 pub fn mix(from: &str, to: &str, amount: f64) -> String {
     let (Some(a), Some(b)) = (channels(from), channels(to)) else {
         return from.to_string();
@@ -87,5 +92,19 @@ pub fn check_contrast(
         })
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_hex_colors_mean_the_same_as_long_ones() {
+        assert_eq!(channels("#f80"), channels("#ff8800"));
+        assert_eq!(mix("#fff", "#000", 0.5), mix("#ffffff", "#000000", 0.5));
+        for bad in ["#ff", "#gggggg", "#\u{e9}\u{e9}\u{e9}", ""] {
+            assert_eq!(channels(bad), None, "{bad}");
+        }
     }
 }
