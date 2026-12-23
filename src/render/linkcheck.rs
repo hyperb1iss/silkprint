@@ -1,8 +1,11 @@
-use std::path::{Path, PathBuf};
+use std::collections::HashSet;
+use std::path::Path;
 
-use comrak::nodes::{AstNode, NodeValue};
+use comrak::nodes::AstNode;
 
-use super::semantics::{is_http_url, wikilink_target};
+use super::anchors;
+use super::remote::percent_decode;
+use super::semantics::{is_http_url, uri_scheme};
 use crate::warnings::{SilkprintWarning, WarningCollector};
 
 pub fn validate_links<'a>(
@@ -11,63 +14,77 @@ pub fn validate_links<'a>(
     warnings: &mut WarningCollector,
 ) {
     let base_dir = input_path.and_then(Path::parent);
-    for node in root.descendants() {
-        let target = match &node.data.borrow().value {
-            NodeValue::Link(link) | NodeValue::Image(link) => Some(link.url.clone()),
-            NodeValue::WikiLink(link) => Some(wikilink_target(&link.url)),
-            _ => None,
-        };
-        let Some(target) = target else {
-            continue;
-        };
-        if target.starts_with('#') || target.starts_with("mailto:") {
+    let here = names(root);
+    let mut seen = HashSet::new();
+    for target in anchors::link_targets(root) {
+        if !seen.insert(target.clone()) {
             continue;
         }
-        if is_http_url(&target) {
-            validate_remote(&target, warnings);
+        let result = if let Some(fragment) = target.strip_prefix('#') {
+            validate_fragment(fragment, &here)
+        } else if is_http_url(&target) {
+            validate_remote(&target)
+        } else if uri_scheme(&target).is_none() {
+            validate_local(&target, base_dir)
         } else {
-            validate_local(&target, base_dir, warnings);
+            Ok(())
+        };
+        if let Err(message) = result {
+            warnings.push(SilkprintWarning::LinkValidationFailed { target, message });
         }
+    }
+}
+
+/// What links to a place in a document can say.
+fn names<'a>(root: &'a AstNode<'a>) -> HashSet<String> {
+    let blocks = anchors::by_block(root).into_iter();
+    blocks.flat_map(|(_, keys)| keys).collect()
+}
+
+fn validate_fragment(fragment: &str, names: &HashSet<String>) -> Result<(), String> {
+    if anchors::is_top(fragment) || names.contains(&anchors::key(fragment)) {
+        Ok(())
+    } else {
+        Err("no heading or anchor has this name".to_string())
     }
 }
 
 #[cfg(target_arch = "wasm32")]
-fn validate_remote(_url: &str, _warnings: &mut WarningCollector) {}
+fn validate_remote(_url: &str) -> Result<(), String> {
+    Ok(())
+}
 
 #[cfg(not(target_arch = "wasm32"))]
-fn validate_remote(url: &str, warnings: &mut WarningCollector) {
-    if let Err(message) = crate::render::remote::validate_remote_link(url) {
-        warnings.push(SilkprintWarning::LinkValidationFailed {
-            target: url.to_string(),
-            message,
-        });
-    }
+fn validate_remote(url: &str) -> Result<(), String> {
+    crate::render::remote::validate_remote_link(url)
 }
 
-fn validate_local(target: &str, base_dir: Option<&Path>, warnings: &mut WarningCollector) {
-    let path = local_target_path(target, base_dir);
-    if !path.exists() {
-        warnings.push(SilkprintWarning::LinkValidationFailed {
-            target: target.to_string(),
-            message: "local target not found".to_string(),
-        });
+fn validate_local(target: &str, base_dir: Option<&Path>) -> Result<(), String> {
+    let (file, fragment) = target.split_once('#').unwrap_or((target, ""));
+    let base_dir = base_dir.unwrap_or_else(|| Path::new("."));
+    let path = [file, &percent_decode(file)]
+        .map(|file| base_dir.join(file))
+        .into_iter()
+        .find(|path| path.exists())
+        .ok_or("local target not found")?;
+    // GitHub links to lines of a file as `#L10`.
+    let is_line = fragment
+        .strip_prefix('L')
+        .is_some_and(|line| line.starts_with(|ch: char| ch.is_ascii_digit()));
+    let is_markdown = path
+        .extension()
+        .is_some_and(|it| it.eq_ignore_ascii_case("md") || it.eq_ignore_ascii_case("markdown"));
+    if fragment.is_empty() || is_line || !is_markdown {
+        return Ok(());
     }
-}
-
-fn local_target_path(target: &str, base_dir: Option<&Path>) -> PathBuf {
-    let target = target.split_once('#').map_or(target, |(path, _)| path);
-    let path = Path::new(target);
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        base_dir.unwrap_or_else(|| Path::new(".")).join(path)
-    }
+    let source = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+    let arena = comrak::Arena::new();
+    validate_fragment(fragment, &names(super::markdown::parse(&arena, &source)))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::validate_links;
-    use crate::warnings::WarningCollector;
+    use super::*;
 
     #[test]
     fn warns_for_missing_local_targets() {
@@ -92,5 +109,28 @@ mod tests {
         validate_links(root, Some(&dir.path().join("doc.md")), &mut warnings);
 
         assert!(warnings.is_empty());
+    }
+    #[test]
+    fn places_in_documents_are_looked_up() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("my guide.md"), "# Set up\n").expect("guide");
+        let source = "# A & B\n\n[a](#a--b) [b](#gone) [again](#gone) [top](#)\n\n\
+                      <a href=\"#gone-too\">c</a> <a href=\"mailto:x\">d</a>\n\n\
+                      [e](my%20guide.md#set-up) [f](my%20guide.md#gone) [g](my%20guide.md#L1)\n";
+        let arena = comrak::Arena::new();
+        let root = crate::render::markdown::parse(&arena, source);
+        let mut warnings = WarningCollector::new();
+
+        validate_links(root, Some(&dir.path().join("doc.md")), &mut warnings);
+
+        let broken: Vec<_> = warnings
+            .warnings()
+            .iter()
+            .filter_map(|warning| match warning {
+                SilkprintWarning::LinkValidationFailed { target, .. } => Some(target.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(broken, ["#gone", "#gone-too", "my%20guide.md#gone"]);
     }
 }
