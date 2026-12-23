@@ -14,6 +14,7 @@ mod html;
 mod language;
 pub mod markup;
 mod mathml;
+mod notebook;
 mod omml;
 mod table;
 mod text;
@@ -148,12 +149,13 @@ pub fn from_bytes(name: Option<&str>, bytes: Vec<u8>) -> Result<SourceDocument, 
         SourceKind::Html => Ok(html::convert(&bytes)),
         SourceKind::Epub => epub::convert(&bytes),
         SourceKind::Docx => docx::convert(&bytes),
+        SourceKind::Notebook => notebook::convert(&bytes),
         SourceKind::Csv => Ok(text::table(&bytes).into()),
         SourceKind::Json => Ok(text::json(&bytes).into()),
         SourceKind::Code(lang) => Ok(text::code(lang, &bytes).into()),
         SourceKind::Text => Ok(text::plain(&bytes).into()),
         SourceKind::Image => Ok(image(path, stem.as_deref(), bytes)),
-        SourceKind::Pdf | SourceKind::Notebook | SourceKind::Unsupported(_) => {
+        SourceKind::Pdf | SourceKind::Unsupported(_) => {
             return Err(unsupported(&display_name(name), &kind));
         }
     };
