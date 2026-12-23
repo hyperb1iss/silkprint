@@ -254,7 +254,7 @@ fn handle_read_source(cli: &Cli, source: ReadSource) -> miette::Result<()> {
 
     if is_interactive(cli) {
         let (theme, theme_name, _warnings) =
-            silkprint::resolve_terminal_theme(&source.input, &options)?;
+            silkprint::resolve_terminal_theme(&source.input, source.origin.as_ref(), &options)?;
         silkprint::run_terminal_tui(
             &source.input,
             theme,

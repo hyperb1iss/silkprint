@@ -27,6 +27,10 @@ pub enum SilkprintWarning {
         field: String,
     },
     BrokenFrontMatter,
+    ThemeUnavailable {
+        name: String,
+        message: String,
+    },
     ContrastRatio {
         element: String,
         ratio: f64,
@@ -91,6 +95,9 @@ impl fmt::Display for SilkprintWarning {
                 )
             }
             Self::BrokenFrontMatter => write!(f, "ignoring front matter that isn't valid YAML"),
+            Self::ThemeUnavailable { name, message } => {
+                write!(f, "not using the document's theme '{name}': {message}")
+            }
             Self::ContrastRatio {
                 element,
                 ratio,

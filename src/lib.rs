@@ -102,8 +102,13 @@ pub fn render(
     if let Some(fm) = &front_matter {
         render::frontmatter::warn_unused_fields(fm, &mut warnings);
     }
-    let effective_theme_source = resolve_effective_theme(options, front_matter.as_ref());
-    let resolved_theme = theme::load_theme(&effective_theme_source, &mut warnings)?;
+    let origin = input_path.map(render::origin::DocumentOrigin::local);
+    let (resolved_theme, _) = load_effective_theme(
+        options,
+        front_matter.as_ref(),
+        origin.as_ref(),
+        &mut warnings,
+    )?;
 
     let pdf = render::render_pipeline(
         &body,
@@ -144,8 +149,8 @@ pub fn render_to_terminal_with_origin(
     let mut warnings = WarningCollector::new();
 
     let (front_matter, body) = render::frontmatter::extract_leniently(input, &mut warnings);
-    let effective_theme_source = resolve_effective_theme(options, front_matter.as_ref());
-    let resolved_theme = theme::load_theme(&effective_theme_source, &mut warnings)?;
+    let (resolved_theme, _) =
+        load_effective_theme(options, front_matter.as_ref(), origin, &mut warnings)?;
 
     let output = render::terminal::render_to_string_with_origin(
         &body,
@@ -163,6 +168,7 @@ pub fn render_to_terminal_with_origin(
 #[cfg(feature = "terminal")]
 pub fn resolve_terminal_theme(
     input: &str,
+    origin: Option<&render::origin::DocumentOrigin>,
     options: &RenderOptions,
 ) -> Result<
     (
@@ -174,8 +180,8 @@ pub fn resolve_terminal_theme(
 > {
     let mut warnings = WarningCollector::new();
     let (front_matter, _body) = render::frontmatter::extract_leniently(input, &mut warnings);
-    let source = resolve_effective_theme(options, front_matter.as_ref());
-    let resolved = theme::load_theme(&source, &mut warnings)?;
+    let (resolved, source) =
+        load_effective_theme(options, front_matter.as_ref(), origin, &mut warnings)?;
     let name = match &source {
         ThemeSource::BuiltIn(n) => n.clone(),
         _ => resolved.tokens.meta.name.clone(),
@@ -210,8 +216,13 @@ pub fn render_to_typst_with_path(
     if let Some(fm) = &front_matter {
         render::frontmatter::warn_unused_fields(fm, &mut warnings);
     }
-    let effective_theme_source = resolve_effective_theme(options, front_matter.as_ref());
-    let resolved_theme = theme::load_theme(&effective_theme_source, &mut warnings)?;
+    let origin = input_path.map(render::origin::DocumentOrigin::local);
+    let (resolved_theme, _) = load_effective_theme(
+        options,
+        front_matter.as_ref(),
+        origin.as_ref(),
+        &mut warnings,
+    )?;
 
     let typst_source = render::render_to_typst_source(
         &body,
@@ -239,28 +250,61 @@ pub fn render_to_html_with_path(
     Ok((html, warnings.into_warnings()))
 }
 
-/// Determine the effective theme source, respecting precedence:
-/// CLI > front matter > default.
+/// Load the theme to use: the one asked for, else the document's, else the
+/// default. Also returns where it came from.
 ///
-/// If the CLI theme is the built-in default ("silkcircuit-dawn") and front matter
-/// specifies a different theme, the front matter theme wins.
-fn resolve_effective_theme(
+/// Slides and websites have themes of their own in the same field, so a
+/// document is shown without its theme rather than not at all.
+fn load_effective_theme(
     options: &RenderOptions,
     front_matter: Option<&render::frontmatter::FrontMatter>,
-) -> ThemeSource {
-    // CLI explicit theme always wins (CLI > front matter > default)
-    if options.theme_explicit {
-        return options.theme.clone();
-    }
-    // Front matter theme overrides the default — apply same name-or-path resolution
-    if let Some(fm_theme) = front_matter.and_then(|fm| fm.theme.as_deref()) {
-        let path = Path::new(fm_theme);
-        if path.extension().is_some_and(|ext| ext == "toml") {
-            return ThemeSource::Custom(path.to_path_buf());
+    origin: Option<&render::origin::DocumentOrigin>,
+    warnings: &mut WarningCollector,
+) -> Result<(theme::ResolvedTheme, ThemeSource), SilkprintError> {
+    let named = front_matter
+        .and_then(|fm| fm.theme.as_deref())
+        .filter(|_| !options.theme_explicit);
+    if let Some(name) = named {
+        let loaded = document_theme(name, origin).and_then(|source| {
+            let theme = theme::load_theme(&source, warnings).map_err(|error| match error {
+                SilkprintError::ThemeNotFound { .. } => {
+                    "there is none by that name, see --list-themes".to_string()
+                }
+                SilkprintError::ThemeInvalid { message, .. } => message,
+                error => error.to_string(),
+            })?;
+            Ok((theme, source))
+        });
+        match loaded {
+            Ok(loaded) => return Ok(loaded),
+            Err(message) => warnings.push(warnings::SilkprintWarning::ThemeUnavailable {
+                name: name.to_string(),
+                message,
+            }),
         }
-        return ThemeSource::BuiltIn(fm_theme.to_string());
     }
-    options.theme.clone()
+    let theme = theme::load_theme(&options.theme, warnings)?;
+    Ok((theme, options.theme.clone()))
+}
+
+/// The theme a document names. Like its pictures, a file has to be in the
+/// document's project, and is looked for from where the document is.
+fn document_theme(
+    name: &str,
+    origin: Option<&render::origin::DocumentOrigin>,
+) -> Result<ThemeSource, String> {
+    let path = Path::new(name);
+    if path.extension().is_none_or(|ext| ext != "toml") {
+        return Ok(ThemeSource::BuiltIn(name.to_string()));
+    }
+    let folder = match origin {
+        Some(origin) => origin
+            .local_base_dir()
+            .ok_or("a document from the web can't use files")?,
+        None => PathBuf::new(),
+    };
+    let path = render::paths::resolve_in_project(path, &folder)?;
+    Ok(ThemeSource::Custom(path))
 }
 
 #[cfg(test)]

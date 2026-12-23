@@ -277,3 +277,31 @@ fn nesting_up_to_the_limit_still_compiles() {
         }
     });
 }
+
+/// Marp, Slidev and most site generators have a `theme` of their own.
+#[test]
+fn a_theme_from_elsewhere_does_not_cost_the_document() {
+    let project = tempfile::tempdir().expect("tempdir");
+    let inside = project.path().join("inside");
+    std::fs::create_dir(&inside).expect("mkdir");
+    std::fs::write(project.path().join("secret.toml"), "[meta]\nname = \"s\"").expect("write");
+    let code = "[page]\nbackground = \"#fff\\\") + read(\\\"/etc/passwd\"";
+    std::fs::write(inside.join("code.toml"), code).expect("write");
+    for (theme, reason) in [
+        ("gaia", "there is none by that name"),
+        ("../secret.toml", "outside this project"),
+        ("missing.toml", "no such file"),
+        ("code.toml", "not something a theme can use"),
+    ] {
+        let document = format!("---\ntheme: {theme}\n---\nstill here");
+        let (text, warnings) = render_text(&document, &inside).expect(theme);
+        assert!(text.contains("still here"), "{theme}: {text:?}");
+        assert!(
+            matches!(
+                &warnings[..],
+                [SilkprintWarning::ThemeUnavailable { message, .. }] if message.contains(reason)
+            ),
+            "{theme}: {warnings:?}"
+        );
+    }
+}

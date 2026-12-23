@@ -102,7 +102,7 @@ fn parse_theme_toml(
     toml_source: &str,
     source: &ThemeSource,
 ) -> Result<ThemeTokens, SilkprintError> {
-    toml::from_str(toml_source).map_err(|e| {
+    let invalid = |message: String, at: usize| {
         let src_name = match source {
             ThemeSource::BuiltIn(name) => format!("builtin:{name}"),
             ThemeSource::Custom(path) => path.display().to_string(),
@@ -110,10 +110,43 @@ fn parse_theme_toml(
         };
         SilkprintError::ThemeInvalid {
             src: miette::NamedSource::new(src_name, toml_source.to_string()),
-            span: (0, toml_source.len().min(1)).into(),
-            message: format!("TOML parse error: {e}"),
+            span: (at, toml_source.len().min(at + 1) - at).into(),
+            message,
         }
-    })
+    };
+    let theme: toml::Value =
+        toml::from_str(toml_source).map_err(|e| invalid(format!("TOML parse error: {e}"), 0))?;
+    if let Some(value) = suspicious_value(&theme) {
+        return Err(invalid(
+            format!("{value:?} is not something a theme can use"),
+            toml_source.find(value).unwrap_or(0),
+        ));
+    }
+    theme
+        .try_into()
+        .map_err(|e| invalid(format!("TOML parse error: {e}"), 0))
+}
+
+/// Find a value that means more than a color, a length or the name of a font.
+///
+/// Themes end up in Typst source and a document can bring its own, so none of
+/// them may contain what it takes to call a function.
+fn suspicious_value(theme: &toml::Value) -> Option<&str> {
+    fn check(value: &toml::Value) -> Option<&str> {
+        match value {
+            toml::Value::String(text) => {
+                let rest = text.strip_prefix('#').unwrap_or(text);
+                let is_plain = |ch: char| !ch.is_control() && !"#\"\\`$()[]{};".contains(ch);
+                (!rest.chars().all(is_plain)).then_some(text)
+            }
+            toml::Value::Array(values) => values.iter().find_map(check),
+            toml::Value::Table(fields) => fields.values().find_map(check),
+            _ => None,
+        }
+    }
+    // Nobody prints what a theme says about itself.
+    let sections = theme.as_table()?.iter().filter(|(name, _)| *name != "meta");
+    sections.map(|(_, section)| section).find_map(check)
 }
 
 /// Build the inheritance chain and merge themes bottom-up.
@@ -484,5 +517,24 @@ mod tests {
                 .collect();
             assert_eq!(messages, Vec::<String>::new(), "{}", theme.name);
         }
+    }
+
+    #[test]
+    fn themes_cannot_bring_code() {
+        let load = |field: &str| {
+            let theme = ThemeSource::Inline(format!("[meta]\nname = \"t\"\n{field}"));
+            load_theme(&theme, &mut WarningCollector::new())
+        };
+        for field in [
+            "[fonts]\nbody = \"x\\\", y: #read(1)\"",
+            "[page]\nbackground = \"#fff#\"",
+            "[text]\nparagraph_gap = \"read(1)\"",
+            "[code_block]\nborder_radius = \"{0pt}\"",
+            "[fonts]\nbody_fallback = [\"Inter\", \"a\\nb\"]",
+        ] {
+            let error = load(field).expect_err(field).to_string();
+            assert_eq!(error, "Invalid theme configuration", "{field}");
+        }
+        assert!(load("[fonts]\nbody = \"PT Serif Caption, 2nd ed.\"").is_ok());
     }
 }
