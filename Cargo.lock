@@ -3099,15 +3099,10 @@ version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7ea26569777595408e11e08aaea8d7ebc66f1dc4aaaf97402a73fce81465e037"
 dependencies = [
- "crossterm",
- "parking_lot",
- "ratatui",
  "ratatui-core",
  "serde",
  "thiserror 2.0.21",
  "toml 1.2.3+spec-1.1.0",
- "unicode-segmentation",
- "unicode-width 0.2.2",
 ]
 
 [[package]]
