@@ -20,6 +20,8 @@ pub struct Hint {
     raised: Option<bool>,
     lowered: Option<bool>,
     pub hidden: Option<bool>,
+    /// On lines of its own, whatever the element.
+    pub block: Option<bool>,
     pub align: Option<Align>,
 }
 
@@ -56,7 +58,11 @@ impl Hint {
                     self.raised = Some(value == "super" || value == "text-top");
                     self.lowered = Some(value == "sub");
                 }
-                "display" => self.hidden = Some(value == "none"),
+                "display" => {
+                    self.hidden = Some(value == "none");
+                    let blocks = ["block", "flex", "grid", "table", "list-item"];
+                    self.block = Some(blocks.contains(&value.as_str()));
+                }
                 "visibility" => self.hidden = Some(value == "hidden").or(self.hidden),
                 "text-align" => {
                     self.align = match value.as_str() {
@@ -80,6 +86,7 @@ impl Hint {
         self.raised = other.raised.or(self.raised);
         self.lowered = other.lowered.or(self.lowered);
         self.hidden = other.hidden.or(self.hidden);
+        self.block = other.block.or(self.block);
         self.align = other.align.or(self.align);
     }
 

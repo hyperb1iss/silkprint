@@ -165,6 +165,7 @@ pub fn read_page(
     let mut flow = Flow::default();
     reader.node(root, &Context::default(), &mut flow);
     let mut blocks = flow.finish();
+    spell_out_initials(&mut blocks);
     for note in &notes.list {
         let Some(node) = page.tree.get(note.body) else {
             continue;
@@ -181,6 +182,33 @@ pub fn read_page(
     }
     blocks.append(&mut reader.inline_notes);
     blocks
+}
+
+/// Put the letter back that a chapter starts with. Old books draw it, so the
+/// first word begins with a picture that has the letter as its description.
+fn spell_out_initials(blocks: &mut Vec<Block>) {
+    let mut at = 0;
+    while at + 1 < blocks.len() {
+        if let [Block::Image { alt, .. }, Block::Paragraph(text)] = &mut blocks[at..at + 2]
+            && is_initial(alt)
+            && let Some(Run {
+                piece: Piece::Text(first),
+                ..
+            }) = text.0.first_mut()
+            && first.trim_start().starts_with(char::is_uppercase)
+        {
+            first.insert_str(0, alt);
+            blocks.remove(at);
+        }
+        at += 1;
+    }
+}
+
+/// A capital letter, perhaps after a quotation mark.
+fn is_initial(alt: &str) -> bool {
+    let letter = alt.trim_start_matches(['"', '\'', '“', '‘', '«', '„']);
+    let mut chars = letter.chars();
+    chars.next().is_some_and(char::is_uppercase) && chars.next().is_none()
 }
 
 /// Formatting inherited from the elements around a node.
@@ -384,6 +412,7 @@ impl Reader<'_> {
             }
             "table" => self.table(node, element, context, flow),
             "figure" => self.figure(node, context, flow),
+            _ if element.attr("role") == Some("figure") => self.figure(node, context, flow),
             "summary" | "legend" | "caption" => {
                 context.style.bold = true;
                 self.block(node, context, flow);
@@ -417,6 +446,11 @@ impl Reader<'_> {
             _ if is_block(name) => {
                 context.in_note_list |= is_note_list(element);
                 self.block(node, context, flow);
+            }
+            _ if hint.block == Some(true) => {
+                flow.flush();
+                self.inline_element(node, element, context, flow);
+                flow.flush();
             }
             _ => self.inline_element(node, element, context, flow),
         }
@@ -719,6 +753,7 @@ impl Reader<'_> {
         if let Some(caption) = caption {
             self.node(*caption, context, flow);
         }
+        let rows = &rows[self.table_banner(&rows, context, flow)..];
         let mut grid = Vec::with_capacity(rows.len());
         let mut header_rows = 0;
         for (idx, row) in rows.iter().enumerate() {
@@ -759,8 +794,31 @@ impl Reader<'_> {
         }
     }
 
+    /// Info boxes start with rows that go all the way across and hold a title
+    /// and a picture. There's no room for either in a cell, so they go in front.
+    /// Returns how many rows that were.
+    fn table_banner(&mut self, rows: &[Row<'_>], context: &Context, flow: &mut Flow) -> usize {
+        let banner = rows.iter().take_while(|row| {
+            let spans = |cell: &ElementRef<'_>| cell.value().attr("colspan").is_some();
+            matches!(row.cells.as_slice(), [cell] if spans(cell))
+        });
+        let last = banner
+            .enumerate()
+            .filter(|(_, row)| has_picture(*row.cells[0]))
+            .last();
+        let rows = &rows[..last.map_or(0, |(idx, _)| idx + 1)];
+        flow.flush();
+        for row in rows {
+            self.block(*row.cells[0], context, flow);
+        }
+        rows.len()
+    }
+
     fn figure(&mut self, node: NodeOf<'_>, context: &Context, flow: &mut Flow) {
-        let caption = elements(node).find(|child| child.value().name() == "figcaption");
+        let caption = elements(node).find(|child| {
+            let element = child.value();
+            element.name() == "figcaption" || element.classes().any(|class| class == "caption")
+        });
         let Some(caption) = caption else {
             self.block(node, context, flow);
             return;
@@ -1360,6 +1418,7 @@ fn is_layout(element: &Element, rows: &[Row<'_>]) -> bool {
     }
     let widest = rows.iter().map(|row| row.cells.len()).max().unwrap_or(0);
     widest <= 1
+        || rows.len() == 1 && cells().any(|cell| has_picture(**cell))
         || cells().any(|cell| {
             elements(**cell).any(|child| {
                 matches!(
@@ -1368,6 +1427,10 @@ fn is_layout(element: &Element, rows: &[Row<'_>]) -> bool {
                 )
             })
         })
+}
+
+fn has_picture(node: NodeOf<'_>) -> bool {
+    elements(node).any(|child| matches!(child.value().name(), "img" | "picture"))
 }
 
 /// Squeeze blocks onto one line, for places that hold nothing else.
@@ -1953,6 +2016,64 @@ mod tests {
             body("<table><tr><td><h2>Head</h2><p>Text<td><table><tr><td>in</table></table>"),
             "## Head\n\nText\n\nin\n"
         );
+    }
+
+    const PIXEL: &str = "data:image/png;base64,iVBORw0KGgo=";
+
+    #[test]
+    fn info_boxes_show_their_picture_in_front() {
+        let page = format!(
+            "<table><tr><th colspan=2>Mermaid<tr><td colspan=2><img src=\"{PIXEL}\"><div>By \
+             someone</div><tr><th colspan=2>Facts<tr><th>Origin<td>Worldwide</table>"
+        );
+        let body = body(&page);
+        let (before, table) = body.split_once('|').expect("a table");
+        assert!(before.starts_with("Mermaid\n\n![](asset:"), "{body}");
+        assert!(before.ends_with("By someone\n\n"), "{body}");
+        assert!(table.contains("Facts"), "{body}");
+        assert!(table.contains("Worldwide"), "{body}");
+    }
+
+    #[test]
+    fn a_picture_next_to_its_text_is_not_a_table() {
+        let page = format!("<table><tr><td>Words<td><img src=\"{PIXEL}\"></table>");
+        let body = body(&page);
+        assert!(body.starts_with("Words\n\n![](asset:"), "{body}");
+    }
+
+    #[test]
+    fn captions_belong_to_their_picture() {
+        for figure in [
+            format!("<figure><img alt=a src=\"{PIXEL}\"><figcaption>The sea</figcaption></figure>"),
+            format!(
+                "<div role=figure><img alt=a src=\"{PIXEL}\"><span class=caption>The sea</span></div>"
+            ),
+        ] {
+            assert!(body(&figure).starts_with("![The sea](asset:"), "{figure}");
+        }
+    }
+
+    #[test]
+    fn inline_elements_can_have_lines_of_their_own() {
+        assert_eq!(
+            body("<p>One <span style=\"display: block\">two</span> three"),
+            "One\n\ntwo\n\nthree\n"
+        );
+    }
+
+    #[test]
+    fn drawn_initials_are_letters() {
+        let start = |alt: &str, text: &str| {
+            body(&format!(
+                "<div><img alt='{alt}' src=\"{PIXEL}\"></div><p>{text}"
+            ))
+        };
+        assert_eq!(start("A", "LICE was tired."), "ALICE was tired.\n");
+        assert_eq!(start("\"C", "URIOUSER!\""), "\"CURIOUSER!\"\n");
+        assert_eq!(start("A", "&nbsp;LARGE tree"), "A\u{a0}LARGE tree\n");
+        for kept in [start("X", "marks the spot."), start("Map", "OF THE ISLAND")] {
+            assert!(kept.starts_with("!["), "{kept}");
+        }
     }
 
     #[test]

@@ -78,6 +78,9 @@ pub fn convert(bytes: &[u8]) -> Result<Converted, Malformed> {
         })));
     }
     title_chapters(&mut chapters, &contents);
+    for chapter in &mut chapters {
+        title_numbered(&mut chapter.blocks);
+    }
 
     let blocks: Vec<Block> = chapters
         .into_iter()
@@ -372,6 +375,60 @@ fn title_chapters(chapters: &mut [Chapter], contents: &[Entry]) {
     }
 }
 
+/// Turn lines such as "CHAPTER IV" into headings. Older conversions mark them
+/// up as text and leave them out of the table of contents as well.
+fn title_numbered(blocks: &mut [Block]) {
+    let has_heading = blocks
+        .iter()
+        .filter(|block| !matches!(block, Block::Anchor(_) | Block::Rule))
+        .take(3)
+        .any(|block| matches!(block, Block::Heading { .. }));
+    if has_heading {
+        return;
+    }
+    for block in blocks {
+        if let Block::Paragraph(content) = block
+            && is_numbered_title(&content.plain())
+        {
+            *block = Block::Heading {
+                level: 2,
+                content: Inlines::text(content.plain()),
+            };
+        }
+    }
+}
+
+fn is_numbered_title(text: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "chapter",
+        "part",
+        "book",
+        "letter",
+        "act",
+        "scene",
+        "canto",
+        "kapitel",
+        "teil",
+        "chapitre",
+        "partie",
+        "capítulo",
+        "capitolo",
+        "parte",
+    ];
+    let Some((name, number)) = text.split_once(' ') else {
+        return false;
+    };
+    let number = number.trim_end_matches(['.', ':']);
+    let is_roman = |text: &str| {
+        text.chars()
+            .all(|ch| "IVXLCDM".contains(ch.to_ascii_uppercase()))
+    };
+    let is_arabic = |text: &str| text.chars().all(|ch| ch.is_ascii_digit());
+    NAMES.contains(&name.to_lowercase().as_str())
+        && (1..=8).contains(&number.len())
+        && (is_roman(number) || is_arabic(number))
+}
+
 /// How the start of a chapter shows its title.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
@@ -628,6 +685,31 @@ mod tests {
         let converted = convert(&bytes).expect("convert");
 
         assert_eq!(converted.body, "# Part\n\none\n\n## Inner\n\ntwo\n");
+    }
+
+    #[test]
+    fn chapters_that_are_only_text_get_headings() {
+        let opf = r#"<package><manifest>
+            <item id="a" href="a.html" media-type="application/xhtml+xml"/>
+            <item id="b" href="b.html" media-type="application/xhtml+xml"/></manifest>
+            <spine><itemref idref="a"/><itemref idref="b"/></spine></package>"#;
+        let bytes = book(
+            opf,
+            &[
+                (
+                    "OPS/a.html",
+                    "<div>CHAPTER I</div><p>One.</p><div>Chapter 2.</div><p>Part of it.</p>",
+                ),
+                ("OPS/b.html", "<h1>End</h1><p>Chapter V</p>"),
+            ],
+        );
+
+        let converted = convert(&bytes).expect("convert");
+
+        assert_eq!(
+            converted.body,
+            "## CHAPTER I\n\nOne.\n\n## Chapter 2.\n\nPart of it.\n\n# End\n\nChapter V\n"
+        );
     }
 
     #[test]
