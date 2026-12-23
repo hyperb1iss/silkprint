@@ -1048,3 +1048,25 @@ fn emoji_never_print_their_hidden_cell() {
         .expect("draw");
     assert_eq!(drawn, CellDiffOption::Skip);
 }
+
+const FOLDED: &str = "[jump](#inner)\n\n<details>\n<summary>More</summary>\n\nhidden **text**\n\n### Inner\n\n</details>\n\nafter\n";
+
+#[test]
+fn a_fold_around_markdown_opens_and_closes() {
+    let mut reader = Reader::body(FOLDED);
+    assert!(!reader.screen().contains("hidden text"));
+    reader.find("after");
+    let summary = reader.find("More");
+    reader.click(summary);
+    reader.find("hidden text");
+    reader.press("z");
+    assert!(!reader.screen().contains("hidden text"));
+}
+
+#[test]
+fn a_link_into_a_fold_opens_it() {
+    let mut reader = Reader::body(FOLDED);
+    let link = reader.find("jump");
+    reader.click(link);
+    reader.find("hidden text");
+}

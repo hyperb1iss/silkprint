@@ -146,6 +146,11 @@ impl Composer<'_> {
         )
     }
 
+    /// The reader centers its column; one-shot output starts at the left.
+    fn on_screen(&self) -> bool {
+        self.options.column == Column::Center
+    }
+
     // ─── Document flow ───────────────────────────────────────────
 
     fn document(&mut self, doc: &RenderedDoc) {
@@ -153,14 +158,16 @@ impl Composer<'_> {
         let wide = self.options.width.saturating_sub(margin * 2).max(MIN_WIDTH);
         let measure = wide.min(self.options.measure.max(MIN_WIDTH));
         // On screen, the first line needs air above it. Piped output doesn't.
-        if self.options.column == Column::Center && !doc.blocks.is_empty() {
+        if self.on_screen() && !doc.blocks.is_empty() {
             self.out.lines.push(Line::blank());
         }
         let mut previous: Option<(&Block, bool)> = None;
         let mut hidden_below: Option<u8> = None;
 
         for (idx, block) in doc.blocks.iter().enumerate() {
-            if let (Some(level), Block::Heading { level: this, .. }) = (hidden_below, block)
+            let heading = matches!(block.uncentered(), Block::Heading { .. });
+            if let (Some(level), Block::Heading { level: this, .. }) =
+                (hidden_below, block.uncentered())
                 && *this <= level
             {
                 hidden_below = None;
@@ -173,12 +180,21 @@ impl Composer<'_> {
             let fold = self.options.folds.get(&idx).copied();
             let breakout = matches!(block, Block::Table(_))
                 || matches!(block, Block::CodeBlock { lang: Some(lang), .. } if lang == "mermaid");
-            let mut lines = match (block, fold) {
+            let mut lines = match (block.uncentered(), fold) {
                 (Block::Heading { level, spans, .. }, Some(false)) => {
                     hidden_below = Some(*level);
                     self.folded_heading(*level, spans, measure)
                 }
-                (Block::Details { summary, body, .. }, Some(open)) => {
+                (
+                    Block::Details {
+                        summary,
+                        body,
+                        open,
+                    },
+                    fold,
+                ) => {
+                    // Nothing on a printed page can be unfolded.
+                    let open = fold.unwrap_or(*open) || !self.on_screen();
                     self.details(summary, body, open, measure)
                 }
                 _ => self.block(block, if breakout { wide } else { measure }),
@@ -188,10 +204,10 @@ impl Composer<'_> {
                 continue;
             }
 
-            let folded = fold == Some(false) && matches!(block, Block::Heading { .. });
-            let space = previous.map_or(0, |(prev, prev_folded)| match (prev_folded, block) {
+            let folded = fold == Some(false) && heading;
+            let space = previous.map_or(0, |(prev, prev_folded)| match (prev_folded, heading) {
                 // Folded sections stack up into a table of contents.
-                (true, Block::Heading { .. }) => usize::from(!folded),
+                (true, true) => usize::from(!folded),
                 (true, _) => 1,
                 (false, _) => gap(prev, block),
             });
@@ -258,11 +274,8 @@ impl Composer<'_> {
             Block::List(list) => self.list(&list.items, list.tight, width),
             Block::Table(table) => self.table(table, width),
             Block::Alert { kind, title, body } => self.alert(*kind, title, body, width),
-            Block::Details {
-                summary,
-                body,
-                open,
-            } => self.details(summary, body, *open, width),
+            // Folds inside folds stay open: only top-level ones can be toggled.
+            Block::Details { summary, body, .. } => self.details(summary, body, true, width),
             Block::Image { src, alt } => self.image(src, alt, width),
             Block::Rule => vec![self.rule(width)],
             Block::Math { source, display } => self.math(source, *display, width),
@@ -557,12 +570,20 @@ impl Composer<'_> {
         lines
     }
 
+    /// Center text line by line, and everything else as one piece so lists
+    /// and code keep their left edge.
     fn center(&mut self, inner: &[Block], width: usize) -> Vec<Line> {
         let mut lines = self.blocks(inner, width);
-        for line in &mut lines {
-            let used = self.line_width(line);
-            if used > 0 && used < width {
-                line.prepend(Run::decor(" ".repeat((width - used) / 2), Style::default()));
+        let widths: Vec<usize> = lines.iter().map(|line| self.line_width(line)).collect();
+        let widest = widths.iter().copied().max().unwrap_or(0);
+        let whole = matches!(
+            inner,
+            [Block::List(_) | Block::CodeBlock { .. } | Block::Quote(_) | Block::Alert { .. }]
+        );
+        for (line, used) in lines.iter_mut().zip(widths) {
+            let slack = width.saturating_sub(if whole { widest } else { used });
+            if used > 0 && slack > 1 {
+                line.prepend(Run::decor(" ".repeat(slack / 2), Style::default()));
             }
         }
         lines
@@ -751,7 +772,7 @@ impl Composer<'_> {
 /// Blank lines between two neighbouring blocks. Headings sit close to what
 /// they introduce and far from what they follow.
 fn gap(previous: &Block, next: &Block) -> usize {
-    match (previous, next) {
+    match (previous.uncentered(), next.uncentered()) {
         (_, Block::Heading { level: 1 | 2, .. }) => 2,
         (Block::Heading { level: 3.., .. }, _) => 0,
         _ => 1,

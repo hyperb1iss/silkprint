@@ -629,8 +629,11 @@ impl TabState {
     /// Folded headings whose section contains `block`, innermost first.
     fn hiding(&self, block: usize) -> impl Iterator<Item = usize> + '_ {
         let mut level = match self.doc.blocks.get(block) {
-            Some(Block::Heading { level, .. }) => *level,
-            _ => u8::MAX,
+            Some(block) => match block.uncentered() {
+                Block::Heading { level, .. } => *level,
+                _ => u8::MAX,
+            },
+            None => u8::MAX,
         };
         self.doc.outline.iter().rev().filter_map(move |item| {
             if item.block_index < block && item.level < level {
@@ -645,7 +648,7 @@ impl TabState {
     /// means wanting to read it. Returns whether anything was folded.
     fn reveal(&mut self, block: usize) -> bool {
         let mut hiding: Vec<usize> = self.hiding(block).collect();
-        if self.folds.get(&block) == Some(&false) {
+        if !self.is_open(block) {
             hiding.push(block);
         }
         for heading in &hiding {

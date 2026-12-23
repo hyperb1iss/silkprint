@@ -92,3 +92,12 @@ fn terminal_plain_output_has_no_trailing_whitespace() {
         }
     }
 }
+
+#[test]
+fn printed_folds_are_open() {
+    let output = render_markdown(
+        "<details><summary>More</summary>\n\nthe body\n\n</details>\n",
+        80,
+    );
+    assert!(output.contains("the body"), "{output}");
+}

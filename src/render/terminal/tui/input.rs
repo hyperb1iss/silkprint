@@ -8,7 +8,7 @@ use ratatui::layout::{Position as Cell, Rect};
 use crate::render::terminal::caps::ColorTier;
 use crate::render::terminal::compose::{Column, ComposeOptions, compose};
 use crate::render::terminal::lines::{NoFigures, Tag};
-use crate::render::terminal::model::{LinkId, LinkTarget, RenderedDoc};
+use crate::render::terminal::model::{Block, LinkId, LinkTarget, RenderedDoc};
 
 use super::actions::{Action, Chord, Lookup};
 use super::finder::{Choice, Finder, Kind};
@@ -711,11 +711,12 @@ impl App {
         let Some(LinkTarget::Anchor(anchor)) = doc.links.get(link) else {
             return Vec::new();
         };
-        let Some(block) = doc.anchors.get(anchor) else {
+        let note = doc.anchors.get(anchor).and_then(|at| doc.blocks.get(*at));
+        let Some(block) = note.filter(|block| !matches!(block, Block::Details { .. })) else {
             return Vec::new();
         };
         let note = RenderedDoc {
-            blocks: doc.blocks.get(*block).cloned().into_iter().collect(),
+            blocks: vec![block.clone()],
             ..RenderedDoc::default()
         };
         let options = ComposeOptions {

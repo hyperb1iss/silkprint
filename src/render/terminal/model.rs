@@ -208,8 +208,8 @@ pub enum Block {
     },
     Quote(Vec<Block>),
     /// Center-aligned content (from HTML `align="center"`, `<center>`, or an
-    /// inline `text-align:center` style). Each rendered line of the contained
-    /// blocks is horizontally centered within the available width.
+    /// inline `text-align:center` style). Made by [`Block::centered`], which
+    /// wraps blocks one at a time so each keeps its own place in the document.
     Center(Vec<Block>),
     List(ListBlock),
     Table(TableBlock),
@@ -263,6 +263,25 @@ pub struct OutlineItem {
     pub block_index: usize,
 }
 
+impl Block {
+    /// This block, centered. Folds and rules span the column either way.
+    #[must_use]
+    pub fn centered(self) -> Self {
+        match self {
+            Self::Center(_) | Self::Details { .. } | Self::Rule => self,
+            block => Self::Center(vec![block]),
+        }
+    }
+
+    /// The block itself, without centering around it.
+    pub fn uncentered(&self) -> &Self {
+        match self {
+            Self::Center(inner) if inner.len() == 1 => &inner[0],
+            block => block,
+        }
+    }
+}
+
 /// A fully-walked document, ready to render to ANSI (one-shot) or lay out for
 /// the TUI. Width-independent: no wrapping or screen coordinates here.
 #[derive(Debug, Clone, Default)]
@@ -272,7 +291,8 @@ pub struct RenderedDoc {
     pub links: Vec<LinkTarget>,
     /// 1-based source line where each block starts, parallel to `blocks`.
     pub source_lines: Vec<usize>,
-    /// Block index of each non-heading anchor (footnote definitions).
+    /// Block index of each anchor outside the outline: footnotes, and headings
+    /// inside folds.
     pub anchors: HashMap<String, usize>,
     pub title: Option<String>,
     pub origin: Option<DocumentOrigin>,

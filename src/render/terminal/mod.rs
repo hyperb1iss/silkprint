@@ -9,6 +9,7 @@ pub mod ansi;
 pub mod caps;
 pub mod compose;
 pub mod config;
+mod containers;
 pub mod glyphs;
 pub mod highlight;
 pub mod html;

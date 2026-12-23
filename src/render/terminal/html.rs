@@ -9,6 +9,8 @@
 //! styling attributes are ignored — content, links, and structure are what
 //! matter in a reader.
 
+use std::ops::Range;
+
 use ego_tree::NodeRef;
 use scraper::Html;
 use scraper::node::{Element, Node};
@@ -18,6 +20,13 @@ use crate::render::origin::DocumentOrigin;
 use super::model::{
     Align, Block, ItemMarker, LinkTarget, ListBlock, ListItem, Mods, Role, Span, TableBlock,
 };
+
+/// Elements nested deeper than this flatten to their text.
+const MAX_DEPTH: usize = 64;
+
+/// The HTML parser takes quadratic time on nested elements: 20,000 tables
+/// inside each other keep it busy for minutes. Nobody writes that by hand.
+const MAX_PARSED_DEPTH: usize = 512;
 
 /// Convert an HTML fragment into blocks, registering link targets.
 pub fn to_blocks(html: &str, links: &mut Vec<LinkTarget>) -> Vec<Block> {
@@ -49,6 +58,10 @@ fn build(
     origin: Option<&DocumentOrigin>,
     inline_only: bool,
 ) -> Vec<Block> {
+    if too_deep(html) {
+        let text = Span::body(collapse_whitespace(&without_tags(html)));
+        return vec![Block::Paragraph(vec![text])];
+    }
     let fragment = Html::parse_fragment(html);
     let mut builder = Builder {
         blocks: Vec::new(),
@@ -56,12 +69,105 @@ fn build(
         links,
         inline_only,
         origin,
+        depth: 0,
     };
     for child in fragment.tree.root().children() {
         builder.walk(child, Mods::default(), Role::Body, None);
     }
     builder.flush();
     builder.blocks
+}
+
+/// The tags in `html` as `(range, name, closes)`, skipping comments.
+pub(super) fn tags(html: &str) -> impl Iterator<Item = (Range<usize>, String, bool)> + '_ {
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        loop {
+            let start = from + html.get(from..)?.find('<')?;
+            let rest = &html[start..];
+            if rest.starts_with("<!--") {
+                from = start + rest.find("-->").map_or(rest.len(), |end| end + 3);
+                continue;
+            }
+            let end = start + tag_len(rest)?;
+            from = end;
+            let inner = &html[start + 1..end - 1];
+            let closes = inner.starts_with('/');
+            let name = inner
+                .trim_start_matches('/')
+                .split(|ch: char| ch == '/' || ch.is_whitespace())
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            return Some((start..end, name, closes));
+        }
+    })
+}
+
+/// Length of the tag `html` starts with. A `>` inside quotes doesn't end it.
+fn tag_len(html: &str) -> Option<usize> {
+    let mut quote = None;
+    for (at, ch) in html.char_indices() {
+        match (quote, ch) {
+            (None, '>') => return Some(at + 1),
+            (None, '"' | '\'') => quote = Some(ch),
+            (Some(open), _) if open == ch => quote = None,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn too_deep(html: &str) -> bool {
+    let mut depth = 0_usize;
+    tags(html).any(|(at, name, closes)| {
+        if closes {
+            depth = depth.saturating_sub(1);
+        } else if !html[at].ends_with("/>") && !closes_itself(&name) {
+            depth += 1;
+        }
+        depth > MAX_PARSED_DEPTH
+    })
+}
+
+/// Elements that have no closing tag, or commonly go without one.
+fn closes_itself(name: &str) -> bool {
+    matches!(
+        name,
+        "a" | "br"
+            | "col"
+            | "dd"
+            | "dt"
+            | "embed"
+            | "hr"
+            | "img"
+            | "input"
+            | "li"
+            | "link"
+            | "meta"
+            | "option"
+            | "p"
+            | "source"
+            | "tbody"
+            | "td"
+            | "tfoot"
+            | "th"
+            | "thead"
+            | "tr"
+            | "track"
+            | "wbr"
+    )
+}
+
+fn without_tags(html: &str) -> String {
+    let mut text = String::new();
+    let mut from = 0;
+    for (at, _, _) in tags(html) {
+        text.push_str(&html[from..at.start]);
+        from = at.end;
+    }
+    text.push_str(&html[from..]);
+    text
 }
 
 struct Builder<'a> {
@@ -72,9 +178,22 @@ struct Builder<'a> {
     /// images stay text placeholders instead of being promoted to image blocks.
     inline_only: bool,
     origin: Option<&'a DocumentOrigin>,
+    depth: usize,
 }
 
 impl Builder<'_> {
+    /// A builder for content that ends up inside one of this one's blocks.
+    fn nested(&mut self, inline_only: bool) -> Builder<'_> {
+        Builder {
+            blocks: Vec::new(),
+            inline: Vec::new(),
+            links: self.links,
+            inline_only,
+            origin: self.origin,
+            depth: self.depth,
+        }
+    }
+
     fn flush(&mut self) {
         if self.inline.is_empty() {
             return;
@@ -109,6 +228,23 @@ impl Builder<'_> {
     }
 
     fn walk(&mut self, node: NodeRef<'_, Node>, mods: Mods, role: Role, link: Option<usize>) {
+        if self.depth >= MAX_DEPTH {
+            let text = node.descendants().filter_map(|node| node.value().as_text());
+            let text = collapse_whitespace(&text.map(|text| &**text).collect::<String>());
+            self.inline.push(Span {
+                text,
+                role,
+                mods,
+                link,
+            });
+            return;
+        }
+        self.depth += 1;
+        self.visit(node, mods, role, link);
+        self.depth -= 1;
+    }
+
+    fn visit(&mut self, node: NodeRef<'_, Node>, mods: Mods, role: Role, link: Option<usize>) {
         match node.value() {
             Node::Text(text) => {
                 let collapsed = collapse_whitespace(text);
@@ -183,13 +319,7 @@ impl Builder<'_> {
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
                 self.flush();
                 let level = el.name()[1..].parse::<u8>().unwrap_or(1);
-                let mut sub = Builder {
-                    blocks: Vec::new(),
-                    inline: Vec::new(),
-                    links: self.links,
-                    inline_only: self.inline_only,
-                    origin: self.origin,
-                };
+                let mut sub = self.nested(self.inline_only);
                 sub.children(node, mods, Role::Heading(level), link);
                 let spans = sub.inline;
                 let anchor = slug(&spans_text(&spans));
@@ -198,11 +328,11 @@ impl Builder<'_> {
                     spans,
                     anchor,
                 };
-                if is_centered(el) {
-                    self.blocks.push(Block::Center(vec![heading]));
+                self.blocks.push(if is_centered(el) {
+                    heading.centered()
                 } else {
-                    self.blocks.push(heading);
-                }
+                    heading
+                });
             }
             "hr" => {
                 self.flush();
@@ -222,49 +352,22 @@ impl Builder<'_> {
             }
             "blockquote" => {
                 self.flush();
-                let mut sub = Builder {
-                    blocks: Vec::new(),
-                    inline: Vec::new(),
-                    links: self.links,
-                    inline_only: self.inline_only,
-                    origin: self.origin,
-                };
+                let mut sub = self.nested(self.inline_only);
                 sub.children(node, mods, Role::Quote, link);
                 sub.flush();
-                self.blocks.push(Block::Quote(sub.blocks));
+                let blocks = sub.blocks;
+                self.blocks.push(Block::Quote(blocks));
             }
             // Block containers: flush surrounding inline, recurse, flush again.
             "p" | "div" | "section" | "article" | "header" | "footer" | "main" | "center"
             | "figure" | "figcaption" | "nav" | "summary" | "aside" => {
                 self.flush();
                 if el.name() == "center" || is_centered(el) {
-                    let mut sub = Builder {
-                        blocks: Vec::new(),
-                        inline: Vec::new(),
-                        links: self.links,
-                        inline_only: self.inline_only,
-                        origin: self.origin,
-                    };
+                    let mut sub = self.nested(self.inline_only);
                     sub.children(node, mods, role, link);
                     sub.flush();
-                    // Hoist block-level images out of the centered wrapper so they
-                    // get a real image band (reserve_bands only scans top-level
-                    // blocks); keep contiguous non-image content centered, in order.
-                    let mut centered: Vec<Block> = Vec::new();
-                    for block in sub.blocks {
-                        if matches!(block, Block::Image { .. }) {
-                            if !centered.is_empty() {
-                                self.blocks
-                                    .push(Block::Center(std::mem::take(&mut centered)));
-                            }
-                            self.blocks.push(block);
-                        } else {
-                            centered.push(block);
-                        }
-                    }
-                    if !centered.is_empty() {
-                        self.blocks.push(Block::Center(centered));
-                    }
+                    let blocks = sub.blocks;
+                    self.blocks.extend(blocks.into_iter().map(Block::centered));
                 } else {
                     self.children(node, mods, role, link);
                     self.flush();
@@ -284,13 +387,7 @@ impl Builder<'_> {
 
         for child in node.children() {
             let is_summary = matches!(child.value(), Node::Element(el) if el.name() == "summary");
-            let mut sub = Builder {
-                blocks: Vec::new(),
-                inline: Vec::new(),
-                links: self.links,
-                inline_only: false,
-                origin: self.origin,
-            };
+            let mut sub = self.nested(false);
             if is_summary && summary.is_empty() {
                 sub.children(child, Mods::default(), Role::Body, None);
                 summary = sub.inline;
@@ -318,13 +415,7 @@ impl Builder<'_> {
             if el.name() != "li" {
                 continue;
             }
-            let mut sub = Builder {
-                blocks: Vec::new(),
-                inline: Vec::new(),
-                links: self.links,
-                inline_only: self.inline_only,
-                origin: self.origin,
-            };
+            let mut sub = self.nested(self.inline_only);
             sub.children(li, Mods::default(), Role::Body, None);
             sub.flush();
             if sub.blocks.is_empty() {
@@ -372,13 +463,7 @@ impl Builder<'_> {
                     "td" => {}
                     _ => continue,
                 }
-                let mut sub = Builder {
-                    blocks: Vec::new(),
-                    inline: Vec::new(),
-                    links: self.links,
-                    inline_only: true,
-                    origin: self.origin,
-                };
+                let mut sub = self.nested(true);
                 sub.children(cell, Mods::default(), Role::Body, None);
                 cells.push(sub.inline);
             }
@@ -424,6 +509,15 @@ pub(super) fn is_raster_src(src: &str) -> bool {
 
 /// Whether an element requests center alignment via `align="center"` or an
 /// inline `text-align: center` style. (`<center>` is handled by tag name.)
+/// Whether an opening tag on its own asks for centering.
+pub(super) fn opens_centered(tag: &str) -> bool {
+    Html::parse_fragment(tag)
+        .tree
+        .nodes()
+        .filter_map(|node| node.value().as_element())
+        .any(|el| el.name() == "center" || is_centered(el))
+}
+
 fn is_centered(el: &Element) -> bool {
     if el
         .attr("align")
@@ -485,17 +579,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn raster_image_in_centered_div_is_hoisted_to_block() {
+    fn a_picture_in_a_centered_div_is_a_centered_picture() {
         let mut links = Vec::new();
         let blocks = to_blocks(
             r#"<div align="center"><img src="logo.png" alt="Logo"><p>A <a href="https://x.io">link</a> here</p></div>"#,
             &mut links,
         );
-        // The raster image is hoisted out of the Center wrapper so it can band;
-        // the remaining text stays centered.
         assert!(
-            matches!(blocks.first(), Some(Block::Image { alt, .. }) if alt == "Logo"),
-            "logo.png should become a top-level image block: {blocks:?}"
+            matches!(&blocks[0], Block::Center(inner) if matches!(&inner[0], Block::Image { alt, .. } if alt == "Logo")),
+            "{blocks:?}"
         );
         let centered_text: String = blocks
             .iter()
@@ -641,5 +733,17 @@ mod tests {
                 .any(|b| matches!(b, Block::Heading { level: 2, .. }))
         );
         assert!(blocks.iter().any(|b| matches!(b, Block::List(_))));
+    }
+
+    #[test]
+    fn absurd_nesting_keeps_the_text_and_the_stack() {
+        for (open, count) in [("<b>", 400), ("<b>", 50_000), ("<table><tr><td>", 20_000)] {
+            let blocks = to_blocks(&format!("{}deep", open.repeat(count)), &mut Vec::new());
+            let shown = format!("{blocks:?}");
+            assert!(shown.contains("deep"), "{open} {count}");
+        }
+        let list = "<li>item".repeat(2000);
+        let blocks = to_blocks(&format!("<ul>{list}</ul>"), &mut Vec::new());
+        assert!(matches!(&blocks[0], Block::List(list) if list.items.len() == 2000));
     }
 }

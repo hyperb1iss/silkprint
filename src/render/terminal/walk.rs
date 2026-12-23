@@ -14,6 +14,7 @@ use crate::render::origin::DocumentOrigin;
 use crate::render::semantics::{code_fence_language, wikilink_target};
 use crate::warnings::{SilkprintWarning, WarningCollector};
 
+use super::containers::Containers;
 use super::highlight::plain_block;
 use super::model::{
     AlertKind, Align, Block, DescriptionItem, ItemMarker, LinkTarget, ListBlock, ListItem, Mods,
@@ -38,29 +39,29 @@ pub fn walk_with_origin<'a>(
         footnote_order: Vec::new(),
         doc: RenderedDoc::default(),
         origin,
+        depth: 0,
         _marker: std::marker::PhantomData,
     };
 
-    let mut blocks = Vec::new();
-    let mut source_lines = Vec::new();
-    for child in root.children() {
-        let line = child.data.borrow().sourcepos.start.line;
-        walker.block_node(child, &mut blocks);
-        source_lines.resize(blocks.len(), line);
-    }
+    let (mut source_lines, mut blocks): (Vec<usize>, Vec<Block>) =
+        walker.siblings(root).into_iter().unzip();
     let end = source_lines.last().copied().unwrap_or(1);
     walker.append_footnotes(&mut blocks);
     source_lines.resize(blocks.len(), end);
 
     let mut doc = walker.doc;
-    dedupe_anchors(&mut blocks);
+    dedupe_anchors(&mut blocks, &mut HashMap::new());
     doc.source_lines = source_lines;
     doc.title = first_heading_text(&blocks);
     doc.outline = build_outline(&blocks);
+    anchor_folded_headings(&blocks, &mut doc.anchors);
     doc.blocks = blocks;
     doc.origin = origin.cloned();
     doc
 }
+
+/// Blocks and inlines nested deeper than this flatten to their text.
+const MAX_DEPTH: usize = 64;
 
 struct Walker<'a, 'w> {
     warnings: &'w mut WarningCollector,
@@ -68,6 +69,7 @@ struct Walker<'a, 'w> {
     footnote_order: Vec<String>,
     doc: RenderedDoc,
     origin: Option<&'w DocumentOrigin>,
+    depth: usize,
     _marker: std::marker::PhantomData<&'a ()>,
 }
 
@@ -75,11 +77,40 @@ impl<'a> Walker<'a, '_> {
     // ─── Block level ─────────────────────────────────────────────
 
     fn block_children(&mut self, node: &'a AstNode<'a>) -> Vec<Block> {
-        let mut out = Vec::new();
-        for child in node.children() {
-            self.block_node(child, &mut out);
+        self.siblings(node)
+            .into_iter()
+            .map(|(_, block)| block)
+            .collect()
+    }
+
+    /// The blocks under `node`, each with the source line it starts on.
+    fn siblings(&mut self, node: &'a AstNode<'a>) -> Vec<(usize, Block)> {
+        if self.depth >= MAX_DEPTH {
+            let mut text = String::new();
+            collect_text(node, &mut text);
+            let line = node.data.borrow().sourcepos.start.line;
+            return vec![(line, Block::Paragraph(vec![Span::body(text)]))];
         }
-        out
+        self.depth += 1;
+        let mut out = Containers::default();
+        for child in node.children() {
+            let data = child.data.borrow();
+            let line = data.sourcepos.start.line;
+            if let NodeValue::HtmlBlock(html) = &data.value {
+                out.html(line, &html.literal, |fragment| self.html_blocks(fragment));
+            } else {
+                drop(data);
+                let mut blocks = Vec::new();
+                self.block_node(child, &mut blocks);
+                out.markdown(line, blocks);
+            }
+        }
+        self.depth -= 1;
+        out.finish()
+    }
+
+    fn html_blocks(&mut self, html: &str) -> Vec<Block> {
+        super::html::to_blocks_with_origin(html, &mut self.doc.links, self.origin)
     }
 
     fn block_node(&mut self, node: &'a AstNode<'a>, out: &mut Vec<Block>) {
@@ -158,13 +189,7 @@ impl<'a> Walker<'a, '_> {
                 display: m.display_math,
             }),
 
-            NodeValue::HtmlBlock(html) => {
-                out.extend(super::html::to_blocks_with_origin(
-                    &html.literal,
-                    &mut self.doc.links,
-                    self.origin,
-                ));
-            }
+            NodeValue::HtmlBlock(html) => out.extend(self.html_blocks(&html.literal)),
 
             // Anything else at block position is treated as inline content.
             _ => {
@@ -201,11 +226,7 @@ impl<'a> Walker<'a, '_> {
 
         // Nothing but tags, such as `<a href="..."><img src="..."></a>`.
         if let Some(html) = only_html(&children) {
-            out.extend(super::html::to_blocks_with_origin(
-                &html,
-                &mut self.doc.links,
-                self.origin,
-            ));
+            out.extend(self.html_blocks(&html));
             return;
         }
 
@@ -503,9 +524,22 @@ impl<'a> Walker<'a, '_> {
         link: Option<usize>,
         out: &mut Vec<Span>,
     ) {
+        if self.depth >= MAX_DEPTH {
+            let mut text = String::new();
+            collect_text(node, &mut text);
+            out.push(Span {
+                text,
+                role,
+                mods,
+                link,
+            });
+            return;
+        }
+        self.depth += 1;
         for child in node.children() {
             self.inline_node(child, role, mods, link, out);
         }
+        self.depth -= 1;
     }
 
     // ─── Footnotes ───────────────────────────────────────────────
@@ -565,6 +599,7 @@ fn collect_footnotes<'a>(
             footnote_order: Vec::new(),
             doc: RenderedDoc::default(),
             origin,
+            depth: 0,
             _marker: std::marker::PhantomData,
         };
         let blocks = sub.block_children(node);
@@ -599,7 +634,7 @@ fn script(text: &str, up: bool) -> String {
 }
 
 fn first_heading_text(blocks: &[Block]) -> Option<String> {
-    blocks.iter().find_map(|b| match b {
+    blocks.iter().find_map(|b| match b.uncentered() {
         Block::Heading {
             level: 1, spans, ..
         } => Some(spans_to_text(spans)),
@@ -609,15 +644,40 @@ fn first_heading_text(blocks: &[Block]) -> Option<String> {
 
 /// Repeated headings get `-1`, `-2` suffixes, matching GitHub, so every
 /// outline entry has its own anchor.
-fn dedupe_anchors(blocks: &mut [Block]) {
-    let mut seen: HashMap<String, usize> = HashMap::new();
+fn dedupe_anchors(blocks: &mut [Block], seen: &mut HashMap<String, usize>) {
     for block in blocks {
-        if let Block::Heading { anchor, .. } = block {
-            let count = seen.entry(anchor.clone()).or_default();
-            if *count > 0 {
-                *anchor = format!("{anchor}-{count}");
+        match block {
+            Block::Heading { anchor, .. } => {
+                let count = seen.entry(anchor.clone()).or_default();
+                if *count > 0 {
+                    *anchor = format!("{anchor}-{count}");
+                }
+                *count += 1;
             }
-            *count += 1;
+            Block::Center(inner) | Block::Details { body: inner, .. } => {
+                dedupe_anchors(inner, seen);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Links to a heading inside a fold lead to the fold, which opens on arrival.
+fn anchor_folded_headings(blocks: &[Block], anchors: &mut HashMap<String, usize>) {
+    fn collect(blocks: &[Block], at: usize, anchors: &mut HashMap<String, usize>) {
+        for block in blocks {
+            match block.uncentered() {
+                Block::Heading { anchor, .. } => {
+                    anchors.insert(anchor.clone(), at);
+                }
+                Block::Details { body, .. } => collect(body, at, anchors),
+                _ => {}
+            }
+        }
+    }
+    for (at, block) in blocks.iter().enumerate() {
+        if let Block::Details { body, .. } = block {
+            collect(body, at, anchors);
         }
     }
 }
@@ -626,7 +686,7 @@ fn build_outline(blocks: &[Block]) -> Vec<OutlineItem> {
     blocks
         .iter()
         .enumerate()
-        .filter_map(|(idx, b)| match b {
+        .filter_map(|(idx, b)| match b.uncentered() {
             Block::Heading {
                 level,
                 spans,
@@ -642,7 +702,7 @@ fn build_outline(blocks: &[Block]) -> Vec<OutlineItem> {
         .collect()
 }
 
-fn spans_to_text(spans: &[Span]) -> String {
+pub(super) fn spans_to_text(spans: &[Span]) -> String {
     spans.iter().map(|s| s.text.as_str()).collect()
 }
 
