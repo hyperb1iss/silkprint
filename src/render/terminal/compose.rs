@@ -10,13 +10,13 @@ use crate::theme::ResolvedTheme;
 
 use super::caps::{ColorTier, GlyphTier};
 use super::glyphs::Glyphs;
-use super::layout::{display_width, sanitize, spans_width, split_wide, wrap};
+use super::layout::{display_width, sanitize, spans_width, split_wide, truncate, wrap};
 use super::lines::{Figure, FigureSizes, FigureSource, LaidOut, Line, NoFigures, Run, Tag};
 use super::model::{
     AlertKind, Block, DescriptionItem, ItemMarker, ListItem, Mods, RenderedDoc, Rgb, Role, Span,
     TableBlock,
 };
-use super::palette::{Palette, mix};
+use super::palette::{Palette, mix, readable};
 use super::style::{ContentStyleResolver, Style};
 
 /// Default reading measure in columns. Past roughly this many the eye loses
@@ -382,10 +382,13 @@ impl Composer<'_> {
 
     fn code(&mut self, lang: Option<&str>, lines: &[Vec<Span>], width: usize) -> Vec<Line> {
         let source = plain_source(lines);
-        if lang == Some("mermaid")
-            && let Some(figure) = self.figure(FigureSource::Mermaid(source.clone()), width)
-        {
-            return figure;
+        let mut problem = None;
+        if lang == Some("mermaid") {
+            let diagram = FigureSource::Mermaid(source.clone());
+            problem = self.options.figures.problem(&diagram).map(sanitize);
+            if let Some(figure) = self.figure(diagram, width) {
+                return figure;
+            }
         }
         let width = width.min(self.options.measure.max(MIN_WIDTH));
         let id = self.out.codes.len();
@@ -407,6 +410,15 @@ impl Composer<'_> {
         };
         for line in &mut out {
             line.tag = Tag::Code { id };
+        }
+        if let Some(problem) = problem {
+            let note = truncate(
+                &format!("can't draw this: {problem}"),
+                width,
+                self.glyphs().ellipsis(),
+            );
+            let color = readable(self.palette.alert(AlertKind::Caution), self.palette.page);
+            out.push(Line::of(vec![Run::decor(note, fg(color))]));
         }
         out
     }

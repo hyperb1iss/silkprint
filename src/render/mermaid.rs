@@ -12,6 +12,7 @@ use mermaid_wasm as mermaid_rs_renderer;
 use mermaid_rs_renderer::{compute_layout, parse_mermaid, render_svg};
 
 use crate::theme::ResolvedTheme;
+use crate::theme::contrast::{contrast_ratio, distinct, mix};
 use crate::warnings::{SilkprintWarning, WarningCollector};
 
 /// Virtual path prefix for mermaid SVGs served through the Typst World.
@@ -88,85 +89,104 @@ fn render(source: &str, options: &mermaid_rs_renderer::RenderOptions) -> Result<
     Ok(svg.into_bytes())
 }
 
-/// Build mermaid `RenderOptions` from the `SilkPrint` theme.
+/// Dress a diagram in the document's theme.
 ///
-/// Maps theme colors to mermaid's node fill, stroke, text, and line colors
-/// so diagrams match the document's visual identity.
+/// Shapes get an accent outline over a tint of the same color, notes and
+/// activations the second accent, and everything structural a step between
+/// page and text. Code block colors would be the obvious source, but those
+/// are meant to recede, and a diagram drawn with them all but disappears.
 fn build_render_options(theme: &ResolvedTheme) -> mermaid_rs_renderer::RenderOptions {
     let t = &theme.tokens;
+    let or = |value: &str, default: &str| {
+        let value = if value.is_empty() { default } else { value };
+        value.to_string()
+    };
+    let page = or(&t.page.background, "#ffffff");
+    let text = or(&t.text.color, "#1a1a2e");
+    let mut accents: Vec<&String> = Vec::new();
+    for color in [
+        &t.links.color,
+        &t.headings.color,
+        &t.alerts.tip_color,
+        &t.alerts.warning_color,
+        &t.alerts.important_color,
+        &t.alerts.caution_color,
+        &t.alerts.note_color,
+        &text,
+    ] {
+        let visible = contrast_ratio(color, &page).is_some_and(|ratio| ratio >= 3.0);
+        if visible && accents.iter().all(|taken| distinct(taken, color)) {
+            accents.push(color);
+        }
+    }
+    let count = accents.len().max(1);
+    let accent = |i: usize| accents.get(i % count).copied().unwrap_or(&text);
+    let tint = |color: &str, amount: f64| mix(&page, color, amount);
+    // A tint that text goes on, backed off until the text reads. Some themes
+    // set body text too softly to reach AA even on the bare page.
+    let legible = 4.5_f64.min(contrast_ratio(&text, &page).unwrap_or(4.5) * 0.8);
+    let fill = |color: &str, amount: f64| {
+        (0..10)
+            .map(|step| tint(color, amount * 0.85_f64.powi(step)))
+            .find(|fill| contrast_ratio(&text, fill).is_some_and(|ratio| ratio >= legible))
+            .unwrap_or_else(|| page.clone())
+    };
+    let (first, second) = (accent(0).clone(), accent(1).clone());
 
     let mut opts = mermaid_rs_renderer::RenderOptions::modern();
-
-    // Map SilkPrint colors → mermaid theme fields
-    let bg = if t.page.background.is_empty() {
-        "#ffffff"
-    } else {
-        &t.page.background
-    };
-    let node_fill = if t.code_block.background.is_empty() {
-        "#f4f4f8"
-    } else {
-        &t.code_block.background
-    };
-    let border = if t.code_block.border_color.is_empty() {
-        "#c8c8d4"
-    } else {
-        &t.code_block.border_color
-    };
-    let text_color = if t.text.color.is_empty() {
-        "#1a1a2e"
-    } else {
-        &t.text.color
-    };
-    let accent = if t.headings.color.is_empty() {
-        &t.text.color
-    } else {
-        &t.headings.color
-    };
-    let line_color = if t.table.header_border_color.is_empty() {
-        border
-    } else {
-        &t.table.header_border_color
-    };
+    let m = &mut opts.theme;
 
     // Labels are short and small, which suits the heading face better than a
     // text serif. The name needs quotes: CSS doesn't allow a bare word to
     // start with a digit, so an unquoted "Source Serif 4" is no font at all.
-    let font = if t.fonts.heading.is_empty() {
+    m.font_family = if t.fonts.heading.is_empty() {
         "Inter, sans-serif".to_string()
     } else {
         format!("'{}', sans-serif", t.fonts.heading.replace(['\'', '"'], ""))
     };
+    m.font_size = LABEL_PX;
 
-    opts.theme.background = bg.to_string();
-    opts.theme.primary_color = node_fill.to_string();
-    opts.theme.primary_text_color = text_color.to_string();
-    opts.theme.primary_border_color = border.to_string();
-    opts.theme.line_color = line_color.to_string();
-    opts.theme.text_color = text_color.to_string();
-    opts.theme.secondary_color = bg.to_string();
-    opts.theme.tertiary_color = node_fill.to_string();
-    opts.theme.edge_label_background = bg.to_string();
-    opts.theme.cluster_background = node_fill.to_string();
-    opts.theme.cluster_border = border.to_string();
-    opts.theme.font_family = font;
-    opts.theme.font_size = LABEL_PX;
+    m.background.clone_from(&page);
+    m.text_color.clone_from(&text);
+    m.primary_text_color.clone_from(&text);
+    m.primary_color = fill(&first, 0.1);
+    m.primary_border_color.clone_from(&first);
+    m.secondary_color = fill(&second, 0.12);
+    m.tertiary_color = tint(&text, 0.05);
+    m.line_color = tint(&text, 0.65);
+    m.edge_label_background.clone_from(&page);
+    m.cluster_background = tint(&text, 0.035);
+    m.cluster_border = tint(&text, 0.25);
 
-    // Sequence diagram colors
-    opts.theme.sequence_actor_fill = node_fill.to_string();
-    opts.theme.sequence_actor_border = border.to_string();
-    opts.theme.sequence_note_fill = node_fill.to_string();
-    opts.theme.sequence_note_border = border.to_string();
-    opts.theme.sequence_activation_fill = node_fill.to_string();
-    opts.theme.sequence_activation_border.clone_from(accent);
+    m.sequence_actor_fill = fill(&first, 0.1);
+    m.sequence_actor_border.clone_from(&first);
+    m.sequence_actor_line = tint(&text, 0.25);
+    m.sequence_note_fill = fill(&second, 0.12);
+    m.sequence_note_border.clone_from(&second);
+    m.sequence_activation_fill = tint(&second, 0.3);
+    m.sequence_activation_border.clone_from(&second);
 
-    tracing::debug!(
-        background = bg,
-        node_fill,
-        text = text_color,
-        accent,
-        "built mermaid theme from SilkPrint tokens"
-    );
+    m.git_colors = std::array::from_fn(|i| accent(i).clone());
+    m.git_inv_colors = std::array::from_fn(|_| page.clone());
+    m.git_branch_label_colors = std::array::from_fn(|_| page.clone());
+    m.git_commit_label_color.clone_from(&text);
+    m.git_commit_label_background = tint(&text, 0.08);
+    m.git_tag_label_color.clone_from(&text);
+    m.git_tag_label_background = fill(&second, 0.12);
+    m.git_tag_label_border.clone_from(&second);
+
+    // Paler each time around, so slices differ even in a one-color theme.
+    let strength = |i: usize| [0.4, 0.22, 0.1][(i / count).min(2)];
+    m.pie_colors = std::array::from_fn(|i| fill(accent(i), strength(i)));
+    m.pie_opacity = 1.0;
+    m.pie_title_text_color.clone_from(&text);
+    m.pie_title_text_size = LABEL_PX * 1.25;
+    m.pie_section_text_color.clone_from(&text);
+    m.pie_section_text_size = LABEL_PX;
+    m.pie_legend_text_color.clone_from(&text);
+    m.pie_legend_text_size = LABEL_PX;
+    m.pie_stroke_color.clone_from(&page);
+    m.pie_outer_stroke_color.clone_from(&page);
 
     opts
 }
@@ -186,6 +206,34 @@ mod tests {
             "classDiagram\n  Shape <|-- Circle\n  <<interface>> Shape\n",
         ] {
             assert!(render_source(source).is_ok(), "should render: {source}");
+        }
+    }
+
+    #[test]
+    fn diagrams_stand_out_from_the_page_in_every_theme() {
+        for info in crate::theme::builtin::list_themes() {
+            let source = crate::ThemeSource::BuiltIn(info.name.to_string());
+            let theme = crate::theme::load_theme(&source, &mut WarningCollector::new());
+            let m = build_render_options(&theme.expect("theme")).theme;
+            let on_page = |color: &str| contrast_ratio(color, &m.background).expect("hex");
+            let outlines = [&m.primary_border_color, &m.sequence_note_border];
+            for color in outlines.into_iter().chain([&m.line_color]) {
+                let contrast = on_page(color);
+                assert!(contrast >= 2.5, "{}: {color} at {contrast:.1}", info.name);
+            }
+            let legible = 4.5_f64.min(on_page(&m.text_color) * 0.8);
+            assert!(m.pie_colors[..3].windows(2).all(|pair| pair[0] != pair[1]));
+            for fill in [&m.primary_color, &m.sequence_note_fill]
+                .into_iter()
+                .chain(&m.pie_colors)
+            {
+                let contrast = contrast_ratio(&m.text_color, fill).expect("hex");
+                assert!(
+                    contrast >= legible,
+                    "{}: text on {fill} at {contrast:.1}",
+                    info.name
+                );
+            }
         }
     }
 

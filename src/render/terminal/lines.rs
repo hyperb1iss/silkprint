@@ -169,6 +169,11 @@ pub struct Figure {
 /// and the composer falls back to text.
 pub trait FigureSizes {
     fn cells(&self, source: &FigureSource, max_cols: usize) -> Option<(u16, u16)>;
+
+    /// Why a figure can't be drawn, if someone could fix that.
+    fn problem(&self, _source: &FigureSource) -> Option<&str> {
+        None
+    }
 }
 
 /// No graphics: every figure falls back to text.

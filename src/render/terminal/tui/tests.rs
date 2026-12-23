@@ -1005,6 +1005,18 @@ fn titles_reserve_their_rows_and_keep_their_text() {
 }
 
 #[test]
+fn a_diagram_that_cannot_be_drawn_says_why() {
+    let body = "```mermaid\nflowchart LR\n  A -->\n```\n";
+    let mut reader = Reader::with(opened(body), settings(), Some(kitty()));
+    reader.wait_until("the reason", |reader| {
+        reader
+            .screen()
+            .contains("can't draw this: invalid flowchart")
+    });
+    assert!(reader.screen().contains("A -->"), "the source stays");
+}
+
+#[test]
 fn titles_with_links_or_on_a_tinted_background_stay_text() {
     let body = "# See [docs](https://example.com)\n\n> [!NOTE]\n> # Inside\n";
     let reader = Reader::with(opened(body), settings(), Some(kitty()));

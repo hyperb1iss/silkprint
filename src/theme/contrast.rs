@@ -5,14 +5,7 @@ use crate::warnings::SilkprintWarning;
 /// Input: hex color string (e.g., "#1a1a2e").
 /// Output: luminance value between 0.0 (black) and 1.0 (white).
 pub fn relative_luminance(hex: &str) -> Option<f64> {
-    let hex = hex.trim_start_matches('#');
-    if hex.len() != 6 {
-        return None;
-    }
-
-    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    let [r, g, b] = channels(hex)?;
 
     let to_linear = |c: u8| -> f64 {
         let s = f64::from(c) / 255.0;
@@ -39,6 +32,43 @@ pub fn contrast_ratio(fg_hex: &str, bg_hex: &str) -> Option<f64> {
 
     let (lighter, darker) = if l1 > l2 { (l1, l2) } else { (l2, l1) };
     Some((lighter + 0.05) / (darker + 0.05))
+}
+
+fn channels(hex: &str) -> Option<[u8; 3]> {
+    let hex = hex.trim_start_matches('#');
+    if hex.len() != 6 || !hex.is_ascii() {
+        return None;
+    }
+    let at = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    Some([at(0)?, at(2)?, at(4)?])
+}
+
+/// `from` with `amount` (0 to 1) of `to` stirred in. Returns `from` unchanged
+/// if either isn't a six-digit hex color.
+pub fn mix(from: &str, to: &str, amount: f64) -> String {
+    let (Some(a), Some(b)) = (channels(from), channels(to)) else {
+        return from.to_string();
+    };
+    // A weighted average of two bytes is a byte.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::as_conversions
+    )]
+    let blend = |i: usize| {
+        let (a, b) = (f64::from(a[i]), f64::from(b[i]));
+        (b - a).mul_add(amount.clamp(0.0, 1.0), a).round() as u8
+    };
+    format!("#{:02x}{:02x}{:02x}", blend(0), blend(1), blend(2))
+}
+
+/// Whether two colors read as different at a glance.
+pub fn distinct(a: &str, b: &str) -> bool {
+    let (Some(a), Some(b)) = (channels(a), channels(b)) else {
+        return a != b;
+    };
+    let apart = a.iter().zip(b).map(|(a, b)| u32::from(a.abs_diff(b)));
+    apart.sum::<u32>() > 60
 }
 
 /// Check a foreground/background pair and emit a warning if contrast is insufficient.

@@ -85,27 +85,29 @@ impl FigureContext {
         hasher.finish()
     }
 
-    fn load(&self, source: &FigureSource) -> Option<DynamicImage> {
-        match source {
-            FigureSource::Image(src) => load_image(src, self),
+    /// Pixels, or why there are none if that's worth telling the reader.
+    fn load(&self, source: &FigureSource) -> Result<DynamicImage, Option<String>> {
+        let image = match source {
             FigureSource::Mermaid(source) => {
-                mermaid_image(source, &self.theme, self.page, self.cell)
+                return mermaid_image(source, &self.theme, self.page, self.cell).map_err(Some);
             }
+            FigureSource::Image(src) => load_image(src, self),
             FigureSource::Math(source) => {
                 math_image(source, &self.theme, &self.font_dirs, self.page, self.cell)
             }
             FigureSource::Heading { level, text, width } => {
-                let title = set_title(text, *level, *width, &self.theme, self.cell)?;
                 let ink = Palette::new(&self.theme).heading(*level);
-                title_image(&title, &self.theme, self.cell, self.page, ink)
+                set_title(text, *level, *width, &self.theme, self.cell)
+                    .and_then(|title| title_image(&title, &self.theme, self.cell, self.page, ink))
             }
-        }
+        };
+        image.ok_or(None)
     }
 }
 
 enum Pixels {
     Loading,
-    Failed,
+    Failed(Option<String>),
     Ready {
         image: Arc<DynamicImage>,
         used: u64,
@@ -120,7 +122,7 @@ enum Job {
 }
 
 enum Done {
-    Loaded(FigureKey, Option<DynamicImage>, bool),
+    Loaded(FigureKey, Result<DynamicImage, Option<String>>, bool),
     Encoded(Slot, Option<SlicedProtocol>),
 }
 
@@ -297,13 +299,16 @@ impl FigureStore {
         match done {
             Done::Loaded(key, image, keep) => {
                 // Layout already knows how large titles are.
-                progress.layout |= keep && image.is_some();
-                progress.paint |= image.is_some();
-                let pixels = image.map_or(Pixels::Failed, |image| Pixels::Ready {
-                    image: Arc::new(image),
-                    used: self.tick,
-                    keep,
-                });
+                progress.layout |= keep && !matches!(image, Err(None));
+                progress.paint |= image.is_ok();
+                let pixels = match image {
+                    Ok(image) => Pixels::Ready {
+                        image: Arc::new(image),
+                        used: self.tick,
+                        keep,
+                    },
+                    Err(reason) => Pixels::Failed(reason),
+                };
                 self.pixels.insert(key, pixels);
             }
             Done::Encoded(slot, protocol) => {
@@ -460,6 +465,13 @@ impl FigureSizes for Sizes<'_> {
             }
         }
     }
+
+    fn problem(&self, source: &FigureSource) -> Option<&str> {
+        match self.store.pixels.get(&self.context.key(source)) {
+            Some(Pixels::Failed(reason)) => reason.as_deref(),
+            _ => None,
+        }
+    }
 }
 
 /// Cells and pixels a figure takes: natural size, shrunk to fit, never blown up.
@@ -525,7 +537,7 @@ fn run(picker: &Picker, job: Job) -> Done {
         Job::Load(key, source, context) => {
             let image = catch_unwind(AssertUnwindSafe(|| context.load(&source)));
             let keep = !matches!(source, FigureSource::Heading { .. });
-            Done::Loaded(key, image.ok().flatten(), keep)
+            Done::Loaded(key, image.unwrap_or(Err(None)), keep)
         }
         Job::Encode(slot, image) => {
             let protocol = catch_unwind(AssertUnwindSafe(|| encode(picker, slot, &image)));
@@ -735,7 +747,7 @@ mod tests {
 
         let sizes = store.sizes(&context, 40);
         assert_eq!(sizes.cells(&source, 80), None);
-        assert!(sizes.into_missing().is_empty());
+        assert_eq!(sizes.into_missing().len(), 0);
     }
 
     #[test]

@@ -46,23 +46,23 @@ pub(super) const SVG_LIMITS: RasterLimits = RasterLimits {
     max_dim: 4000.0,
 };
 
-/// Render a mermaid source to a rasterized image, or `None` on failure.
+/// Render a mermaid source to a rasterized image, or say what's wrong with it.
 pub(super) fn mermaid_image(
     source: &str,
     theme: &ResolvedTheme,
     bg: Rgb,
     cell: (u32, u32),
-) -> Option<DynamicImage> {
+) -> Result<DynamicImage, String> {
     if source.len() > MAX_MERMAID_BYTES {
-        return None;
+        return Err("it is too large".to_string());
     }
-    let svg = crate::render::mermaid::render_one(source, theme).ok()?;
+    let svg = crate::render::mermaid::render_one(source, theme)?;
     // Labels come out the size of the terminal's text.
     let limits = RasterLimits {
         scale: text_px(cell) / crate::render::mermaid::LABEL_PX,
         ..SVG_LIMITS
     };
-    raster_svg(&svg, bg, limits)
+    raster_svg(&svg, bg, limits).ok_or_else(|| "its drawing is not valid".to_string())
 }
 
 /// Font size, in pixels, that sits level with the terminal's own text: about
