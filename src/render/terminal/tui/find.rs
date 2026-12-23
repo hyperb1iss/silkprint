@@ -1,7 +1,5 @@
 //! Search within a laid-out document.
 
-use unicode_width::UnicodeWidthChar;
-
 use crate::render::terminal::lines::Line;
 
 /// A stretch of cells on one line: `start..end` in display columns.
@@ -24,11 +22,12 @@ impl Match {
     }
 }
 
-struct Cell {
+/// A character, and the cells of the glyph it's part of.
+struct Letter {
     ch: char,
     line: usize,
-    col: usize,
-    width: usize,
+    start: usize,
+    end: usize,
 }
 
 /// Every occurrence of `query`, in document order.
@@ -53,46 +52,37 @@ pub(super) fn find(lines: &[Line], query: &str) -> Vec<Match> {
     }
 
     let mut out = Vec::new();
-    let mut cells: Vec<Cell> = Vec::new();
+    let mut text: Vec<Letter> = Vec::new();
     for (idx, line) in lines.iter().enumerate() {
         if let Some(glue) = line.glue {
-            cells.extend(glue.chars().map(|ch| Cell {
+            text.extend(glue.chars().map(|ch| Letter {
                 ch: fold(ch),
                 line: idx,
-                col: 0,
-                width: 0,
+                start: 0,
+                end: 0,
             }));
         } else {
-            scan(&cells, &needle, &mut out);
-            cells.clear();
+            scan(&text, &needle, &mut out);
+            text.clear();
         }
-        let mut col = 0;
-        for run in &line.runs {
-            if run.decor {
-                col += run.width();
-                continue;
-            }
-            for ch in run.text.chars() {
-                let width = ch.width().unwrap_or(0);
-                cells.push(Cell {
-                    ch: fold(ch),
-                    line: idx,
-                    col,
-                    width,
-                });
-                col += width;
-            }
+        for cell in line.cells().filter(|cell| !cell.run.decor) {
+            text.extend(cell.text.chars().map(|ch| Letter {
+                ch: fold(ch),
+                line: idx,
+                start: cell.cols.start,
+                end: cell.cols.end,
+            }));
         }
     }
-    scan(&cells, &needle, &mut out);
+    scan(&text, &needle, &mut out);
     out
 }
 
-fn scan(cells: &[Cell], needle: &[char], out: &mut Vec<Match>) {
+fn scan(text: &[Letter], needle: &[char], out: &mut Vec<Match>) {
     let mut at = 0;
-    while at + needle.len() <= cells.len() {
-        let hit = &cells[at..at + needle.len()];
-        if hit.iter().zip(needle).all(|(cell, ch)| cell.ch == *ch) {
+    while at + needle.len() <= text.len() {
+        let hit = &text[at..at + needle.len()];
+        if hit.iter().zip(needle).all(|(letter, ch)| letter.ch == *ch) {
             out.push(Match {
                 stretches: stretches(hit),
             });
@@ -103,16 +93,15 @@ fn scan(cells: &[Cell], needle: &[char], out: &mut Vec<Match>) {
     }
 }
 
-fn stretches(cells: &[Cell]) -> Vec<Stretch> {
+fn stretches(text: &[Letter]) -> Vec<Stretch> {
     let mut out: Vec<Stretch> = Vec::new();
-    for cell in cells.iter().filter(|cell| cell.width > 0) {
-        let end = cell.col + cell.width;
+    for letter in text.iter().filter(|letter| letter.end > letter.start) {
         match out.last_mut() {
-            Some(last) if last.line == cell.line => last.end = end,
+            Some(last) if last.line == letter.line => last.end = letter.end,
             _ => out.push(Stretch {
-                line: cell.line,
-                start: cell.col,
-                end,
+                line: letter.line,
+                start: letter.start,
+                end: letter.end,
             }),
         }
     }
@@ -181,5 +170,11 @@ mod tests {
     fn wide_characters_report_display_columns() {
         let hit = &find(&[text("日本語 text")], "text")[0];
         assert_eq!(hit.stretches[0].start, 7);
+        // One glyph of five characters, two cells wide.
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+        let lines = [text(&format!("{family} text"))];
+        assert_eq!(find(&lines, "text")[0].stretches[0].start, 3);
+        let hit = &find(&lines, family)[0].stretches[0];
+        assert_eq!((hit.start, hit.end), (0, 2));
     }
 }

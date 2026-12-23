@@ -7,6 +7,8 @@
 
 use std::ops::Range;
 
+use unicode_segmentation::UnicodeSegmentation as _;
+
 use super::layout::display_width;
 use super::model::{LinkId, Rgb};
 use super::style::Style;
@@ -44,6 +46,13 @@ impl Run {
     pub fn width(&self) -> usize {
         display_width(&self.text)
     }
+}
+
+/// One glyph of a [`Line`].
+pub struct Cell<'a> {
+    pub text: &'a str,
+    pub run: &'a Run,
+    pub cols: Range<usize>,
 }
 
 /// What a line belongs to beyond its text.
@@ -126,6 +135,24 @@ impl Line {
                 },
             ));
         }
+    }
+
+    /// What is drawn where. Characters that combine into one glyph, as many
+    /// emoji do, come as one cell.
+    pub fn cells(&self) -> impl Iterator<Item = Cell<'_>> {
+        let mut col = 0;
+        self.runs
+            .iter()
+            .flat_map(|run| run.text.graphemes(true).map(move |text| (run, text)))
+            .map(move |(run, text)| {
+                let start = col;
+                col += display_width(text);
+                Cell {
+                    text,
+                    run,
+                    cols: start..col,
+                }
+            })
     }
 
     /// The link under display column `col`, if any.

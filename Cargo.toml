@@ -39,6 +39,7 @@ cli = [
 terminal = [
     "dep:syntect",
     "dep:two-face",
+    "dep:unicode-segmentation",
     "dep:unicode-width",
     "dep:ratatui",
     "dep:crossterm",
@@ -87,6 +88,7 @@ syntect = { version = "5.3", default-features = false, features = ["default-fanc
 # languages.
 two-face = { version = "0.4", default-features = false, features = ["syntect-fancy"], optional = true }
 unicode-width = { version = "0.2", optional = true }
+unicode-segmentation = { version = "1.13", optional = true }
 ratatui = { version = "0.30.2", optional = true }
 # default-features = false skips the chafa-dyn feature (a C-library pkg-config
 # probe); ratatui-image keeps Kitty/iTerm2/Sixel + its own halfblock fallback.

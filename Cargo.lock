@@ -4389,6 +4389,7 @@ dependencies = [
  "typst-pdf",
  "typst-svg",
  "unicode-width 0.2.2",
+ "unicode-segmentation",
  "ureq",
  "url",
 ]

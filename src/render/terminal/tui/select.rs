@@ -1,7 +1,5 @@
 //! Mouse selection: which cells are selected, and the text they stand for.
 
-use unicode_width::UnicodeWidthChar;
-
 use crate::render::terminal::lines::Line;
 
 use super::find::Stretch;
@@ -76,13 +74,9 @@ fn text_extent(line: &Line) -> Option<(usize, usize)> {
 }
 
 fn push_cells(out: &mut String, line: &Line, stretch: Stretch) {
-    let mut col = 0;
-    for run in &line.runs {
-        for ch in run.text.chars() {
-            if !run.decor && (stretch.start..stretch.end).contains(&col) {
-                out.push(ch);
-            }
-            col += ch.width().unwrap_or(0);
+    for cell in line.cells() {
+        if !cell.run.decor && (stretch.start..stretch.end).contains(&cell.cols.start) {
+            out.push_str(cell.text);
         }
     }
 }
@@ -92,19 +86,16 @@ pub(super) fn word_at(lines: &[Line], at: Point) -> Option<Selection> {
     let line = lines.get(at.line)?;
     let is_word = |ch: char| ch.is_alphanumeric() || "_-./:@#~".contains(ch);
     let mut word: Option<(usize, usize)> = None;
-    let mut col = 0;
-    for run in &line.runs {
-        for ch in run.text.chars() {
-            let end = col + ch.width().unwrap_or(0);
-            if !run.decor && is_word(ch) {
-                word = Some((word.map_or(col, |(start, _)| start), end));
-            } else {
-                if word.is_some_and(|(start, end)| (start..end).contains(&at.col)) {
-                    break;
-                }
-                word = None;
-            }
-            col = end;
+    for cell in line.cells() {
+        if !cell.run.decor && cell.text.starts_with(is_word) {
+            word = Some((
+                word.map_or(cell.cols.start, |(start, _)| start),
+                cell.cols.end,
+            ));
+        } else if word.is_some_and(|(start, end)| (start..end).contains(&at.col)) {
+            break;
+        } else {
+            word = None;
         }
     }
     let (start, end) = word.filter(|(start, end)| (*start..*end).contains(&at.col))?;
@@ -181,6 +172,19 @@ mod tests {
     }
 
     #[test]
+    fn emoji_take_the_cells_they_are_drawn_in() {
+        for emoji in [
+            "\u{2764}\u{fe0f}",
+            "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+            "\u{1f1fa}\u{1f1f8}",
+        ] {
+            let lines = [line("", &format!("{emoji} alpha"), None)];
+            assert_eq!(select((0, 3), (0, 7)).text(&lines), "alpha", "{emoji}");
+            assert_eq!(select((0, 0), (0, 0)).text(&lines), emoji);
+        }
+    }
+
+    #[test]
     fn dragging_backwards_selects_the_same_text() {
         let lines = [line("", "hello world", None)];
         assert_eq!(select((0, 4), (0, 0)).text(&lines), "hello");
@@ -196,6 +200,13 @@ mod tests {
         let word = word_at(&lines, Point { line: 0, col: 8 }).expect("word");
         assert_eq!(word.text(&lines), "src/main.rs");
         assert!(word_at(&lines, Point { line: 0, col: 5 }).is_none());
+        // Words end where they end, whatever style comes next.
+        let mut styled = line("", "hello ", None);
+        styled
+            .runs
+            .insert(2, Run::text("world", Style::default(), None));
+        let word = word_at(&[styled.clone()], Point { line: 0, col: 1 }).expect("word");
+        assert_eq!(word.text(&[styled]), "hello");
         let all = paragraph_at(&lines, Point { line: 1, col: 3 }).expect("paragraph");
         assert_eq!(all.text(&lines), "see src/main.rs now and later");
     }
