@@ -109,6 +109,8 @@ impl Hint {
 #[derive(Debug, Clone, Default)]
 pub struct Css {
     rules: HashMap<(String, String), Hint>,
+    /// Show what the page hides.
+    pub reveal: bool,
 }
 
 impl Css {
@@ -159,6 +161,7 @@ impl Css {
             inline.declare(style);
             hint.cover(inline);
         }
+        hint.hidden = hint.hidden.filter(|_| !self.reveal);
         hint
     }
 }

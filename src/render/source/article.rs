@@ -4,8 +4,9 @@
 //! class their publishing tool always uses. The rest are judged by where the
 //! paragraphs are.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use ego_tree::iter::Edge;
 use ego_tree::{NodeId, NodeRef};
 use scraper::{ElementRef, Html, Node};
 
@@ -24,10 +25,8 @@ pub fn find(page: &Html) -> Article<'_> {
     let body = elements(everything)
         .find(|element| element.value().name() == "body")
         .map_or(everything, |body| *body);
-    let lengths = visible_lengths(body);
-    let root = marked_root(body, &lengths)
-        .or_else(|| densest_root(body, &lengths))
-        .unwrap_or(body);
+    let sizes = Sizes::below(body);
+    let root = marked_root(body, &sizes).unwrap_or_else(|| innermost_root(body, &sizes));
     Article {
         root,
         title: title(everything, root),
@@ -77,93 +76,152 @@ fn claim(element: ElementRef<'_>) -> Option<usize> {
     .then_some(3)
 }
 
-fn marked_root<'a>(body: NodeRef<'a, Node>, lengths: &Lengths) -> Option<NodeRef<'a, Node>> {
-    let length = |node: NodeRef<'_, Node>| lengths.get(&node.id()).copied().unwrap_or(0);
-    let candidates: Vec<(usize, usize, ElementRef<'_>)> = elements(body)
-        .filter_map(|element| Some((claim(element)?, length(*element), element)))
+/// The element a page says its content is in, unless much of the page's prose
+/// is somewhere else.
+fn marked_root<'a>(body: NodeRef<'a, Node>, sizes: &Sizes) -> Option<NodeRef<'a, Node>> {
+    let candidates: Vec<(usize, Size, ElementRef<'_>)> = elements(body)
+        .filter_map(|element| Some((claim(element)?, sizes.of(*element), element)))
         .collect();
-    let longest = candidates.iter().map(|(_, len, _)| *len).max()?;
-    // A page listing many articles has none that holds most of the text.
+    let longest = candidates.iter().map(|(_, size, _)| size.text).max()?;
+    let prose = sizes.of(body).prose;
     candidates
         .into_iter()
-        .filter(|(_, len, _)| *len >= MIN_ARTICLE_LEN && *len * 2 >= longest)
-        .min_by_key(|(claim, len, _)| (*claim, usize::MAX - len))
+        .filter(|(claim, size, _)| {
+            // `id="content"` is on the wrong element more often than `<main>`.
+            let spare = if *claim < 3 {
+                (prose * 15 / 100).max(200)
+            } else {
+                spare_prose(prose)
+            };
+            size.text >= MIN_ARTICLE_LEN && size.text * 2 >= longest && prose - size.prose <= spare
+        })
+        .min_by_key(|(claim, size, _)| (*claim, usize::MAX - size.text))
         .map(|(_, _, element)| *element)
 }
 
-/// The element whose own paragraphs hold most of the text.
-fn densest_root<'a>(body: NodeRef<'a, Node>, lengths: &Lengths) -> Option<NodeRef<'a, Node>> {
-    let length = |node: NodeRef<'_, Node>| lengths.get(&node.id()).copied().unwrap_or(0);
-    let mut scores: HashMap<NodeId, usize> = HashMap::new();
-    for paragraph in elements(body).filter(|element| {
-        matches!(
-            element.value().name(),
-            "p" | "pre" | "blockquote" | "ul" | "ol"
-        )
-    }) {
-        let len = length(*paragraph);
-        if len < 25 {
-            continue;
-        }
-        let mut around = paragraph.ancestors();
-        for share in [2, 1] {
-            if let Some(ancestor) = around.next() {
-                *scores.entry(ancestor.id()).or_default() += len * share;
-            }
-        }
+/// The smallest container with practically all of the prose.
+fn innermost_root<'a>(body: NodeRef<'a, Node>, sizes: &Sizes) -> NodeRef<'a, Node> {
+    let all = sizes.of(body);
+    let holds_all = |node: &NodeRef<'_, Node>| {
+        let size = sizes.of(*node);
+        let is_container = node.value().as_element().is_some_and(|element| {
+            matches!(
+                element.name(),
+                "div" | "section" | "main" | "article" | "center" | "form" | "font" | "span"
+            )
+        });
+        is_container
+            && size.text >= MIN_ARTICLE_LEN
+            // A page of links has hardly any prose to go by.
+            && size.text * 2 >= all.text
+            && all.prose - size.prose <= spare_prose(all.prose)
+    };
+    let mut root = body;
+    while let Some(inner) = root.children().find(holds_all) {
+        root = inner;
     }
-    let (id, _) = scores
-        .into_iter()
-        .max_by_key(|(id, score)| (*score, std::cmp::Reverse(*id)))?;
-    let best = body.tree().get(id)?;
-    let len = length(best);
-    (len >= MIN_ARTICLE_LEN && len * 2 >= length(body)).then_some(best)
+    root
 }
 
-/// Length of the text below each element that would survive conversion.
-type Lengths = HashMap<NodeId, usize>;
+/// How much prose may be left behind: a copyright line, not a section.
+fn spare_prose(all: usize) -> usize {
+    (all / 50).clamp(40, 200)
+}
 
-fn visible_lengths(root: NodeRef<'_, Node>) -> Lengths {
-    let mut lengths = Lengths::new();
-    let mut open = vec![0_usize];
-    let mut hidden: Option<NodeId> = None;
-    for edge in root.traverse() {
-        match edge {
-            ego_tree::iter::Edge::Open(node) if hidden.is_none() => match node.value() {
-                Node::Text(text) => {
-                    if let Some(len) = open.last_mut() {
-                        *len += text.split_whitespace().map(str::len).sum::<usize>();
+/// How much there is to read below an element.
+#[derive(Debug, Clone, Copy, Default)]
+struct Size {
+    text: usize,
+    /// Text outside of links, which is what sets an article apart from a menu.
+    prose: usize,
+}
+
+struct Sizes(HashMap<NodeId, Size>);
+
+impl Sizes {
+    fn of(&self, node: NodeRef<'_, Node>) -> Size {
+        self.0.get(&node.id()).copied().unwrap_or_default()
+    }
+
+    /// Measure everything below `root` that would survive conversion.
+    fn below(root: NodeRef<'_, Node>) -> Self {
+        let mut content = HashSet::new();
+        for element in elements(root).filter(|element| is_content(*element)) {
+            for around in element.ancestors() {
+                if !content.insert(around.id()) {
+                    break;
+                }
+            }
+        }
+        let holds_content = |node: NodeRef<'_, Node>| content.contains(&node.id());
+
+        let mut sizes = HashMap::new();
+        let mut open = vec![Size::default()];
+        let mut links = 0_usize;
+        let mut hidden: Option<NodeId> = None;
+        let is_link = |node: NodeRef<'_, Node>| {
+            let element = node.value().as_element();
+            element.is_some_and(|element| element.name() == "a" && element.attr("href").is_some())
+        };
+        for edge in root.traverse() {
+            match edge {
+                Edge::Open(node) if hidden.is_none() => match node.value() {
+                    Node::Text(text) => {
+                        let len = text.split_whitespace().map(str::len).sum::<usize>();
+                        if let Some(size) = open.last_mut() {
+                            size.text += len;
+                            size.prose += if links == 0 { len } else { 0 };
+                        }
                     }
-                }
-                Node::Element(element)
-                    if node != root && (is_invisible(node, element) || by_kind(node)) =>
-                {
-                    hidden = Some(node.id());
-                }
-                _ => open.push(0),
-            },
-            ego_tree::iter::Edge::Open(_) => {}
-            ego_tree::iter::Edge::Close(node) => {
-                if hidden == Some(node.id()) {
-                    hidden = None;
-                } else if hidden.is_none()
-                    && !node.value().is_text()
-                    && let Some(len) = open.pop()
-                {
-                    lengths.insert(node.id(), len);
-                    if let Some(around) = open.last_mut() {
-                        *around += len;
+                    Node::Element(element)
+                        if node != root
+                            && (is_invisible(node, element)
+                                || is_chrome_given(node, &holds_content)) =>
+                    {
+                        hidden = Some(node.id());
+                    }
+                    _ => {
+                        links += usize::from(is_link(node));
+                        open.push(Size::default());
+                    }
+                },
+                Edge::Open(_) => {}
+                Edge::Close(node) => {
+                    if hidden == Some(node.id()) {
+                        hidden = None;
+                    } else if hidden.is_none()
+                        && !node.value().is_text()
+                        && let Some(size) = open.pop()
+                    {
+                        links -= usize::from(is_link(node));
+                        sizes.insert(node.id(), size);
+                        if let Some(around) = open.last_mut() {
+                            around.text += size.text;
+                            around.prose += size.prose;
+                        }
                     }
                 }
             }
         }
+        Self(sizes)
     }
-    lengths
 }
 
 /// Whether an element belongs to the site rather than the article.
 pub fn is_chrome(node: NodeRef<'_, Node>) -> bool {
-    by_kind(node) || by_name(node) && !holds_content(node) || is_contents(node)
+    is_chrome_given(node, &|node| elements(node).any(|child| is_content(child)))
+}
+
+fn is_chrome_given(
+    node: NodeRef<'_, Node>,
+    holds_content: &dyn Fn(NodeRef<'_, Node>) -> bool,
+) -> bool {
+    by_kind(node, holds_content) || by_name(node) && !holds_content(node) || is_contents(node)
+}
+
+/// Elements that never sit in a menu or a footer.
+fn is_content(element: ElementRef<'_>) -> bool {
+    matches!(element.value().name(), "main" | "article" | "h1")
 }
 
 /// A folded table of contents, which both renderers build themselves.
@@ -186,7 +244,7 @@ fn is_contents(node: NodeRef<'_, Node>) -> bool {
             })
 }
 
-fn by_kind(node: NodeRef<'_, Node>) -> bool {
+fn by_kind(node: NodeRef<'_, Node>, holds_content: &dyn Fn(NodeRef<'_, Node>) -> bool) -> bool {
     let Some(element) = node.value().as_element() else {
         return false;
     };
@@ -289,10 +347,6 @@ fn by_name(node: NodeRef<'_, Node>) -> bool {
             || NAMES.contains(&lower.as_str())
             || PREFIXES.iter().any(|prefix| lower.starts_with(prefix))
     })
-}
-
-fn holds_content(node: NodeRef<'_, Node>) -> bool {
-    elements(node).any(|child| matches!(child.value().name(), "main" | "article" | "h1"))
 }
 
 /// The page's title without the site's name.

@@ -302,6 +302,46 @@ pub enum Block {
     Rule,
 }
 
+/// The numbers of an ordered list. Markdown reads up to nine digits.
+pub fn numbers(start: Option<u64>, len: usize) -> impl Iterator<Item = u64> {
+    let len = u64::try_from(len).unwrap_or(u64::MAX);
+    let start = start.unwrap_or(1).min(999_999_999_u64.saturating_sub(len));
+    start..=start.saturating_add(len)
+}
+
+/// A formula on one line, because what follows a line break could be Markdown.
+/// Comments go, since they would swallow the lines after them.
+fn formula(source: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for line in source.split(['\n', '\r']) {
+        let comment = line.match_indices('%').map(|(at, _)| at).find(|at| {
+            line[..*at]
+                .bytes()
+                .rev()
+                .take_while(|byte| *byte == b'\\')
+                .count()
+                % 2
+                == 0
+        });
+        out.extend(line[..comment.unwrap_or(line.len())].split_whitespace());
+    }
+    out.join(" ")
+}
+
+/// A callout's title, which Markdown takes as text except for these two.
+fn literal_title(title: &str) -> String {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::with_capacity(title.len());
+    for (idx, ch) in title.char_indices() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '&' if opens_entity(&title[idx + 1..]) => out.push_str("&amp;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 /// Containers nested deeper than this are written flat. No real document gets
 /// close, and it bounds both recursion and repeated re-indentation.
 const MAX_NESTING: usize = 24;
@@ -440,9 +480,18 @@ impl Writer {
             }
             Block::Paragraph(content) => self.inlines(content, Context::Paragraph),
             Block::Code { lang, text } => fence(lang, text),
-            Block::Math(source) if source.trim().is_empty() => String::new(),
             Block::Math(source) if source.contains('$') => fence("latex", source.trim()),
-            Block::Math(source) => format!("$$\n{}\n$$", source.trim()),
+            Block::Math(source) => {
+                let source = formula(source);
+                match source.chars().next() {
+                    None => source,
+                    Some(ch) if ch.is_alphabetic() || matches!(ch, '\\' | '(' | '{') => {
+                        format!("$$\n{source}\n$$")
+                    }
+                    // On a line of its own, it could start a list or a title.
+                    Some(_) => format!("$$ {source} $$"),
+                }
+            }
             Block::Image { alt, src } => image(alt, src),
             Block::Quote(blocks) if depth >= MAX_NESTING => self.blocks(blocks, depth),
             Block::Quote(blocks) => prefix_lines(&self.blocks(blocks, depth + 1), "> ", "> "),
@@ -461,7 +510,7 @@ impl Writer {
                 title,
                 blocks,
             } => {
-                let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+                let title = literal_title(title);
                 let named = title.to_lowercase().trim_end_matches(':') == *kind;
                 let title = if named {
                     String::new()
@@ -533,7 +582,7 @@ impl Writer {
         } else {
             "\n\n"
         };
-        let lines: Vec<String> = (start.unwrap_or(0)..)
+        let lines: Vec<String> = numbers(start, bodies.len())
             .zip(&bodies)
             .map(|(number, (body, _))| {
                 let marker = match (start.is_some(), alternate_marker) {
@@ -748,10 +797,7 @@ fn piece_part(piece: &Piece, context: Context) -> Part {
         Piece::Code(code) => guard_pipes(code_span(code)),
         // A dollar sign inside would end the formula early.
         Piece::Math(source) if source.contains('$') => guard_pipes(code_span(source)),
-        Piece::Math(source) => {
-            let source = source.split_whitespace().collect::<Vec<_>>().join(" ");
-            guard_pipes(format!("${source}$"))
-        }
+        Piece::Math(source) => guard_pipes(format!("${}$", formula(source))),
         Piece::Image { alt, src } => image(alt, src),
         Piece::Footnote(name) => format!("[^{name}]"),
         Piece::Break => match context {
@@ -977,6 +1023,8 @@ pub fn fence(lang: &str, text: &str) -> String {
         .filter(|ch| !ch.is_whitespace() && *ch != '`')
         .collect();
     let text = text.strip_suffix('\n').unwrap_or(text).replace('\0', "");
+    // To Markdown a lone carriage return ends a line as well.
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
     format!("{ticks}{lang}\n{text}\n{ticks}")
 }
 

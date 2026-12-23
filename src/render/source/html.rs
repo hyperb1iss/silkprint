@@ -1,17 +1,21 @@
 //! Reads HTML into blocks: web pages, book chapters, notebook tables.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 
 use base64::Engine as _;
+use ego_tree::iter::Edge;
 use ego_tree::{NodeId, NodeRef};
 use scraper::node::Element;
 use scraper::{ElementRef, Html, Node};
 
 use super::article;
 use super::css::Css;
-use super::markup::{Align, Block, Inlines, Link, ListItem, Piece, Run, Style, to_markdown};
+use super::markup::{
+    Align, Block, Inlines, Link, ListItem, Piece, Run, Style, numbers, to_markdown,
+};
 use super::table::{Cell, build_table};
-use super::{Assets, Converted, Metadata, language, mathml, text};
+use super::{Assets, Converted, Metadata, language, mathml, text, xml};
 
 type NodeOf<'a> = NodeRef<'a, Node>;
 
@@ -72,7 +76,10 @@ impl Host for Page {
 
 /// Convert a web page, keeping the article and leaving the site around it.
 pub fn convert(bytes: &[u8]) -> Converted {
-    let source = text::decode(bytes, declared_charset(bytes).as_deref());
+    let mut source = text::decode(bytes, declared_charset(bytes).as_deref());
+    if is_xhtml(&source) {
+        source = xml::expand_empty_tags(&source).into_owned();
+    }
     let page = Html::parse_document(&source);
     let mut css = Css::default();
     for sheet in elements(page.tree.root()).filter(|element| element.value().name() == "style") {
@@ -82,6 +89,11 @@ pub fn convert(bytes: &[u8]) -> Converted {
     let mut numbering = 0;
     let article = article::find(&page);
     let mut blocks = read_page(&page, article.root, &css, true, &mut numbering, &mut host);
+    if blocks.is_empty() {
+        // Some pages hide everything until their script has run.
+        css.reveal = true;
+        blocks = read_page(&page, article.root, &css, true, &mut numbering, &mut host);
+    }
     let titled = |title: &str| {
         let mut headings = blocks.iter().filter_map(|block| match block {
             Block::Heading { level, content } => Some((*level, content.plain())),
@@ -113,6 +125,13 @@ pub fn convert(bytes: &[u8]) -> Converted {
         },
         assets: host.assets,
     }
+}
+
+/// Whether a page is written as XML, where `<script src="a.js"/>` is complete.
+/// To an HTML parser, everything after it would be part of the script.
+fn is_xhtml(source: &str) -> bool {
+    let head: String = source.chars().take(2048).collect();
+    head.trim_start().starts_with("<?xml") || head.contains("http://www.w3.org/1999/xhtml")
 }
 
 /// The first `<meta>` with one of these names that says something.
@@ -160,6 +179,7 @@ pub fn read_page(
         inline_notes: Vec::new(),
         numbering,
         in_note: false,
+        captions: HashSet::new(),
         depth: 0,
     };
     let mut flow = Flow::default();
@@ -305,6 +325,8 @@ struct Reader<'a> {
     inline_notes: Vec<Block>,
     numbering: &'a mut usize,
     in_note: bool,
+    /// Captions already shown with their figure.
+    captions: HashSet<NodeId>,
     depth: usize,
 }
 
@@ -312,22 +334,34 @@ impl Reader<'_> {
     fn node(&mut self, node: NodeOf<'_>, context: &Context, flow: &mut Flow) {
         match node.value() {
             Node::Text(text) => self.text(text, context, flow),
-            Node::Element(element) => self.element(node, element, context, flow),
+            Node::Element(element) => self.descend(node, context, flow, |reader, flow| {
+                reader.element(node, element, context, flow);
+            }),
             _ => self.children(node, context, flow),
         }
     }
 
     fn children(&mut self, node: NodeOf<'_>, context: &Context, flow: &mut Flow) {
-        if self.depth >= MAX_DEPTH {
-            let text = text_of(node);
-            flow.line
-                .push(Piece::Text(text), context.style, context.link.clone());
-            return;
-        }
-        self.depth += 1;
         for child in node.children() {
             self.node(child, context, flow);
         }
+    }
+
+    /// Go one level deeper, or settle for the text when it's too deep.
+    fn descend(
+        &mut self,
+        node: NodeOf<'_>,
+        context: &Context,
+        flow: &mut Flow,
+        read: impl FnOnce(&mut Self, &mut Flow),
+    ) {
+        if self.depth >= MAX_DEPTH {
+            let text = Piece::Text(text_of(node));
+            flow.line.push(text, context.style, context.link.clone());
+            return;
+        }
+        self.depth += 1;
+        read(self, flow);
         self.depth -= 1;
     }
 
@@ -361,12 +395,13 @@ impl Reader<'_> {
 
     fn element(&mut self, node: NodeOf<'_>, element: &Element, context: &Context, flow: &mut Flow) {
         let name = element.name();
-        if self.notes.bodies.contains(&node.id()) {
-            // Shown at the end; links to it still land where it was.
+        if self.notes.bodies.contains(&node.id()) || self.captions.contains(&node.id()) {
+            // Notes are shown at the end; links to them still land here.
             return;
         }
         let hint = self.css.hint(element);
-        if is_invisible(node, element) || hint.hidden == Some(true) && math_in(node).is_none() {
+        let hidden = hint.hidden == Some(true) && !matches!(name, "html" | "body");
+        if is_invisible(node, element) || hidden && math_in(node).is_none() {
             return;
         }
         if self.skip_chrome && article::is_chrome(node) {
@@ -411,8 +446,7 @@ impl Reader<'_> {
                 flow.push(Block::Quote(blocks));
             }
             "table" => self.table(node, element, context, flow),
-            "figure" => self.figure(node, context, flow),
-            _ if element.attr("role") == Some("figure") => self.figure(node, context, flow),
+            _ if is_figure(node) => self.figure(node, context, flow),
             "summary" | "legend" | "caption" => {
                 context.style.bold = true;
                 self.block(node, context, flow);
@@ -433,6 +467,7 @@ impl Reader<'_> {
             "img" | "image" | "picture" => self.image(node, element, context, flow),
             "input" => {
                 if element.attr("type") == Some("checkbox")
+                    && flow.checked.is_none()
                     && flow.blocks.is_empty()
                     && flow.line.is_blank()
                 {
@@ -663,48 +698,82 @@ impl Reader<'_> {
     }
 
     fn list(&mut self, node: NodeOf<'_>, element: &Element, context: &Context, flow: &mut Flow) {
+        let ordered = element.name() == "ol";
+        let number = |element: &Element, name| element.attr(name)?.trim().parse::<u64>().ok();
+        let mut start = number(element, "start").unwrap_or(1);
         let mut items: Vec<ListItem> = Vec::new();
-        let mut start = element.attr("start").and_then(|start| start.parse().ok());
+        // Text that isn't in an item continues the one above it.
+        let mut loose = Flow::default();
+        let settle = |loose: &mut Flow, items: &mut Vec<ListItem>, flow: &mut Flow| {
+            let blocks = std::mem::take(loose).finish();
+            match items.last_mut() {
+                Some(last) => last.blocks.extend(blocks),
+                None => blocks.into_iter().for_each(|block| flow.push(block)),
+            }
+        };
         for child in node.children() {
-            let Some(item) = child.value().as_element() else {
-                continue;
-            };
-            let mut inner = Flow::default();
-            if item.name() == "li" {
-                if items.is_empty() {
-                    let value = item.attr("value").and_then(|value| value.parse().ok());
-                    start = start.or(value);
+            let item = match child.value() {
+                Node::Element(item) => item,
+                Node::Text(_) => {
+                    self.node(child, context, &mut loose);
+                    continue;
                 }
-                self.node(child, context, &mut inner);
-                items.push(ListItem {
-                    checked: inner.checked,
-                    blocks: inner.finish(),
-                });
+                _ => continue,
+            };
+            let name = item.name();
+            if name != "li" && !is_block(name) && !starts_block(name) {
+                self.node(child, context, &mut loose);
                 continue;
             }
+            settle(&mut loose, &mut items, flow);
+            let mut inner = Flow::default();
             self.node(child, context, &mut inner);
+            let checked = inner.checked.filter(|_| name == "li");
             let blocks = inner.finish();
             // A list placed straight into a list belongs to the item above.
-            match items.last_mut() {
-                Some(last) if matches!(item.name(), "ul" | "ol") => last.blocks.extend(blocks),
-                _ => items.push(ListItem {
-                    checked: None,
-                    blocks,
-                }),
+            if matches!(name, "ul" | "ol")
+                && let Some(last) = items.last_mut()
+            {
+                last.blocks.extend(blocks);
+                continue;
             }
+            if let Some(value) = number(item, "value").filter(|_| ordered && name == "li") {
+                let next = u64::try_from(items.len())
+                    .unwrap_or(0)
+                    .saturating_add(start);
+                if !items.is_empty() && value != next {
+                    let items = std::mem::take(&mut items);
+                    let start = Some(start);
+                    flow.push(Block::List { start, items });
+                }
+                if items.is_empty() {
+                    start = value;
+                }
+            }
+            items.push(ListItem { checked, blocks });
         }
-        let start = (element.name() == "ol").then(|| start.unwrap_or(1));
+        settle(&mut loose, &mut items, flow);
+        let start = ordered.then_some(start);
         flow.push(Block::List { start, items });
     }
 
     fn definitions(&mut self, node: NodeOf<'_>, context: &Context, flow: &mut Flow) {
         for child in node.children() {
-            let Some(element) = child.value().as_element() else {
-                continue;
+            let element = match child.value() {
+                Node::Element(element) => element,
+                Node::Text(_) => {
+                    self.node(child, context, flow);
+                    continue;
+                }
+                _ => continue,
             };
             if self.notes.bodies.contains(&child.id()) {
                 continue;
             }
+            let groups_terms = || {
+                let mut parts = child.children().filter_map(ElementRef::wrap);
+                parts.any(|part| matches!(part.value().name(), "dt" | "dd"))
+            };
             match element.name() {
                 "dt" => {
                     let mut inner = Flow::default();
@@ -720,14 +789,21 @@ impl Reader<'_> {
                     let mut inner = Flow::default();
                     self.node(child, context, &mut inner);
                     let mut blocks = inner.finish();
+                    flow.flush();
                     match flow.blocks.last_mut() {
                         Some(Block::Definition { details, .. }) => details.append(&mut blocks),
                         _ => blocks.into_iter().for_each(|block| flow.push(block)),
                     }
                 }
-                _ => self.definitions(child, context, flow),
+                _ if groups_terms() && !is_invisible(child, element) => {
+                    self.descend(child, context, flow, |reader, flow| {
+                        reader.definitions(child, context, flow);
+                    });
+                }
+                _ => self.node(child, context, flow),
             }
         }
+        flow.flush();
     }
 
     fn table(&mut self, node: NodeOf<'_>, element: &Element, context: &Context, flow: &mut Flow) {
@@ -742,16 +818,16 @@ impl Reader<'_> {
             }
             return;
         }
+        let mut parts = node.children().filter_map(ElementRef::wrap);
+        if let Some(caption) = parts.find(|part| part.value().name() == "caption") {
+            self.node(*caption, context, flow);
+        }
         if is_layout(element, &rows) {
             flow.flush();
             for cell in rows.iter().flat_map(|row| &row.cells) {
                 self.block(**cell, context, flow);
             }
             return;
-        }
-        let caption = elements(node).find(|child| child.value().name() == "caption");
-        if let Some(caption) = caption {
-            self.node(*caption, context, flow);
         }
         let rows = &rows[self.table_banner(&rows, context, flow)..];
         let mut grid = Vec::with_capacity(rows.len());
@@ -817,17 +893,20 @@ impl Reader<'_> {
     fn figure(&mut self, node: NodeOf<'_>, context: &Context, flow: &mut Flow) {
         let caption = elements(node).find(|child| {
             let element = child.value();
-            element.name() == "figcaption" || element.classes().any(|class| class == "caption")
+            let is_caption =
+                element.name() == "figcaption" || element.classes().any(|class| class == "caption");
+            // The parts of a figure can have captions of their own.
+            let figure = || child.ancestors().find(|around| is_figure(*around));
+            is_caption && figure().is_some_and(|figure| figure.id() == node.id())
         });
         let Some(caption) = caption else {
             self.block(node, context, flow);
             return;
         };
         let mut legend = self.inline(*caption, context);
+        self.captions.insert(caption.id());
         let mut inner = Flow::default();
-        for child in node.children().filter(|child| child.id() != caption.id()) {
-            self.node(child, context, &mut inner);
-        }
+        self.children(node, context, &mut inner);
         flow.flush();
         flow.anchors.append(&mut inner.anchors);
         let mut blocks = inner.finish();
@@ -892,15 +971,8 @@ impl Reader<'_> {
         if context.link.is_some() || context.in_heading || !is_drawing(element) {
             return;
         }
-        let Some(drawing) = ElementRef::wrap(node) else {
-            return;
-        };
         let title = elements(node).find(|child| child.value().name() == "title");
-        let mut source = drawing.html();
-        if element.attr("xmlns").is_none() {
-            source.insert_str(4, " xmlns=\"http://www.w3.org/2000/svg\"");
-        }
-        let src = self.host.embed("figure.svg", source.into_bytes());
+        let src = self.host.embed("figure.svg", svg_source(node).into_bytes());
         flow.line.push(
             Piece::Image {
                 alt: title
@@ -927,7 +999,7 @@ pub fn text_of(node: NodeOf<'_>) -> String {
     let mut hidden: Option<NodeId> = None;
     for edge in node.traverse() {
         match edge {
-            ego_tree::iter::Edge::Open(child) => match child.value() {
+            Edge::Open(child) => match child.value() {
                 _ if hidden.is_some() => {}
                 Node::Text(text) => out.push_str(text),
                 Node::Element(element) if child != node && is_invisible(child, element) => {
@@ -936,8 +1008,8 @@ pub fn text_of(node: NodeOf<'_>) -> String {
                 Node::Element(element) if element.name() == "br" => out.push('\n'),
                 _ => {}
             },
-            ego_tree::iter::Edge::Close(child) if hidden == Some(child.id()) => hidden = None,
-            ego_tree::iter::Edge::Close(_) => {}
+            Edge::Close(child) if hidden == Some(child.id()) => hidden = None,
+            Edge::Close(_) => {}
         }
     }
     out
@@ -977,6 +1049,12 @@ fn is_block(name: &str) -> bool {
             | "thead"
             | "tr"
     )
+}
+
+fn is_figure(node: NodeOf<'_>) -> bool {
+    node.value()
+        .as_element()
+        .is_some_and(|element| element.name() == "figure" || element.attr("role") == Some("figure"))
 }
 
 /// Elements with a reader of their own that also end the line before them.
@@ -1054,6 +1132,10 @@ fn callout(element: &Element) -> Option<&'static str> {
 /// Elements that never show text, whatever the page is about.
 pub fn is_invisible(node: NodeOf<'_>, element: &Element) -> bool {
     let name = element.name();
+    if matches!(name, "html" | "body") {
+        // Saved with a dialog open, a page says it's hidden behind it.
+        return false;
+    }
     let dead = matches!(
         name,
         "style"
@@ -1194,6 +1276,69 @@ fn is_drawing(element: &Element) -> bool {
     let width = size("width").or(view_box.get(2).copied());
     let height = size("height").or(view_box.get(3).copied());
     width.is_some_and(|width| width >= SMALLEST) && height.is_some_and(|height| height >= SMALLEST)
+}
+
+/// An inline SVG as a file of its own. HTML forgives much that XML doesn't,
+/// such as `&nbsp;`, `<br>`, and prefixes nobody declared.
+fn svg_source(svg: NodeOf<'_>) -> String {
+    let is_name = |name: &str| {
+        name.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+            && name
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+    };
+    let tag = |element: &Element| {
+        let name = element.name();
+        if is_name(name) {
+            name.to_string()
+        } else {
+            "g".to_string()
+        }
+    };
+    let mut out = String::new();
+    for edge in svg.traverse() {
+        match edge {
+            Edge::Open(node) => match node.value() {
+                Node::Text(text) => escape_xml(text, &mut out),
+                Node::Element(element) => {
+                    let _ = write!(out, "<{}", tag(element));
+                    if node == svg {
+                        out.push_str(" xmlns=\"http://www.w3.org/2000/svg\"");
+                    }
+                    let mut seen = HashSet::from(["xmlns"]);
+                    for (name, value) in element.attrs() {
+                        if is_name(name) && seen.insert(name) {
+                            let _ = write!(out, " {name}=\"");
+                            escape_xml(value, &mut out);
+                            out.push('"');
+                        }
+                    }
+                    out.push_str(if node.has_children() { ">" } else { "/>" });
+                }
+                _ => {}
+            },
+            Edge::Close(node) => {
+                if let Some(element) = node.value().as_element().filter(|_| node.has_children()) {
+                    let _ = write!(out, "</{}>", tag(element));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn escape_xml(text: &str, out: &mut String) {
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\n' | '\t' => out.push(ch),
+            _ if ch.is_control() => {}
+            _ => out.push(ch),
+        }
+    }
 }
 
 // ─── Code ────────────────────────────────────────────────────────
@@ -1475,7 +1620,7 @@ fn flatten_into(block: &Block, out: &mut Inlines) {
             }
         }
         Block::List { start, items } => {
-            for (number, item) in (start.unwrap_or(1)..).zip(items) {
+            for (number, item) in numbers(*start, items.len()).zip(items) {
                 let marker = match (item.checked, start) {
                     (Some(true), _) => "☑ ".to_string(),
                     (Some(false), _) => "☐ ".to_string(),
@@ -1597,33 +1742,8 @@ impl TexDelimiters {
         if !self.enabled {
             return vec![TexPart::Text(text)];
         }
-        let mut parts = Vec::new();
-        let mut rest = text;
-        while !rest.is_empty() {
-            let Some((start, open, close, display)) = self.next_opening(rest) else {
-                break;
-            };
-            let inside = &rest[start + open.len()..];
-            let Some(len) = inside.find(close).filter(|len| *len > 0) else {
-                break;
-            };
-            if start > 0 {
-                parts.push(TexPart::Text(&rest[..start]));
-            }
-            parts.push(TexPart::Math {
-                tex: &inside[..len],
-                display,
-            });
-            rest = &inside[len + close.len()..];
-        }
-        if !rest.is_empty() {
-            parts.push(TexPart::Text(rest));
-        }
-        parts
-    }
-
-    fn next_opening(self, text: &str) -> Option<(usize, &'static str, &'static str, bool)> {
-        [
+        // `$$` is listed first, so it wins over `$` at the same place.
+        let mut delimiters: Vec<TexDelimiter> = [
             ("$$", "$$", true),
             ("\\[", "\\]", true),
             ("\\(", "\\)", false),
@@ -1631,12 +1751,56 @@ impl TexDelimiters {
         ]
         .into_iter()
         .filter(|(open, ..)| *open != "$" || self.single_dollar)
-        .filter_map(|(open, close, display)| {
-            text.find(open).map(|start| (start, open, close, display))
+        .map(|(open, close, display)| TexDelimiter {
+            open,
+            close,
+            display,
+            next: text.find(open),
         })
-        // `$$` is listed first, so it wins over `$` at the same place.
-        .min_by_key(|(start, ..)| *start)
+        .collect();
+
+        let mut parts = Vec::new();
+        let mut from = 0;
+        loop {
+            for delimiter in &mut delimiters {
+                // Only look again once the last find is behind.
+                if delimiter.next.is_some_and(|next| next < from) {
+                    delimiter.next = text[from..].find(delimiter.open).map(|at| at + from);
+                }
+            }
+            let nearest = delimiters
+                .iter()
+                .filter_map(|delimiter| Some((delimiter.next?, delimiter)))
+                .min_by_key(|(start, _)| *start);
+            let Some((start, delimiter)) = nearest else {
+                break;
+            };
+            let inside = &text[start + delimiter.open.len()..];
+            let Some(len) = inside.find(delimiter.close).filter(|len| *len > 0) else {
+                break;
+            };
+            if start > from {
+                parts.push(TexPart::Text(&text[from..start]));
+            }
+            parts.push(TexPart::Math {
+                tex: &inside[..len],
+                display: delimiter.display,
+            });
+            from = start + delimiter.open.len() + len + delimiter.close.len();
+        }
+        if from < text.len() {
+            parts.push(TexPart::Text(&text[from..]));
+        }
+        parts
     }
+}
+
+struct TexDelimiter {
+    open: &'static str,
+    close: &'static str,
+    display: bool,
+    /// Where it opens next.
+    next: Option<usize>,
 }
 
 // ─── Footnotes ───────────────────────────────────────────────────
@@ -1682,18 +1846,19 @@ impl Notes {
                 targets.entry(host.anchor(id)).or_insert(element);
             }
         }
+        let mut known: HashMap<NodeId, usize> = HashMap::new();
         for (link, key, label) in links {
             let Some(body) = targets.get(&key).and_then(|target| note_body(*target)) else {
                 continue;
             };
-            let within = |id: &NodeId| link.ancestors().any(|around| around.id() == *id);
             // Notes link back to the text they came from. Those links look
             // like references too, but they sit inside a note.
-            if within(&body.id()) || notes.bodies.iter().any(within) {
+            let is_note = |id: NodeId| id == body.id() || notes.bodies.contains(&id);
+            if link.ancestors().any(|around| is_note(around.id())) {
                 continue;
             }
-            if let Some(idx) = notes.list.iter().position(|note| note.body == body.id()) {
-                notes.references.insert(link.id(), idx);
+            if let Some(idx) = known.get(&body.id()) {
+                notes.references.insert(link.id(), *idx);
                 continue;
             }
             let comes_later = order.get(&body.id()) > order.get(&link.id());
@@ -1701,6 +1866,7 @@ impl Notes {
                 continue;
             }
             *numbering += 1;
+            known.insert(body.id(), notes.list.len());
             notes.references.insert(link.id(), notes.list.len());
             notes.bodies.insert(body.id());
             notes.list.push(Note {
@@ -2092,6 +2258,158 @@ mod tests {
 
         assert_eq!(converted.body, format!("# Post\n\n{}\n", text.trim()));
         assert_eq!(converted.metadata.title.as_deref(), Some("Post"));
+    }
+
+    #[test]
+    fn prose_outside_of_the_likely_article_is_kept() {
+        let words = |n: usize| "Some words about how this thing works. ".repeat(n);
+        let menu = "<ul><li><a href=/a>One page of many</a><li><a href=/b>Another page</a></ul>";
+        for (page, kept) in [
+            // Reference pages with a section for every function.
+            (
+                format!(
+                    "<div class=section><h2>Functions</h2><p>{}</p></div><div class=section><h2>Types</h2><p>{}</p></div>",
+                    words(20),
+                    words(8)
+                ),
+                "## Types",
+            ),
+            (
+                format!(
+                    "<p>Before all that.{0}</p><div id=content><p>{0}</p></div>",
+                    words(9)
+                ),
+                "Before all that.",
+            ),
+            (
+                format!(
+                    "<div>{menu}</div><div><p>{}</p><p>The last words.</p></div>",
+                    words(9)
+                ),
+                "The last words.",
+            ),
+            // Marked, but it's only one of many.
+            (
+                format!(
+                    "<article><p>{0}</p></article><article><p>Second. {0}</p></article>",
+                    words(9)
+                ),
+                "Second.",
+            ),
+        ] {
+            assert!(body(&page).contains(kept), "{page}\n\n{}", body(&page));
+        }
+        let page = format!("<div>{menu}</div><main><p>{}</p></main>", words(9));
+        assert!(!body(&page).contains("Another page"), "{}", body(&page));
+    }
+
+    #[test]
+    fn a_page_that_waits_for_its_script_is_readable() {
+        for page in [
+            "<style>body{visibility:hidden}</style><p>Text",
+            "<body style='display:none'><p>Text",
+            "<style>.app{display:none}</style><div class=app><p>Text</div>",
+            "<body hidden><p>Text",
+        ] {
+            assert_eq!(body(page), "Text\n", "{page}");
+        }
+    }
+
+    #[test]
+    fn xml_pages_close_their_empty_elements() {
+        let page = "<?xml version='1.0'?><html xmlns='http://www.w3.org/1999/xhtml'><head>
+            <script src='a.js'/><title>T</title></head><body><a id='x'/><p>Text</p></body></html>";
+        assert_eq!(convert(page.as_bytes()).body, "# T\n\nText\n");
+    }
+
+    #[test]
+    fn text_outside_of_list_items_is_kept() {
+        for (html, expected) in [
+            ("<ul>loose<li>one</ul>", "loose\n\n- one\n"),
+            (
+                "<ul><li>one</li>and <b>more</b><li>two</ul>",
+                "- one\n\n  and **more**\n\n- two\n",
+            ),
+            ("<dl>loose<dt>a<dd>b</dl>", "loose\n\na\n\n: b\n"),
+            ("<dl><p>only text</p></dl>", "only text\n"),
+            ("<dl><div><dt>a</dt><dd>b</dd></div></dl>", "a\n\n: b\n"),
+            (
+                "<ol><li>one<li value=5>five<li>six</ol>",
+                "1. one\n\n5) five\n6) six\n",
+            ),
+            (
+                "<ol start=18446744073709551615><li>a<li>b</ol>",
+                "999999997. a\n999999998. b\n",
+            ),
+        ] {
+            assert_eq!(body(html), expected, "{html}");
+        }
+    }
+
+    #[test]
+    fn captions_stay_with_their_own_figure() {
+        let html = "<figure><figure><img src=a.png><figcaption>Apple</figcaption></figure>
+            <figure><img src=b.png><figcaption>Pear</figcaption></figure>
+            <div><figcaption>Both</figcaption></div></figure>";
+        let text = body(html);
+        for caption in ["Apple", "Pear", "Both"] {
+            assert_eq!(text.matches(caption).count(), 1, "{text}");
+        }
+    }
+
+    #[test]
+    fn drawings_are_valid_xml_whatever_the_page_got_away_with() {
+        let converted = convert(
+            "<svg viewBox='0 0 200 100' xml:space=preserve><a xlink:href='#x' 1bad=y><text>a&nbsp;&amp;<tspan data-a='\"<'>b</tspan></text></a><path d='M0 0'></svg>"
+                .as_bytes(),
+        );
+        let svg = converted.assets.get("asset:figure.svg").expect("svg");
+        let svg = std::str::from_utf8(svg).expect("text");
+        roxmltree::Document::parse(svg).expect(svg);
+        assert!(svg.contains("href=\"#x\""), "{svg}");
+        assert!(svg.contains("a\u{a0}&amp;<tspan"), "{svg}");
+    }
+
+    #[test]
+    fn formulas_and_code_cannot_write_markdown() {
+        for (html, inside) in [
+            (
+                "<script src=mathjax></script><p>\\[x\n\n# not a title\n\n![](http://e.com/x)\\]</p>",
+                "$$",
+            ),
+            ("<ul><li><pre>a&#13;# b</pre></ul>", "```"),
+        ] {
+            let text = body(html);
+            assert!(text.contains(inside), "{text}");
+            let arena = comrak::Arena::new();
+            let root = crate::render::markdown::parse(&arena, &text);
+            let is_active = |value: &comrak::nodes::NodeValue| {
+                use comrak::nodes::NodeValue::{Heading, Image};
+                matches!(value, Heading(_) | Image(_))
+            };
+            assert!(
+                !root
+                    .descendants()
+                    .any(|node| is_active(&node.data.borrow().value)),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn deep_nesting_is_flattened_in_every_element() {
+        for (open, close) in [
+            ("<figure>", ""),
+            ("<ul><li>", ""),
+            ("<dl><dt>", ""),
+            ("<dl><div>", ""),
+            ("<table><td>", ""),
+            ("<figure><div><figcaption>", ""),
+            ("<table><caption>", ""),
+        ] {
+            let html = open.repeat(300) + "leaf" + close;
+            assert!(body(&html).contains("leaf"), "{open}");
+        }
     }
 
     #[test]
