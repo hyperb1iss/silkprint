@@ -280,6 +280,7 @@ struct HeadingLevel<'a> {
 
 #[allow(clippy::too_many_lines)]
 fn emit_heading_rules(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
+    let mono_font = default_if_empty(&t.fonts.mono, "JetBrains Mono");
     let heading_font = default_if_empty(&t.fonts.heading, "Inter");
     let heading_color = default_if_empty(&t.headings.color, &t.text.color);
 
@@ -411,8 +412,12 @@ fn emit_heading_rules(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
             let _ = writeln!(out, "    #set par(leading: {heading_leading:.2}em)");
         }
 
-        // Inline code in headings: strip box styling, inherit heading color/size
-        out.push_str("    #show raw.where(block: false): r => r\n");
+        // Code in a title belongs to the title. Handing back anything but plain
+        // text would let the rule for code in a paragraph draw its box.
+        let _ = writeln!(
+            out,
+            "    #show raw.where(block: false): r => text(font: \"{mono_font}\", size: 1.1em, r.text)"
+        );
 
         // H6 uppercase treatment
         if hl.tokens.uppercase == Some(true) {
@@ -480,7 +485,7 @@ fn emit_inline_code_rule(out: &mut String, t: &crate::theme::tokens::ThemeTokens
     let border_color = default_if_empty(&t.code_inline.border_color, "#e2e2e8");
     let radius = default_if_empty(&t.code_inline.border_radius, "3pt");
 
-    out.push_str("#show raw.where(block: false): it => {\n");
+    out.push_str("#let silkprint-code(it) = {\n");
     out.push_str("  box(\n");
     let _ = writeln!(out, "    fill: rgb(\"{bg}\"),");
     let _ = writeln!(out, "    stroke: 0.5pt + rgb(\"{border_color}\"),");
@@ -493,7 +498,8 @@ fn emit_inline_code_rule(out: &mut String, t: &crate::theme::tokens::ThemeTokens
     );
     out.push_str("    #it\n");
     out.push_str("  ]\n");
-    out.push_str("}\n\n");
+    out.push_str("}\n");
+    out.push_str("#show raw.where(block: false): silkprint-code\n\n");
 }
 
 fn emit_link_rule(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
@@ -741,6 +747,14 @@ fn emit_table_rules(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
         "#show table.cell.where(y: 0): set text(font: \"{header_font}\", weight: {header_weight}, fill: rgb(\"{header_color}\"))"
     );
 
+    // The box around code is made for the page. On a header in a strong color,
+    // the header's text would be unreadable in it.
+    let mono_font = default_if_empty(&t.fonts.mono, "JetBrains Mono");
+    let _ = writeln!(
+        out,
+        "#show table.cell.where(y: 0): it => {{\n  show raw.where(block: false): r => text(font: \"{mono_font}\", size: 1.1em, r.text)\n  it\n}}"
+    );
+
     let header_border_color = default_if_empty(&t.table.header_border_color, "#c8c8d4");
     let header_border_width = default_if_empty(&t.table.header_border_width, "1.5pt");
     let _ = writeln!(
@@ -768,7 +782,7 @@ fn emit_table_rules(out: &mut String, t: &crate::theme::tokens::ThemeTokens) {
     };
     let _ = writeln!(
         out,
-        "#let silkprint-headless(body) = {{\n  set table(fill: {stripe})\n  show table.cell.where(y: 0): set text(font: \"{body_font}\", weight: {body_weight}{color})\n  show table.cell.where(y: 0): set table.cell(stroke: (bottom: {row_border_width} + rgb(\"{row_border_color}\")))\n  body\n}}"
+        "#let silkprint-headless(body) = {{\n  set table(fill: {stripe})\n  show table.cell.where(y: 0): set text(font: \"{body_font}\", weight: {body_weight}{color})\n  show table.cell.where(y: 0): it => {{ show raw.where(block: false): silkprint-code; it }}\n  show table.cell.where(y: 0): set table.cell(stroke: (bottom: {row_border_width} + rgb(\"{row_border_color}\")))\n  body\n}}"
     );
 
     out.push('\n');

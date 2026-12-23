@@ -1,6 +1,5 @@
 ---
 source: tests/snapshots.rs
-assertion_line: 22
 expression: typst
 ---
 #set document(
@@ -43,7 +42,7 @@ expression: typst
   block(below: 12pt)[
     #set text(font: "Inter", size: 22pt, weight: 700, fill: rgb("#b31e7f"), hyphenate: false, tracking: -0.015em)
     #set par(leading: 0.40em)
-    #show raw.where(block: false): r => r
+    #show raw.where(block: false): r => text(font: "JetBrains Mono", size: 1.1em, r.text)
     #it.body
   ]
   line(length: 100%, stroke: 0.5pt + rgb("#b31e7f"))
@@ -54,7 +53,7 @@ expression: typst
   block(below: 9pt)[
     #set text(font: "Inter", size: 15pt, weight: 600, fill: rgb("#0a5fd1"), hyphenate: false, tracking: -0.015em)
     #set par(leading: 0.45em)
-    #show raw.where(block: false): r => r
+    #show raw.where(block: false): r => text(font: "JetBrains Mono", size: 1.1em, r.text)
     #it.body
   ]
   line(length: 100%, stroke: 0.5pt + rgb("#b31e7f"))
@@ -65,7 +64,7 @@ expression: typst
   block(below: 6pt)[
     #set text(font: "Inter", size: 12pt, weight: 600, fill: rgb("#0a5fd1"), hyphenate: false, tracking: -0.015em)
     #set par(leading: 0.50em)
-    #show raw.where(block: false): r => r
+    #show raw.where(block: false): r => text(font: "JetBrains Mono", size: 1.1em, r.text)
     #it.body
   ]
 }
@@ -75,7 +74,7 @@ expression: typst
   block(below: 5pt)[
     #set text(font: "Inter", size: 10.5pt, weight: 500, fill: rgb("#0a5fd1"), hyphenate: false, tracking: -0.015em)
     #set par(leading: 0.50em)
-    #show raw.where(block: false): r => r
+    #show raw.where(block: false): r => text(font: "JetBrains Mono", size: 1.1em, r.text)
     #it.body
   ]
 }
@@ -85,7 +84,7 @@ expression: typst
   block(below: 4pt)[
     #set text(font: "Inter", size: 9.5pt, weight: 500, fill: rgb("#0a5fd1"), hyphenate: false, tracking: -0.015em)
     #set par(leading: 0.55em)
-    #show raw.where(block: false): r => r
+    #show raw.where(block: false): r => text(font: "JetBrains Mono", size: 1.1em, r.text)
     #it.body
   ]
 }
@@ -95,7 +94,7 @@ expression: typst
   block(below: 4pt)[
     #set text(font: "Inter", size: 9pt, weight: 600, fill: rgb("#b31e7f"), hyphenate: false, tracking: 0.08em)
     #set par(leading: 0.55em)
-    #show raw.where(block: false): r => r
+    #show raw.where(block: false): r => text(font: "JetBrains Mono", size: 1.1em, r.text)
     #upper(it.body)
   ]
 }
@@ -115,7 +114,7 @@ expression: typst
   ]
 }
 
-#show raw.where(block: false): it => {
+#let silkprint-code(it) = {
   box(
     fill: rgb("#f5ecd9"),
     stroke: 0.5pt + rgb("#e2d6b6"),
@@ -126,6 +125,7 @@ expression: typst
     #it
   ]
 }
+#show raw.where(block: false): silkprint-code
 
 #show link: it => {
   set text(fill: rgb("#0a5fd1"), ligatures: false)
@@ -175,10 +175,15 @@ expression: typst
 )
 #show table: set text(size: 8pt)
 #show table.cell.where(y: 0): set text(font: "Inter", weight: 600, fill: rgb("#ffffff"))
+#show table.cell.where(y: 0): it => {
+  show raw.where(block: false): r => text(font: "JetBrains Mono", size: 1.1em, r.text)
+  it
+}
 #show table.cell.where(y: 0): set table.cell(stroke: (bottom: 1.5pt + rgb("#0a5fd1")))
 #let silkprint-headless(body) = {
   set table(fill: (_, y) => if calc.odd(y) { rgb("#f5ecd9") })
   show table.cell.where(y: 0): set text(font: "Inter", weight: 400, fill: rgb("#1d1a2e"))
+  show table.cell.where(y: 0): it => { show raw.where(block: false): silkprint-code; it }
   show table.cell.where(y: 0): set table.cell(stroke: (bottom: 0.5pt + rgb("#e2d6b6")))
   body
 }
