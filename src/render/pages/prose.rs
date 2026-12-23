@@ -1,6 +1,6 @@
 //! Decides which line breaks are real and which are just where the page ended.
 
-use super::layout::{Line, PlacedChar};
+use super::layout::{Line, PlacedChar, Word};
 
 /// How a line connects to the one after it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,7 +116,9 @@ fn blocks(region: &[Line]) -> Vec<std::ops::Range<usize>> {
             } else {
                 step < (line.size * 1.9).max(leading * 1.1)
             };
-            if is_even && step > 0.0 && similar_size(line, previous) && line.mono == previous.mono {
+            let belongs = (similar_size(line, previous) && line.mono == previous.mono)
+                || cuts_address(previous, line);
+            if is_even && step > 0.0 && belongs {
                 // The tightest step so far is the leading of this block.
                 pitch = if block.len() > 1 {
                     step.min(pitch)
@@ -241,11 +243,19 @@ fn block_joins(block: &[Line], tabular: &[bool], margin: &Margin) -> Vec<Join> {
             out.push(Join::Break);
             break;
         };
+        // Code can have addresses too, but only prose wraps them.
+        if (!line.mono || at > paragraph) && cuts_address(line, next) && wrapped(line, next, margin)
+        {
+            out.push(Join::Tight);
+            continue;
+        }
         let continues = !line.mono
             && !tabular[at]
             && !tabular[at + 1]
             && !has_leader(line_chars(line))
-            && !(starts_item(next) && (starts_bullet(next) || is_loose(line)))
+            && !(starts_item(next)
+                && (starts_bullet(next) || is_loose(line))
+                && !names(line, next))
             && !(starts_section(next)
                 && (starts_section(line) || starts_item(line) || has_leader(line_chars(next))))
             && wrapped(line, next, margin)
@@ -281,6 +291,28 @@ fn wrapped(line: &Line, next: &Line, margin: &Margin) -> bool {
     } else {
         margin.is_certain && room < needed + line.size * 0.5
     }
+}
+
+/// Whether a web address was too long for `line` and goes on in `next`.
+fn cuts_address(line: &Line, next: &Line) -> bool {
+    let text = |word: &Word| -> String { word.chars.iter().map(|c| c.ch).collect() };
+    let (Some(last), Some(first)) = (line.words.last(), next.words.first()) else {
+        return false;
+    };
+    let (last, first) = (text(last), text(first));
+    let is_address = ["http://", "https://", "www.", "doi.org/"]
+        .iter()
+        .any(|start| last.contains(start))
+        // The rest of one that takes up more than two lines.
+        || (line.words.len() == 1 && last.contains('/'));
+    if last.ends_with("http:") || last.ends_with("https:") {
+        return first.starts_with('/');
+    }
+    // A word that follows an address looks like a word.
+    let is_piece = first
+        .trim_end_matches(['.', ',', ';', ')'])
+        .contains(|c: char| c.is_ascii_digit() || "/._-=&?%#~".contains(c));
+    is_address && (next.mono || is_piece || last.ends_with(['/', '-', '_', '=', '?', '&']))
 }
 
 fn carries_on(line: &Line, next: &Line) -> bool {
@@ -443,6 +475,25 @@ fn starts_item(line: &Line) -> bool {
     };
     let mark: String = mark.chars.iter().map(|c| c.ch).collect();
     is_enumerator(&mark)
+}
+
+/// The capital letter in front of a line that starts like `W. Zaremba`.
+fn initial(line: &Line) -> Option<char> {
+    match line.words.first()?.chars.as_slice() {
+        [letter, dot] if letter.ch.is_ascii_uppercase() && dot.ch == '.' => Some(letter.ch),
+        _ => None,
+    }
+}
+
+/// Whether `next` starts with somebody's initial, in a list of names, rather
+/// than being item `W.` of something.
+fn names(line: &Line, next: &Line) -> bool {
+    let Some(letter) = initial(next) else {
+        return false;
+    };
+    let is_next_item =
+        initial(line).is_some_and(|before| u32::from(letter) == u32::from(before) + 1);
+    !is_next_item && !ends_sentence(line)
 }
 
 /// Starts with a nested section number such as `3.1`.

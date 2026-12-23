@@ -41,6 +41,9 @@ pub enum LinkTarget {
     Url(String),
     Page {
         page: usize,
+        /// Distances from the left and the top of that page in points, if the
+        /// link gives them.
+        x: Option<f32>,
         y: Option<f32>,
     },
 }
@@ -55,6 +58,7 @@ pub(super) struct Destinations {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Spot {
     page: usize,
+    x: Option<f32>,
     y: Option<f32>,
 }
 
@@ -154,7 +158,8 @@ impl Destinations {
             .map(|item| item?.into_number().map(|n: Number| n.as_f64()))
             .collect();
         let number = |at: usize| numbers.get(at).copied().flatten();
-        let height = |x: f64, y: f64| place(page, kurbo::Point::new(x, y)).1;
+        let spot = |x: f64, y: f64| place(page, kurbo::Point::new(x, y));
+        let height = |x: f64, y: f64| spot(x, y).1;
         // On a page turned sideways the height depends on the horizontal
         // position alone, so without one there is nothing to go by.
         let anywhere = |y: f64| {
@@ -175,14 +180,23 @@ impl Destinations {
             },
             _ => None,
         };
-        let y = y.map(|y| y.clamp(0.0, page_size(page).1));
-        Some(Spot { page: index, y })
+        let x = match (kind.as_deref(), number(0), number(1)) {
+            (Some(b"XYZ" | b"FitR"), Some(left), Some(other)) => Some(spot(left, other).0),
+            _ => None,
+        };
+        let size = page_size(page);
+        Some(Spot {
+            page: index,
+            x: x.map(|x| x.clamp(0.0, size.0)),
+            y: y.map(|y| y.clamp(0.0, size.1)),
+        })
     }
 
     /// Where an outline item or a link annotation leads.
     fn follow(&self, pdf: &Pdf, item: &Dict<'_>) -> Option<LinkTarget> {
         let to_page = |spot: Spot| LinkTarget::Page {
             page: spot.page,
+            x: spot.x,
             y: spot.y,
         };
         if let Some(destination) = item.get::<Object<'_>>("Dest") {
@@ -223,7 +237,7 @@ pub(super) fn outline(pdf: &Pdf, destinations: &Destinations) -> Vec<OutlineEntr
             .map(|title| decode_text(title.as_bytes()))
             .unwrap_or_default();
         let spot = match destinations.follow(pdf, &item) {
-            Some(LinkTarget::Page { page, y }) => Some(Spot { page, y }),
+            Some(LinkTarget::Page { page, x, y }) => Some(Spot { page, x, y }),
             _ => None,
         };
         found.push((title, level, spot));
@@ -253,7 +267,7 @@ pub(super) fn outline(pdf: &Pdf, destinations: &Destinations) -> Vec<OutlineEntr
             Some(spot) => Some((level, spot)),
             None => following.map(|(highest, spot)| (highest.min(level), spot)),
         };
-        if let Some(Spot { page, y }) = spot
+        if let Some(Spot { page, y, .. }) = spot
             && !title.is_empty()
         {
             entries.push(OutlineEntry {

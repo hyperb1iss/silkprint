@@ -7,9 +7,8 @@
 
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::Duration;
 
@@ -67,17 +66,24 @@ impl Failure {
 /// Runs against a worker's engine; returns `false` if it panicked.
 type Job = Box<dyn for<'e, 'a> FnOnce(&'e Engine<'a>) -> bool + Send>;
 
+struct Worker {
+    jobs: Sender<Job>,
+    /// Gone once the thread has ended.
+    alive: Weak<()>,
+}
+
 #[derive(Default)]
 struct Roster {
-    idle: Vec<Sender<Job>>,
+    idle: Vec<Worker>,
     live: usize,
+    /// Workers given up on that are still running.
+    runaways: Vec<Weak<()>>,
 }
 
 pub(super) struct Pool {
     pdf: Arc<Pdf>,
     roster: Mutex<Roster>,
     freed: Condvar,
-    runaways: Arc<AtomicUsize>,
     capacity: usize,
 }
 
@@ -88,7 +94,6 @@ impl Pool {
             pdf,
             roster: Mutex::default(),
             freed: Condvar::new(),
-            runaways: Arc::default(),
             capacity: (cores / 2).clamp(2, 8),
         }
     }
@@ -106,7 +111,7 @@ impl Pool {
     {
         let (reply, outcome) = mpsc::channel();
         let worker = self.claim()?;
-        let sent = worker.send(Box::new(move |engine| {
+        let sent = worker.jobs.send(Box::new(move |engine| {
             let result = catch_unwind(AssertUnwindSafe(|| task(engine)));
             let clean = result.is_ok();
             // The caller may have given up already; that is its business.
@@ -128,22 +133,24 @@ impl Pool {
                 Err(Failure::Panicked)
             }
             Err(RecvTimeoutError::Timeout) => {
-                // Threads cannot be killed. Dropping the handle makes the
-                // worker exit once its job ends; it is counted until then.
-                self.runaways.fetch_add(1, Ordering::Relaxed);
+                // Threads cannot be killed. Without its sender the worker exits
+                // once its job ends; it is counted until then.
+                self.roster().runaways.push(worker.alive);
+                drop(worker.jobs);
                 self.retire();
                 Err(Failure::TimedOut)
             }
         }
     }
 
-    fn claim(&self) -> Result<Sender<Job>, Failure> {
+    fn claim(&self) -> Result<Worker, Failure> {
         let mut roster = self.roster();
         loop {
             if let Some(worker) = roster.idle.pop() {
                 return Ok(worker);
             }
-            if self.runaways.load(Ordering::Relaxed) >= MAX_RUNAWAYS {
+            roster.runaways.retain(|worker| worker.strong_count() > 0);
+            if roster.runaways.len() >= MAX_RUNAWAYS {
                 return Err(Failure::Unresponsive);
             }
             if roster.live < self.capacity {
@@ -158,7 +165,7 @@ impl Pool {
         }
     }
 
-    fn release(&self, worker: Sender<Job>) {
+    fn release(&self, worker: Worker) {
         self.roster().idle.push(worker);
         self.freed.notify_one();
     }
@@ -175,18 +182,20 @@ impl Pool {
         self.roster.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn spawn(&self) -> Result<Sender<Job>, Failure> {
+    fn spawn(&self) -> Result<Worker, Failure> {
         let (jobs, inbox) = mpsc::channel();
         let pdf = Arc::clone(&self.pdf);
-        let runaways = Arc::clone(&self.runaways);
+        let running = Arc::new(());
+        let alive = Arc::downgrade(&running);
         thread::Builder::new()
             .name("silkprint-pdf".to_owned())
             .stack_size(STACK_BYTES)
             .spawn(move || {
                 SHIELDED.set(true);
-                serve(&pdf, &inbox, &runaways);
+                serve(&pdf, &inbox);
+                drop(running);
             })
-            .map(|_| jobs)
+            .map(|_| Worker { jobs, alive })
             .map_err(|error| {
                 tracing::warn!(%error, "could not start a PDF worker");
                 Failure::Unresponsive
@@ -194,7 +203,7 @@ impl Pool {
     }
 }
 
-fn serve(pdf: &Pdf, inbox: &Receiver<Job>, runaways: &AtomicUsize) {
+fn serve(pdf: &Pdf, inbox: &Receiver<Job>) {
     let mut next = inbox.recv().ok();
     while next.is_some() {
         let engine = Engine::new(pdf);
@@ -213,11 +222,6 @@ fn serve(pdf: &Pdf, inbox: &Receiver<Job>, runaways: &AtomicUsize) {
             next = inbox.recv().ok();
         }
     }
-    // The handle is gone: either the document was closed, or this worker was
-    // written off as a runaway and has now come back.
-    let _ = runaways.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
-        count.checked_sub(1)
-    });
 }
 
 /// Runs `task` on a throwaway thread with the same guarantees as [`Pool::run`].

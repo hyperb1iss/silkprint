@@ -42,6 +42,15 @@ pub struct Highlight {
     pub color: Rgba<u8>,
 }
 
+impl Highlight {
+    /// Paints over a page already drawn at `scale` pixels per point. Takes a
+    /// part of a page too, as long as `rect` is relative to that part and the
+    /// part holds all of it: the colors are judged by what is under it.
+    pub fn paint(&self, image: &mut RgbaImage, scale: f32) {
+        tint(image, self, scale);
+    }
+}
+
 /// The raster size for a page at a requested width, scaled down if the result
 /// would be unreasonably large. The aspect ratio is always the page's.
 pub(super) fn raster_size(page: (f32, f32), width_px: u32) -> (u32, u32) {
@@ -109,7 +118,7 @@ pub(super) fn dress(
         recolor(image, &Night::new(background, foreground), &photos);
     }
     for highlight in &style.highlights {
-        tint(image, highlight, scale);
+        highlight.paint(image, scale);
     }
 }
 

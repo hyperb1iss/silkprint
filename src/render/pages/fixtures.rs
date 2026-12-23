@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 /// Collects numbered objects and writes them out with a valid xref table.
-pub(super) struct Builder {
+pub(crate) struct Builder {
     objects: Vec<Vec<u8>>,
 }
 
@@ -83,7 +83,7 @@ impl Builder {
 }
 
 /// Content that prints `text` at a position, in PDF's bottom-up coordinates.
-pub(super) fn show(x: f32, y: f32, size: f32, text: &str) -> String {
+pub(crate) fn show(x: f32, y: f32, size: f32, text: &str) -> String {
     let text = text
         .replace('\\', "\\\\")
         .replace('(', "\\(")
@@ -92,7 +92,7 @@ pub(super) fn show(x: f32, y: f32, size: f32, text: &str) -> String {
 }
 
 /// Content that prints lines downwards from `top`, 12 points apart, at 10 pt.
-pub(super) fn show_lines(x: f32, top: f32, lines: &[&str]) -> String {
+pub(crate) fn show_lines(x: f32, top: f32, lines: &[&str]) -> String {
     let mut y = top;
     let mut out = String::new();
     for line in lines {
@@ -103,7 +103,7 @@ pub(super) fn show_lines(x: f32, top: f32, lines: &[&str]) -> String {
 }
 
 /// A letter-size document with one page per content string.
-pub(super) fn pages(contents: &[String]) -> Vec<u8> {
+pub(crate) fn pages(contents: &[String]) -> Vec<u8> {
     let mut builder = Builder::new();
     let pages: Vec<usize> = contents
         .iter()
@@ -113,7 +113,7 @@ pub(super) fn pages(contents: &[String]) -> Vec<u8> {
 }
 
 /// A single page with one line of text near the top.
-pub(super) fn text_page(text: &str) -> Vec<u8> {
+pub(crate) fn text_page(text: &str) -> Vec<u8> {
     pages(&[show(72.0, 700.0, 12.0, text)])
 }
 
@@ -137,7 +137,7 @@ fn helvetica_width(ch: char) -> u16 {
 
 /// One page with lines set 12 points apart from the top down, where each item
 /// is a single glyph, 6 points wide, that stands for any text at all.
-pub(super) fn glyph_page(lines: &[Vec<&str>]) -> Vec<u8> {
+pub(crate) fn glyph_page(lines: &[Vec<&str>]) -> Vec<u8> {
     let mut known: Vec<&str> = Vec::new();
     let mut content = String::new();
     for (row, line) in lines.iter().enumerate() {

@@ -107,12 +107,9 @@ impl PageText {
         (0..self.lines.len()).map(|index| Line { page: self, index })
     }
 
-    pub(super) fn char_count(&self) -> usize {
-        self.chars.len()
-    }
-
     /// Finds `query`, ignoring case unless it contains an uppercase letter.
-    pub(super) fn search(&self, query: &str) -> Vec<Match> {
+    /// Line breaks count as spaces, and hyphenated words are found whole.
+    pub fn search(&self, query: &str) -> Vec<Match> {
         let has_upper = query.chars().any(char::is_uppercase);
         let needle = fold_query(query, has_upper);
         if needle.is_empty() {
@@ -160,13 +157,15 @@ impl PageText {
         hay
     }
 
-    /// Everything between two points, following the reading order rather than
-    /// the rectangle they span.
-    pub(super) fn select(&self, from: Point, to: Point) -> Selection {
-        let (Some(a), Some(b)) = (self.caret(from), self.caret(to)) else {
-            return Selection::default();
-        };
-        let range = a.min(b)..a.max(b);
+    /// How many characters there are, spaces and line breaks left out.
+    /// Selections are ranges of them, in reading order.
+    pub fn len(&self) -> usize {
+        self.chars.len()
+    }
+
+    /// The text of a range of characters, and the boxes to highlight for it.
+    pub fn select(&self, range: Range<usize>) -> Selection {
+        let range = overlap(&range, &(0..self.len()));
         if range.is_empty() {
             return Selection::default();
         }
@@ -176,8 +175,36 @@ impl PageText {
         }
     }
 
-    /// The gap between characters nearest to `point`, as a character index.
-    fn caret(&self, point: Point) -> Option<usize> {
+    /// The word printed at `point`.
+    pub fn word_at(&self, point: Point) -> Option<Range<usize>> {
+        self.lines()
+            .flat_map(|line| line.words())
+            .find_map(|word| word.rect().contains(point).then(|| word.span.chars.clone()))
+    }
+
+    /// The paragraph printed around `point`.
+    pub fn paragraph_at(&self, point: Point) -> Option<Range<usize>> {
+        let at = self.lines().position(|line| line.rect().contains(point))?;
+        let ends = |line: &LineSpan| line.join == Join::Break;
+        let first = self.lines[..at]
+            .iter()
+            .rposition(ends)
+            .map_or(0, |end| end + 1);
+        let last = self.lines[at..]
+            .iter()
+            .position(ends)
+            .map_or(self.lines.len() - 1, |end| at + end);
+        let (first, last) = (
+            self.line_chars(&self.lines[first]),
+            self.line_chars(&self.lines[last]),
+        );
+        Some(first.start..last.end)
+    }
+
+    /// The gap between characters nearest to `point`: where a selection
+    /// started or ended there would. A drag down one column leaves the other
+    /// alone, since columns are read one after the other. `None` without text.
+    pub fn caret(&self, point: Point) -> Option<usize> {
         // Text beside the pointer matters more than text above or below it.
         const ACROSS_WEIGHT: f32 = 3.0;
         let distance = |span: f32, low: f32, high: f32| (low - span).max(span - high).max(0.0);

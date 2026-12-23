@@ -12,7 +12,7 @@
 //! decompression bomb has to be stopped from outside the process.
 
 #[cfg(test)]
-mod fixtures;
+pub(crate) mod fixtures;
 mod geometry;
 mod guard;
 mod layout;
@@ -27,6 +27,10 @@ mod text;
 mod worker;
 
 use std::collections::HashMap;
+use std::fmt;
+use std::fs::File;
+use std::io::Read as _;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError};
 use std::thread;
@@ -38,6 +42,7 @@ use crate::error::SilkprintError;
 
 pub use geometry::{Point, Rect};
 pub use raster::{Highlight, PageStyle, Paper};
+pub use reflow::Reflowed;
 pub use structure::{Link, LinkTarget, OutlineEntry};
 pub use text::{Line, Match, PageText, Selection, Word};
 pub use worker::shield_panic_hook;
@@ -51,9 +56,29 @@ use worker::{Failure, Pool};
 /// dense pages fit; beyond that the least recently used are scanned again.
 const TEXT_BUDGET: usize = 8_000_000;
 
+/// Whether `bytes` begin the way a PDF does.
+pub fn is_pdf(bytes: &[u8]) -> bool {
+    bytes.trim_ascii_start().starts_with(b"%PDF-")
+}
+
+/// Whether a file is named like a PDF.
+pub fn is_pdf_path(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+}
+
 /// An open PDF. Clones share everything, caches included.
 #[derive(Clone)]
 pub struct PagedDocument(Arc<Inner>);
+
+impl fmt::Debug for PagedDocument {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PagedDocument")
+            .field("title", &self.0.title)
+            .field("pages", &self.page_count())
+            .finish_non_exhaustive()
+    }
+}
 
 struct Inner {
     pool: Pool,
@@ -142,6 +167,26 @@ impl PagedDocument {
         })))
     }
 
+    /// Opens a file if it is a PDF: going by its name, or else by how it
+    /// starts.
+    pub fn read(path: &Path) -> Result<Option<Self>, SilkprintError> {
+        let unreadable = |source| SilkprintError::InputRead {
+            path: path.display().to_string(),
+            source,
+        };
+        let mut file = File::open(path).map_err(unreadable)?;
+        let mut bytes = Vec::new();
+        file.by_ref()
+            .take(64)
+            .read_to_end(&mut bytes)
+            .map_err(unreadable)?;
+        if !is_pdf_path(path) && !is_pdf(&bytes) {
+            return Ok(None);
+        }
+        file.read_to_end(&mut bytes).map_err(unreadable)?;
+        Self::open(bytes, None).map(Some)
+    }
+
     /// At least 1.
     pub fn page_count(&self) -> usize {
         self.0.sizes.len()
@@ -204,25 +249,6 @@ impl PagedDocument {
         )
     }
 
-    /// Finds `query` on a page, ignoring case unless it contains an uppercase
-    /// letter. Line breaks count as spaces, and hyphenated words are found
-    /// whole.
-    pub fn search(&self, query: &str, page: usize) -> Vec<Match> {
-        self.text(page).search(query)
-    }
-
-    /// The text between two points, as dragged out with a mouse, along with
-    /// the boxes to highlight. Follows the reading order, so a drag down one
-    /// column leaves the other alone.
-    pub fn select(&self, page: usize, from: Point, to: Point) -> Selection {
-        self.text(page).select(from, to)
-    }
-
-    /// The text between two points; see [`Self::select`].
-    pub fn text_in(&self, page: usize, from: Point, to: Point) -> String {
-        self.select(page, from, to).text
-    }
-
     /// Draws a page `width_px` wide, with the height following from the page's
     /// proportions. Requests past 16,384 pixels a side or 64 megapixels are
     /// scaled down to fit.
@@ -274,7 +300,7 @@ impl PagedDocument {
     ///
     /// Pages too broken to read are left out. It fails only if pages could not
     /// be read for now, because too many workers are held up by others.
-    pub fn reflow(&self) -> Result<String, SilkprintError> {
+    pub fn reflow(&self) -> Result<Reflowed, SilkprintError> {
         let next = AtomicUsize::new(0);
         let pages: Vec<OnceLock<Result<reflow::Page, SilkprintError>>> =
             (0..self.page_count()).map(|_| OnceLock::new()).collect();
@@ -298,7 +324,7 @@ impl PagedDocument {
             .into_iter()
             .filter_map(OnceLock::into_inner)
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(reflow::markdown(&pages, self.outline()))
+        Ok(reflow::reflow(&pages, self.outline()))
     }
 
     fn destinations(&self) -> Result<Arc<Destinations>, Failure> {
@@ -414,9 +440,9 @@ impl ContentCache {
 
     fn insert(&mut self, page: usize, contents: Arc<Contents>) {
         self.clock += 1;
-        self.chars += contents.text.char_count();
+        self.chars += contents.text.len();
         if let Some((replaced, _)) = self.pages.insert(page, (contents, self.clock)) {
-            self.chars -= replaced.text.char_count();
+            self.chars -= replaced.text.len();
         }
         while self.chars > TEXT_BUDGET && self.pages.len() > 1 {
             let Some(oldest) = self
@@ -428,7 +454,7 @@ impl ContentCache {
                 break;
             };
             if let Some((evicted, _)) = self.pages.remove(&oldest) {
-                self.chars -= evicted.text.char_count();
+                self.chars -= evicted.text.len();
             }
         }
     }

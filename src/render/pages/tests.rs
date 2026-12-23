@@ -50,6 +50,15 @@ fn two_columns() -> String {
     content
 }
 
+/// What a mouse dragged from one point to another selects on the first page.
+fn drag(doc: &PagedDocument, from: Point, to: Point) -> Selection {
+    let text = doc.text(0);
+    let (Some(from), Some(to)) = (text.caret(from), text.caret(to)) else {
+        return Selection::default();
+    };
+    text.select(from.min(to)..from.max(to))
+}
+
 mod opening {
     use super::*;
 
@@ -151,7 +160,7 @@ mod opening {
         assert_eq!(doc.page_size(7), (0.0, 0.0));
         assert!(doc.text(7).is_empty());
         assert!(doc.links(7).is_empty());
-        assert!(doc.search("hi", usize::MAX).is_empty());
+        assert_eq!(doc.text(usize::MAX).search("hi").len(), 0);
         assert!(doc.render(7, 100, &PageStyle::default()).is_err());
     }
 }
@@ -309,7 +318,7 @@ mod reading {
         let doc = open(builder.finish(&[page], ""));
         assert_eq!(doc.page_size(0), (400.0, 600.0));
         assert_eq!(doc.text(0).as_str(), "inside");
-        let rect = doc.search("inside", 0)[0].rects[0];
+        let rect = doc.text(0).search("inside")[0].rects[0];
         assert!(
             near(rect.x0, 10.0) && rect.y1 > 50.0 && rect.y0 < 50.0,
             "{rect:?}"
@@ -327,7 +336,7 @@ mod searching {
     use super::*;
 
     fn count(doc: &PagedDocument, query: &str) -> usize {
-        doc.search(query, 0).len()
+        doc.text(0).search(query).len()
     }
 
     #[test]
@@ -345,7 +354,7 @@ mod searching {
     fn matches_cross_lines_and_hyphens() {
         let doc = open(pages(&[two_columns()]));
         // Broken by a hyphen at the end of a line.
-        let hits = doc.search("common in", 0);
+        let hits = doc.text(0).search("common in");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].rects.len(), 2, "one box per line: {hits:?}");
         assert!(hits[0].rects[0].y1 < hits[0].rects[1].y1);
@@ -354,7 +363,7 @@ mod searching {
         // Broken by a plain line end.
         assert_eq!(count(&doc, "story and carries"), 1);
         // From the bottom of one column to the top of the next.
-        let hits = doc.search("where it is finished", 0);
+        let hits = doc.text(0).search("where it is finished");
         assert_eq!(hits.len(), 1);
         assert!(hits[0].rects[1].x0 > hits[0].rects[0].x1);
         assert!(hits[0].rects[1].y0 < hits[0].rects[0].y0);
@@ -375,8 +384,8 @@ mod searching {
             .find(|word| word.text() == "hello")
             .map(|word| word.rect())
             .unwrap_or_default();
-        assert_eq!(doc.search("hello", 0)[0].rects, [word]);
-        let part = doc.search("ell", 0)[0].rects[0];
+        assert_eq!(doc.text(0).search("hello")[0].rects, [word]);
+        let part = doc.text(0).search("ell")[0].rects[0];
         assert!(part.x0 > word.x0 && part.x1 < word.x1);
     }
 }
@@ -387,22 +396,22 @@ mod selecting {
     #[test]
     fn a_drag_follows_one_column() {
         let doc = open(pages(&[two_columns()]));
-        let from = doc.search("mon in", 0)[0].rects[0];
-        let to = doc.search("again", 0)[0].rects[0];
+        let from = doc.text(0).search("mon in")[0].rects[0];
+        let to = doc.text(0).search("again")[0].rects[0];
         let middle = |rect: Rect| f32::midpoint(rect.y0, rect.y1);
         let start = Point::new(from.x0, middle(from));
         let end = Point::new(to.x1 + 0.5, middle(to));
         let expected = "mon in such columns, and the reader has to put the halves together again";
-        assert_eq!(doc.text_in(0, start, end), expected);
+        assert_eq!(drag(&doc, start, end).text, expected);
         // Dragging upwards selects the same text.
-        assert_eq!(doc.text_in(0, end, start), expected);
-        assert_eq!(doc.select(0, start, end).rects.len(), 2);
+        assert_eq!(drag(&doc, end, start).text, expected);
+        assert_eq!(drag(&doc, start, end).rects.len(), 2);
     }
 
     #[test]
     fn selected_text_is_joined_into_prose() {
         let doc = open(pages(&[two_columns()]));
-        let all = doc.text_in(0, Point::new(0.0, 80.0), Point::new(612.0, 792.0));
+        let all = drag(&doc, Point::new(0.0, 80.0), Point::new(612.0, 792.0)).text;
         assert!(
             all.contains("Hyphenation is common in such columns"),
             "{all}"
@@ -414,13 +423,38 @@ mod selecting {
     }
 
     #[test]
+    fn words_and_paragraphs_are_found_under_the_pointer() {
+        let doc = open(pages(&[two_columns()]));
+        let text = doc.text(0);
+        let word = text.search("finished")[0].rects[0];
+        let point = Point::new(word.x0 + 2.0, word.y0 + 2.0);
+        let picked = |range: Option<std::ops::Range<usize>>| {
+            range
+                .map(|range| text.select(range).text)
+                .unwrap_or_default()
+        };
+        assert_eq!(picked(text.word_at(point)), "finished");
+        let paragraph = picked(text.paragraph_at(point));
+        assert!(
+            paragraph.contains("where it is finished without a break"),
+            "{paragraph}"
+        );
+        assert_eq!(text.word_at(Point::new(5.0, 5.0)), None);
+        assert_eq!(text.paragraph_at(Point::new(5.0, 5.0)), None);
+        assert_eq!(
+            text.select(0..usize::MAX).text,
+            text.select(0..text.len()).text
+        );
+    }
+
+    #[test]
     fn a_click_selects_nothing() {
         let doc = open(text_page("some text"));
         let point = Point::new(80.0, 90.0);
-        assert_eq!(doc.select(0, point, point), Selection::default());
+        assert_eq!(drag(&doc, point, point), Selection::default());
         assert_eq!(
-            open(pages(&[String::new()])).text_in(0, point, Point::default()),
-            ""
+            drag(&open(pages(&[String::new()])), point, Point::default()),
+            Selection::default()
         );
     }
 }
@@ -507,6 +541,7 @@ mod navigating {
         // One box for each line of a wrapped link.
         let wrapped = LinkTarget::Page {
             page: 1,
+            x: Some(0.0),
             y: Some(400.0),
         };
         assert_eq!(links[1].rect, Rect::new(200.0, 142.0, 300.0, 154.0));
@@ -516,6 +551,7 @@ mod navigating {
             links[3].target,
             LinkTarget::Page {
                 page: 2,
+                x: Some(500.0),
                 y: Some(100.0)
             }
         );
@@ -983,7 +1019,8 @@ mod reflowing {
     fn columns_become_paragraphs() {
         let markdown = open(pages(&[two_columns()]))
             .reflow()
-            .expect("pages should be readable");
+            .expect("pages should be readable")
+            .markdown;
         let (title, body) = markdown.split_once("\n\n").unwrap_or_default();
         assert_eq!(title, "# A Title Across Both Columns");
         assert!(
@@ -1031,7 +1068,8 @@ mod reflowing {
             page(3, &["Another paragraph sits alone on the third page."]),
         ]))
         .reflow()
-        .expect("pages should be readable");
+        .expect("pages should be readable")
+        .markdown;
         assert_eq!(
             markdown,
             "The first page ends in the middle of a sentence that is long enough to fill its lines \
@@ -1056,6 +1094,7 @@ mod reflowing {
         open(pages(contents))
             .reflow()
             .expect("pages should be readable")
+            .markdown
     }
 
     #[test]
@@ -1180,7 +1219,8 @@ mod reflowing {
         let catalog = format!("/Outlines << /First {entry} 0 R >>");
         let markdown = open(builder.finish(&pages, &catalog))
             .reflow()
-            .expect("pages should be readable");
+            .expect("pages should be readable")
+            .markdown;
         assert_eq!(markdown.matches("Notes").count(), 1, "{markdown}");
         assert!(markdown.contains("# Notes\n"), "{markdown}");
     }
@@ -1199,7 +1239,8 @@ mod reflowing {
         assert_eq!(
             open(pages(&[content]))
                 .reflow()
-                .expect("pages should be readable"),
+                .expect("pages should be readable")
+                .markdown,
             "Things to bring on the trip:\n\n- a tent\n  - with pegs\n- water\n1. wake up early\n2. leave\n"
         );
     }
@@ -1219,7 +1260,8 @@ mod reflowing {
         );
         let markdown = open(pages(&[content]))
             .reflow()
-            .expect("pages should be readable");
+            .expect("pages should be readable")
+            .markdown;
         assert!(
             markdown.contains("that a well-known word keeps"),
             "{markdown}"
@@ -1240,7 +1282,8 @@ mod reflowing {
         for line in tricky {
             let markdown = open(text_page(line))
                 .reflow()
-                .expect("pages should be readable");
+                .expect("pages should be readable")
+                .markdown;
             let arena = comrak::Arena::new();
             let root = crate::render::markdown::parse(&arena, &markdown);
             let mut plain = String::new();
@@ -1258,11 +1301,84 @@ mod reflowing {
     }
 
     #[test]
+    fn web_addresses_wrap_without_a_gap() {
+        let filler = "The measurements were repeated on three evenings by two people who";
+        let reflowed = |lines: [&str; 4]| {
+            let page = show_lines(72.0, 700.0, &lines);
+            open(pages(&[page])).reflow().expect("text").markdown
+        };
+        let cut = reflowed([
+            filler,
+            "wrote it all down at https://example.org/papers/measurements-in-the",
+            "-field/2024/notes.html for anyone who would like to take a closer look",
+            "at them.",
+        ]);
+        assert!(
+            cut.contains(
+                "https://example.org/papers/measurements-in-the-field/2024/notes.html for"
+            ),
+            "{cut}"
+        );
+        let whole = reflowed([
+            filler,
+            "wrote it all down at https://example.org/papers/measurements-in-the",
+            "evenings for anyone who would like to take a much closer look at what",
+            "they saw.",
+        ]);
+        assert!(whole.contains("measurements-in-the evenings"), "{whole}");
+    }
+
+    #[test]
+    fn initials_are_not_list_items() {
+        let page = show_lines(
+            72.0,
+            700.0,
+            &[
+                "M. Murati, K. Mayer, P. Welinder, B. McGrew, D. Amodei, S. McCandlish,",
+                "W. Zaremba, and the rest of the people who worked on this. Evaluating",
+                "K. Mayer again on somewhat larger language models trained on code.",
+            ],
+        );
+        let markdown = open(pages(&[page])).reflow().expect("text").markdown;
+        assert_eq!(markdown.trim().lines().count(), 1, "{markdown}");
+        assert!(markdown.contains("McCandlish, W. Zaremba"), "{markdown}");
+    }
+
+    #[test]
+    fn reflow_knows_where_each_page_starts() {
+        let reflowed = open(pages(&[
+            show(72.0, 700.0, 10.0, "The first page says this."),
+            String::new(),
+            show(72.0, 700.0, 10.0, "Things to bring on the trip:")
+                + &show(90.0, 688.0, 10.0, "1. a tent"),
+            show(90.0, 700.0, 10.0, "2. water") + &show(72.0, 660.0, 10.0, "Then we left."),
+        ]))
+        .reflow()
+        .expect("pages should be readable");
+        let lines: Vec<&str> = reflowed.markdown.lines().collect();
+        let starts: Vec<&str> = reflowed
+            .page_lines
+            .iter()
+            .map(|line| lines[line - 1])
+            .collect();
+        assert_eq!(
+            starts,
+            [
+                "The first page says this.",
+                "Things to bring on the trip:",
+                "Things to bring on the trip:",
+                "2. water",
+            ]
+        );
+    }
+
+    #[test]
     fn documents_without_text_reflow_to_nothing() {
         assert_eq!(
             open(pages(&[String::new(), String::new()]))
                 .reflow()
-                .expect("pages should be readable"),
+                .expect("pages should be readable")
+                .markdown,
             ""
         );
     }
@@ -1276,7 +1392,7 @@ mod reflowing {
         let (pdf, _) = crate::render(source, None, &crate::RenderOptions::default())
             .expect("document should render");
         let doc = open(pdf.bytes);
-        let markdown = doc.reflow().expect("pages should be readable");
+        let markdown = doc.reflow().expect("pages should be readable").markdown;
         for expected in [
             "# Field Notes\n",
             "wrap at least once when it is set on a page, so that joining lines",
@@ -1358,13 +1474,13 @@ mod right_to_left {
         ] {
             let doc = open(glyph_page(&[line]));
             assert_eq!(doc.text(0).as_str(), expected);
-            assert_eq!(doc.search(expected, 0).len(), 1);
+            assert_eq!(doc.text(0).search(expected).len(), 1);
         }
         let doc = open(glyph_page(&[printed(&[
             ("1948", false),
             ("\u{5D1}-", true),
         ])]));
-        assert_eq!(doc.search("1948", 0).len(), 1);
+        assert_eq!(doc.text(0).search("1948").len(), 1);
     }
 
     #[test]
@@ -1375,7 +1491,7 @@ mod right_to_left {
             let line = vec!["\u{645}", ligature, "\u{633}", "\u{644}", "\u{627}"];
             let doc = open(glyph_page(&[line]));
             assert_eq!(doc.text(0).as_str(), salaam);
-            assert_eq!(doc.search(salaam, 0).len(), 1);
+            assert_eq!(doc.text(0).search(salaam).len(), 1);
         }
     }
 
@@ -1393,8 +1509,9 @@ mod right_to_left {
         );
         // "wonderful" starts at the sixth cell, "ond" one further in.
         let left = 72.0 + 5.0 * 6.0;
-        let drag =
-            |from: f32, to: f32| doc.text_in(0, Point::new(from, 90.0), Point::new(to, 90.0));
+        let drag = |from: f32, to: f32| {
+            super::drag(&doc, Point::new(from, 90.0), Point::new(to, 90.0)).text
+        };
         assert_eq!(drag(left + 6.0, left + 24.0), "ond");
         assert_eq!(drag(left + 24.0, left + 6.0), "ond");
         // The line is read from the right, so it begins beyond that end.
@@ -1407,11 +1524,11 @@ mod right_to_left {
     #[test]
     fn case_folding_finds_letters_that_change_shape() {
         let doc = open(glyph_page(&[printed(&[("\u{130}STANBUL", false)])]));
-        assert_eq!(doc.search("istanbul", 0).len(), 1);
+        assert_eq!(doc.text(0).search("istanbul").len(), 1);
         let doc = open(glyph_page(&[printed(&[(
             "\u{39F}\u{394}\u{39F}\u{3A3}",
             false,
         )])]));
-        assert_eq!(doc.search("\u{3BF}\u{3B4}\u{3BF}\u{3C2}", 0).len(), 1);
+        assert_eq!(doc.text(0).search("\u{3BF}\u{3B4}\u{3BF}\u{3C2}").len(), 1);
     }
 }

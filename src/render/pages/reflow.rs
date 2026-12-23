@@ -87,12 +87,23 @@ impl Page {
     }
 }
 
+/// A document's text as Markdown.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Reflowed {
+    pub markdown: String,
+    /// The line of `markdown`, counted from 1, where each page starts. A page
+    /// that opens in the middle of a paragraph starts at the next one.
+    pub page_lines: Vec<usize>,
+}
+
 /// Writes the pages out as one Markdown document.
-pub(super) fn markdown(pages: &[Page], outline: &[OutlineEntry]) -> String {
+pub(super) fn reflow(pages: &[Page], outline: &[OutlineEntry]) -> Reflowed {
     let skipped = running_heads(pages, outline);
     let style = Style::measure(pages, &skipped, outline);
     let mut draft = Draft::new(&style);
+    let mut firsts = Vec::with_capacity(pages.len());
     for (number, page) in pages.iter().enumerate() {
+        firsts.push(draft.blocks.len());
         let kept: Vec<&Line> = page
             .lines
             .iter()
@@ -115,7 +126,16 @@ pub(super) fn markdown(pages: &[Page], outline: &[OutlineEntry]) -> String {
             draft.add(number, lines);
         }
     }
-    write(&draft.blocks)
+    let (markdown, lines) = write(&draft.blocks);
+    let last = lines.last().copied().unwrap_or(1);
+    let page_lines = firsts
+        .into_iter()
+        .map(|block| lines.get(block).copied().unwrap_or(last))
+        .collect();
+    Reflowed {
+        markdown,
+        page_lines,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -159,13 +179,15 @@ struct Cut {
 fn paragraphs<'a>(lines: &'a [&'a Line]) -> impl Iterator<Item = &'a [&'a Line]> {
     lines.chunk_by(|a, b| {
         let is_verbatim = |line: &Line| line.mono || line.tabular;
-        if is_verbatim(a) || is_verbatim(b) {
+        if a.join != Join::Break {
+            true
+        } else if is_verbatim(a) || is_verbatim(b) {
             a.mono == b.mono
                 && a.tabular == b.tabular
                 && a.region == b.region
                 && b.base - a.base < a.size.max(b.size) * 3.5
         } else {
-            a.join != Join::Break
+            false
         }
     })
 }
@@ -1005,8 +1027,12 @@ fn is_roman(text: &str) -> bool {
     (1..=7).contains(&text.len()) && text.chars().all(|c| matches!(c, 'i' | 'v' | 'x' | 'l'))
 }
 
-fn write(blocks: &[Block]) -> String {
+/// The blocks as Markdown, and the line each one starts on.
+fn write(blocks: &[Block]) -> (String, Vec<usize>) {
     let mut out = String::new();
+    let mut starts = Vec::with_capacity(blocks.len());
+    let mut line = 1;
+    let mut counted = 0;
     let mut list = List::default();
     let mut previous: Option<&Block> = None;
     for block in blocks {
@@ -1020,6 +1046,10 @@ fn write(blocks: &[Block]) -> String {
                 out.push_str("\n\n");
             }
         }
+        line += out[counted..].matches('\n').count();
+        counted = out.len();
+        // Items bring their own line break.
+        starts.push(line + usize::from(is_list));
         match block {
             Block::Heading { level, text } => {
                 out.extend(std::iter::repeat_n('#', usize::from(*level)));
@@ -1061,7 +1091,7 @@ fn write(blocks: &[Block]) -> String {
     if !out.is_empty() {
         out.push('\n');
     }
-    out
+    (out, starts)
 }
 
 /// The list being written.
@@ -1405,12 +1435,13 @@ mod tests {
     #[test]
     fn any_text_reads_back_unchanged() {
         for text in hostile_texts().filter(|text| !text.is_empty()) {
-            let paragraph = write(&[Block::Paragraph(text.clone())]);
+            let paragraph = write(&[Block::Paragraph(text.clone())]).0;
             assert_eq!(read_back(&paragraph), [text.as_str()], "{paragraph}");
             let heading = write(&[Block::Heading {
                 level: 2,
                 text: text.clone(),
-            }]);
+            }])
+            .0;
             assert_eq!(read_back(&heading), [text], "{heading}");
         }
     }
@@ -1440,7 +1471,7 @@ mod tests {
                 text,
             }));
             blocks.push(Block::Paragraph("After.".to_owned()));
-            let markdown = write(&blocks);
+            let markdown = write(&blocks).0;
             let shown = read_back(&markdown);
             assert_eq!(shown[0], "Before.", "{markdown}");
             assert_eq!(shown[1..=printed.len()], printed, "{markdown}");

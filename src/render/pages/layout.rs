@@ -584,6 +584,11 @@ fn assemble(
             .sum();
         matching * 10 >= total * 8
     };
+    // Line numbers beside code are smaller, and in any font.
+    let opening = row
+        .iter()
+        .find(|atom| (atom.size - size).abs() < size * 0.1)
+        .and_then(|atom| faces.get(usize::from(atom.face)));
     Some(Line {
         flow,
         start: words.iter().map(|w| w.start).fold(f32::INFINITY, f32::min),
@@ -594,7 +599,8 @@ fn assemble(
         base: main.base,
         size,
         bold: share(|face| face.bold),
-        mono: share(|face| face.mono),
+        // Not a sentence that ends in a long address.
+        mono: share(|face| face.mono) && opening.is_some_and(|face| face.mono),
         region,
         words,
     })
