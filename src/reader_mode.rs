@@ -174,12 +174,8 @@ fn handle_read_remote(
     raw: &str,
     input: &silkprint::render::remote::RemoteInput,
 ) -> miette::Result<()> {
-    let file = silkprint::render::remote::fetch_remote_document(input).map_err(|message| {
-        silkprint::error::SilkprintError::RemoteFetch {
-            url: raw.to_string(),
-            message,
-        }
-    })?;
+    let file = silkprint::render::remote::fetch_remote_document(input)
+        .map_err(|message| cannot_fetch(raw, message))?;
     let name = file.name();
     let bytes = Arc::new(file.bytes);
     let (document, password) = unlock(name.as_deref().unwrap_or(raw), |password| {
@@ -373,9 +369,14 @@ fn parse_remote_read_input(
     let raw = input.to_string_lossy().into_owned();
     silkprint::render::remote::parse_remote_input(&raw)
         .map(|remote| remote.map(|remote| (raw.clone(), remote)))
-        .map_err(|message| {
-            silkprint::error::SilkprintError::RemoteFetch { url: raw, message }.into()
-        })
+        .map_err(|message| cannot_fetch(&raw, message).into())
+}
+
+fn cannot_fetch(url: &str, message: String) -> silkprint::error::SilkprintError {
+    silkprint::error::SilkprintError::RemoteFetch {
+        url: silkprint::error::printable(url),
+        message: silkprint::error::printable(message),
+    }
 }
 
 #[cfg(test)]
