@@ -58,7 +58,7 @@ pub struct Cli {
     #[arg(short, long, global = true, value_name = "PATH")]
     pub output: Option<String>,
 
-    /// Validate input + theme without rendering (exit code only). Implies PDF.
+    /// Check the document and its theme without writing a PDF.
     #[arg(long, global = true)]
     pub check: bool,
 
@@ -70,7 +70,7 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub dump_html: bool,
 
-    /// Check local and remote links during validation.
+    /// Look for broken links, too. With `--check`, any of them is an error.
     #[arg(long, global = true)]
     pub validate_links: bool,
 

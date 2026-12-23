@@ -34,6 +34,15 @@ fn handle_check(
 
     display_warnings(&warnings);
 
+    let is_broken_link = |it: &&SilkprintWarning| {
+        cli.validate_links && matches!(it, SilkprintWarning::LinkValidationFailed { .. })
+    };
+    let count = warnings.iter().filter(is_broken_link).count();
+    if count > 0 {
+        let name = input_name(input_path);
+        return Err(silkprint::error::SilkprintError::BrokenLinks { name, count }.into());
+    }
+
     eprintln!(
         "  {} {} validated in {:.0?}",
         green("\u{2713}"),
@@ -305,7 +314,7 @@ fn input_name(path: &Path) -> String {
     if path == Path::new(STDIN) {
         "standard input".to_string()
     } else {
-        path.display().to_string()
+        silkprint::error::printable(path.display())
     }
 }
 

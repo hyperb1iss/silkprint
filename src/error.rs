@@ -87,6 +87,10 @@ pub enum SilkprintError {
     #[diagnostic(code(silkprint::theme::depth))]
     ThemeInheritanceDepth { chain: String },
 
+    #[error("Broken links in {name}: {count}")]
+    #[diagnostic(code(silkprint::links))]
+    BrokenLinks { name: String, count: usize },
+
     #[error("Invalid paper size: {size}")]
     #[diagnostic(help("Valid sizes: a4, letter, a5, legal"))]
     InvalidPaperSize { size: String },

@@ -96,6 +96,21 @@ fn test_check_mode() {
 }
 
 #[test]
+fn a_broken_link_fails_the_check_that_looks_for_it() {
+    let dir = tempdir().expect("tempdir");
+    let doc = dir.path().join("doc.md");
+    let check = |text: &str, args: &[&str]| {
+        std::fs::write(&doc, text).expect("write");
+        silkprint().arg(&doc).arg("--check").args(args).assert()
+    };
+    check("[here](doc.md)", &["--validate-links"]).success();
+    check("[gone](gone.md)", &[]).success();
+    check("[gone](gone.md)", &["--validate-links"])
+        .code(1)
+        .stderr(predicate::str::contains("Broken links in"));
+}
+
+#[test]
 fn test_check_mode_lists_fixture() {
     silkprint()
         .arg("--check")
@@ -343,6 +358,7 @@ fn test_messages_never_control_the_terminal() {
     let theme = file("theme.toml", &format!("[meta]\nname = \"{EVIL}\n"));
     let named = file("named.md", &format!("---\ntheme: \"{EVIL}\"\n---\n"));
     let name = file(&format!("{EVIL}.md"), "# Good\n");
+    let broken = file(&format!("{EVIL}-links.md"), "[gone](gone.md)\n");
     let missing = format!("{EVIL}-missing.md");
     for args in [
         vec!["--check", &front_matter],
@@ -350,6 +366,8 @@ fn test_messages_never_control_the_terminal() {
         vec!["--check", "--theme", EVIL, &good],
         vec!["--check", "--paper", EVIL, &good],
         vec!["--check", &named],
+        vec!["--check", &name],
+        vec!["--check", "--validate-links", &broken],
         vec!["pdf", &name],
         vec!["pdf", "-v", &name],
         vec![&missing],
