@@ -9,13 +9,12 @@
 //! styling attributes are ignored — content, links, and structure are what
 //! matter in a reader.
 
-use std::ops::Range;
-
 use ego_tree::NodeRef;
 use scraper::Html;
 use scraper::node::{Element, Node};
 
 use crate::render::html::cells::Grid;
+use crate::render::html::open::is_centered;
 use crate::render::html::tags::{text, too_deep};
 use crate::render::image::{self, PictureSize};
 use crate::render::origin::DocumentOrigin;
@@ -76,77 +75,6 @@ fn build(
     }
     builder.flush();
     builder.blocks
-}
-
-/// The tags in `html` as `(range, name, closes)`, skipping comments.
-pub(super) fn tags(html: &str) -> impl Iterator<Item = (Range<usize>, String, bool)> + '_ {
-    let mut from = 0;
-    std::iter::from_fn(move || {
-        loop {
-            let start = from + html.get(from..)?.find('<')?;
-            let rest = &html[start..];
-            if rest.starts_with("<!--") {
-                from = start + rest.find("-->").map_or(rest.len(), |end| end + 3);
-                continue;
-            }
-            // In "a < b" it's only text.
-            let named = rest[1..].trim_start_matches('/');
-            if !named.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '!' || ch == '?') {
-                from = start + 1;
-                continue;
-            }
-            let end = start + tag_len(rest)?;
-            from = end;
-            let inner = &html[start + 1..end - 1];
-            let closes = inner.starts_with('/');
-            let name = inner
-                .trim_start_matches('/')
-                .split(|ch: char| ch == '/' || ch.is_whitespace())
-                .next()
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            return Some((start..end, name, closes));
-        }
-    })
-}
-
-/// Length of the tag `html` starts with. A `>` in a quoted value doesn't end
-/// it. Quotes anywhere but at the start of a value are ordinary characters.
-fn tag_len(html: &str) -> Option<usize> {
-    let mut quote = None;
-    let mut previous = ' ';
-    for (at, ch) in html.char_indices() {
-        match (quote, ch) {
-            (None, '>') => return Some(at + 1),
-            (None, '"' | '\'') if previous == '=' => quote = Some(ch),
-            (Some(open), _) if open == ch => quote = None,
-            _ => {}
-        }
-        if !ch.is_whitespace() {
-            previous = ch;
-        }
-    }
-    None
-}
-
-/// Elements that never have content.
-pub(super) fn is_void(name: &str) -> bool {
-    matches!(
-        name,
-        "area"
-            | "base"
-            | "br"
-            | "col"
-            | "embed"
-            | "hr"
-            | "img"
-            | "input"
-            | "link"
-            | "meta"
-            | "source"
-            | "track"
-            | "wbr"
-    )
 }
 
 struct Builder<'a> {
@@ -591,37 +519,6 @@ fn is_large(size: PictureSize) -> bool {
     }
 }
 
-/// Whether an element requests center alignment via `align="center"` or an
-/// inline `text-align: center` style. (`<center>` is handled by tag name.)
-/// Whether an opening tag on its own asks for centering.
-pub(super) fn opens_centered(tag: &str) -> bool {
-    Html::parse_fragment(tag)
-        .tree
-        .nodes()
-        .filter_map(|node| node.value().as_element())
-        .any(|el| el.name() == "center" || is_centered(el))
-}
-
-fn is_centered(el: &Element) -> bool {
-    if el
-        .attr("align")
-        .is_some_and(|a| a.eq_ignore_ascii_case("center"))
-    {
-        return true;
-    }
-    el.attr("style").is_some_and(|style| {
-        style.split(';').any(|decl| {
-            let mut parts = decl.splitn(2, ':');
-            matches!(
-                (parts.next(), parts.next()),
-                (Some(prop), Some(val))
-                    if prop.trim().eq_ignore_ascii_case("text-align")
-                        && val.trim().eq_ignore_ascii_case("center")
-            )
-        })
-    })
-}
-
 fn collapse_whitespace(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut prev_space = false;
@@ -916,14 +813,5 @@ mod tests {
         let start = std::time::Instant::now();
         assert!(cells(&format!("{}deep", "<table><tr><td>".repeat(60))).contains("deep"));
         assert!(start.elapsed().as_secs() < 5);
-    }
-
-    #[test]
-    fn only_tags_are_tags() {
-        let names = |html: &str| -> Vec<String> { tags(html).map(|(_, name, _)| name).collect() };
-        assert_eq!(names("a < b</p>"), ["p"]);
-        assert_eq!(names("5<6 and n <= 5 isn't</b> <3"), ["b"]);
-        assert_eq!(names("<a title=\"x > y\" it's>z</a>"), ["a", "a"]);
-        assert_eq!(names("<a title = 'x > y'><br/>"), ["a", "br"]);
     }
 }

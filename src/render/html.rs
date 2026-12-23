@@ -22,6 +22,7 @@ use super::image::PreparedImages;
 pub(crate) mod cells;
 mod images;
 mod links;
+pub(crate) mod open;
 mod tables;
 pub(crate) mod tags;
 

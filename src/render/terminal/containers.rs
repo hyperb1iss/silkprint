@@ -4,45 +4,13 @@
 //! close in another, with ordinary Markdown in between. The parser sees those
 //! as unrelated siblings, so [`Containers`] pairs them up again as it goes.
 
-use std::ops::Range;
+use crate::render::html::open::{Name, opens_centered, unmatched};
 
-use super::html::{is_void, opens_centered, tags};
 use super::model::{Block, Span};
 
 /// Containers open at once. Real documents nest a few deep; anything past this
 /// is treated as if its tag weren't there.
 const MAX_DEPTH: usize = 32;
-
-/// Elements open at once within one HTML block.
-const MAX_OPEN: usize = 256;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Name {
-    Details,
-    Div,
-    Center,
-    /// Runs on across HTML, but the next Markdown block ends it, as in HTML.
-    Paragraph,
-}
-
-impl Name {
-    fn of(tag: &str) -> Option<Self> {
-        match tag {
-            "details" => Some(Self::Details),
-            "div" => Some(Self::Div),
-            "center" => Some(Self::Center),
-            "p" => Some(Self::Paragraph),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug)]
-struct Tag {
-    name: Name,
-    close: bool,
-    at: Range<usize>,
-}
 
 enum Open {
     Align {
@@ -206,56 +174,6 @@ impl Containers {
                 },
             );
         }
-    }
-}
-
-/// Container tags in `html` whose other half is somewhere else.
-fn unmatched(html: &str) -> Vec<Tag> {
-    let mut opened: Vec<(String, Range<usize>)> = Vec::new();
-    let mut closed: Vec<Tag> = Vec::new();
-    for (at, name, close) in tags(html) {
-        if !close {
-            if is_void(&name) {
-                continue;
-            }
-            // HTML lets these go without a closing tag.
-            while opened.last().is_some_and(|(last, _)| ends(&name, last)) {
-                opened.pop();
-            }
-            if opened.len() < MAX_OPEN {
-                opened.push((name, at));
-            }
-        } else if let Some(idx) = opened.iter().rposition(|(open, _)| *open == name) {
-            // Whatever sits between the two belongs to them.
-            let start = opened[idx].1.start;
-            opened.truncate(idx);
-            while closed.last().is_some_and(|tag| tag.at.start > start) {
-                closed.pop();
-            }
-        } else if let Some(name) = Name::of(&name) {
-            closed.push(Tag { name, close, at });
-        }
-    }
-    let mut tags = closed;
-    tags.extend(opened.into_iter().filter_map(|(name, at)| {
-        let name = Name::of(&name)?;
-        let close = false;
-        Some(Tag { name, close, at })
-    }));
-    tags.sort_by_key(|tag| tag.at.start);
-    tags
-}
-
-/// Whether an element ends the one it would otherwise be inside of, which may
-/// have no closing tag of its own.
-fn ends(next: &str, last: &str) -> bool {
-    match next {
-        "p" => last == "p",
-        "li" => matches!(last, "li" | "p"),
-        "dd" | "dt" => matches!(last, "dd" | "dt" | "p"),
-        "td" | "th" => matches!(last, "td" | "th" | "p"),
-        "tr" => matches!(last, "tr" | "td" | "th" | "p"),
-        _ => false,
     }
 }
 

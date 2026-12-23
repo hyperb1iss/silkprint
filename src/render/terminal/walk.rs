@@ -12,6 +12,7 @@ use comrak::nodes::{AstNode, ListType, NodeValue, TableAlignment};
 
 use crate::render::anchors;
 use crate::render::image::{self, PictureSize};
+use crate::render::markdown::html_within;
 use crate::render::origin::DocumentOrigin;
 use crate::render::semantics::{code_fence_language, heading_slug, wikilink_target};
 use crate::warnings::{SilkprintWarning, WarningCollector};
@@ -72,19 +73,6 @@ fn places<'a>(root: &'a AstNode<'a>, starts: &[usize], folded: &[usize]) -> Hash
         let block = block_at(starts, line, folded.contains(&line));
         for key in keys {
             out.entry(key).or_insert(block);
-        }
-    }
-    out
-}
-
-/// All the HTML inside a Markdown block.
-fn html_within<'a>(node: &'a AstNode<'a>) -> String {
-    let mut out = String::new();
-    for node in node.descendants() {
-        match &node.data.borrow().value {
-            NodeValue::HtmlInline(html) => out.push_str(html),
-            NodeValue::HtmlBlock(html) => out.push_str(&html.literal),
-            _ => {}
         }
     }
     out

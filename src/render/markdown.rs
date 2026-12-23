@@ -13,6 +13,7 @@ use super::escape::{
     escape_typst_content, escape_typst_string, typst_inline_code, typst_link_target,
 };
 use super::html::Around;
+use super::html::open::Centering;
 use super::image::PreparedImages;
 use super::mermaid::Diagrams;
 use super::semantics::{code_fence_language, is_known_code_fence_language, wikilink_target};
@@ -574,6 +575,51 @@ fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
     ctx.nesting -= nesting;
 }
 
+/// Emit a block of the document, in the middle of the page where a `<div>`
+/// that is still open says so. Lists and code stay as they are, because their
+/// lines belong together.
+fn emit_block<'a>(node: &'a AstNode<'a>, centering: &mut Centering, ctx: &mut EmitContext<'_>) {
+    if let ExtractedNode::HtmlBlock { literal } = extract_node(node) {
+        for (html, is_centered) in centering.of_html(&literal) {
+            let typst = super::html::emit_html_block(html, &ctx.around(), ctx.warnings);
+            if is_centered && !typst.trim().is_empty() {
+                let _ = write!(ctx.out, "\n#align(center)[{typst}]\n");
+            } else {
+                ctx.push(&typst);
+            }
+        }
+        return;
+    }
+    let can_center = matches!(
+        node.data.borrow().value,
+        NodeValue::Paragraph | NodeValue::Heading(_) | NodeValue::Table(_)
+    );
+    let is_centered = centering.of_markdown() && can_center;
+    if is_centered {
+        ctx.push("\n#align(center)[");
+    }
+    emit_node(node, ctx);
+    if is_centered {
+        ctx.push("]\n");
+    }
+    if centering.is_on() {
+        centering.close_from_within(&html_within(node));
+    }
+}
+
+/// All the HTML inside a Markdown block.
+pub(super) fn html_within<'a>(node: &'a AstNode<'a>) -> String {
+    let mut out = String::new();
+    for node in node.descendants() {
+        match &node.data.borrow().value {
+            NodeValue::HtmlInline(html) => out.push_str(html),
+            NodeValue::HtmlBlock(html) => out.push_str(&html.literal),
+            _ => {}
+        }
+    }
+    out
+}
+
 #[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
 fn emit_extracted<'a>(node: &'a AstNode<'a>, extracted: ExtractedNode, ctx: &mut EmitContext<'_>) {
     match extracted {
@@ -581,12 +627,13 @@ fn emit_extracted<'a>(node: &'a AstNode<'a>, extracted: ExtractedNode, ctx: &mut
         ExtractedNode::FrontMatter | ExtractedNode::FootnoteDefinition => {}
 
         ExtractedNode::Document => {
+            let mut centering = Centering::default();
             for block in node.children() {
                 let is_heading = matches!(block.data.borrow().value, NodeValue::Heading(_));
                 if let Some(label) = ctx.labels.of(block).filter(|_| !is_heading) {
                     let _ = write!(ctx.out, "\n#metadata(none) <{label}>\n");
                 }
-                emit_node(block, ctx);
+                emit_block(block, &mut centering, ctx);
             }
         }
 
@@ -2080,6 +2127,21 @@ pub(crate) mod tests {
         let result = emit("| A | B |\n|---|---|\n| 1 | 2 |");
         assert!(result.contains("#table("));
         assert!(result.contains("columns: 2"));
+    }
+
+    #[test]
+    fn a_div_centers_the_markdown_between_its_tags() {
+        let page = "<div align=\"center\">\n\n# Name\n\ntext\n\n- item\n\n<img alt=x>\n\n</div>\n\nafter\n";
+        let result = typst(page);
+        let centered = |body: &str| {
+            let mut parts = result.split("#align(center)[").skip(1);
+            parts.any(|part| part.split("]\n").next().is_some_and(|it| it.contains(body)))
+        };
+        assert!(centered("Name"), "{result}");
+        assert!(centered("text"), "{result}");
+        assert!(!centered("item"), "{result}");
+        assert!(!centered("after"), "{result}");
+        assert!(typst("<center>\n\na</center>\n\nb\n").ends_with("\nb\n"));
     }
 
     #[test]

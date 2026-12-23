@@ -1,4 +1,4 @@
-//! Raw HTML that is nested too deeply to parse.
+//! What the tags in raw HTML say, without parsing it.
 //!
 //! The HTML parser takes quadratic time on nested elements, so a small file
 //! with tens of thousands of them would keep it busy for minutes.
@@ -10,7 +10,7 @@ const MAX_OPEN: usize = 512;
 const COMMENT: &str = "!--";
 
 /// The tags and comments in `html` as `(start, end, name, closes)`.
-fn tags(html: &str) -> impl Iterator<Item = (usize, usize, &str, bool)> {
+pub(super) fn tags(html: &str) -> impl Iterator<Item = (usize, usize, &str, bool)> {
     let mut from = 0;
     std::iter::from_fn(move || {
         loop {
