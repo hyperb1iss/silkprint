@@ -11,6 +11,7 @@ description = "Transform Markdown into stunning PDFs with electric elegance"
 readme = "README.md"
 repository = "https://github.com/hyperb1iss/silkprint"
 license = "Apache-2.0"
+default-run = "silkprint"
 keywords = ["markdown", "pdf", "typesetting", "cli", "typography"]
 categories = ["command-line-utilities", "text-processing"]
 
@@ -21,6 +22,12 @@ path = "src/lib.rs"
 [[bin]]
 name = "silkprint"
 path = "src/main.rs"
+required-features = ["cli"]
+
+# The short name, for typing all day. Starts `silkprint`.
+[[bin]]
+name = "sp"
+path = "src/bin/sp.rs"
 required-features = ["cli"]
 
 [features]
@@ -249,12 +256,14 @@ section = "utility"
 priority = "optional"
 assets = [
     ["target/release/silkprint", "usr/bin/", "755"],
+    ["target/release/sp", "usr/bin/", "755"],
     ["README.md", "usr/share/doc/silkprint/README", "644"],
 ]
 
 [package.metadata.generate-rpm]
 assets = [
     { source = "target/release/silkprint", dest = "/usr/bin/silkprint", mode = "755" },
+    { source = "target/release/sp", dest = "/usr/bin/sp", mode = "755" },
     { source = "README.md", dest = "/usr/share/doc/silkprint/README", mode = "644" },
 ]
 

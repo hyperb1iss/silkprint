@@ -313,3 +313,15 @@ fn test_directory_needs_a_terminal() {
         .failure()
         .stderr(predicate::str::contains("interactive terminal"));
 }
+
+#[test]
+fn test_the_short_name_does_the_same() {
+    for file in ["tests/fixtures/basic.md", "no-such-file.md"] {
+        let long = silkprint().arg(file).output().expect("silkprint");
+        let short = Command::new(assert_cmd::cargo::cargo_bin!("sp"))
+            .arg(file)
+            .output()
+            .expect("sp");
+        assert_eq!(short, long, "{file}");
+    }
+}
