@@ -3,15 +3,14 @@ use std::fmt::Write;
 use ego_tree::NodeRef;
 use scraper::node::Node;
 
-use crate::render::image::PreparedImages;
 use crate::warnings::WarningCollector;
 
-use super::{Context, emit_children, parse_alignment};
+use super::{Around, Context, emit_children, parse_alignment};
 
 pub(super) fn emit(
     node: NodeRef<'_, Node>,
     out: &mut String,
-    images: &PreparedImages,
+    around: &Around<'_>,
     warnings: &mut WarningCollector,
 ) {
     let rows = collect_rows(node);
@@ -33,7 +32,7 @@ pub(super) fn emit(
     let _ = writeln!(out, "  columns: {num_cols},");
 
     for row in &rows {
-        emit_row(*row, out, images, warnings);
+        emit_row(*row, out, around, warnings);
     }
 
     out.push_str(")\n");
@@ -78,7 +77,7 @@ fn count_row_cells(row: NodeRef<'_, Node>) -> usize {
 fn emit_row(
     row: NodeRef<'_, Node>,
     out: &mut String,
-    images: &PreparedImages,
+    around: &Around<'_>,
     warnings: &mut WarningCollector,
 ) {
     for child in row.children() {
@@ -89,7 +88,7 @@ fn emit_row(
                 emit_children(
                     child,
                     &mut cell_content,
-                    images,
+                    around,
                     warnings,
                     Context::TableCell,
                 );

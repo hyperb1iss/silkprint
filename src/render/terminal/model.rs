@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
+use crate::render::anchors;
 use crate::render::image::PictureSize;
 use crate::render::origin::DocumentOrigin;
 
@@ -295,10 +296,9 @@ pub struct RenderedDoc {
     pub links: Vec<LinkTarget>,
     /// 1-based source line where each block starts, parallel to `blocks`.
     pub source_lines: Vec<usize>,
-    /// Block index of each anchor outside the outline: footnotes, and headings
-    /// inside folds.
+    /// Block index of each footnote by its anchor.
     pub anchors: HashMap<String, usize>,
-    /// Block index of each place that HTML gives a name.
+    /// Block index of each heading and named place, by [`anchors::key`].
     pub places: HashMap<String, usize>,
     pub title: Option<String>,
     pub origin: Option<DocumentOrigin>,
@@ -307,12 +307,11 @@ pub struct RenderedDoc {
 impl RenderedDoc {
     /// The block an in-document anchor points at.
     pub fn anchor_block(&self, anchor: &str) -> Option<usize> {
-        self.outline
-            .iter()
-            .find(|item| item.anchor == anchor)
-            .map(|item| item.block_index)
-            .or_else(|| self.anchors.get(anchor).copied())
-            .or_else(|| self.places.get(anchor).copied())
+        let place = self.anchors.get(anchor);
+        place
+            .or_else(|| self.places.get(&anchors::key(anchor)))
+            .copied()
+            .or_else(|| anchors::is_top(anchor).then_some(0))
     }
 
     /// Every code block that names its language, however deeply nested.

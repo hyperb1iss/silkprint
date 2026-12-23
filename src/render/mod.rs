@@ -1,3 +1,4 @@
+mod anchors;
 pub mod assets;
 pub mod csv;
 #[cfg(feature = "terminal")]

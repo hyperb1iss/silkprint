@@ -77,8 +77,47 @@ pub(crate) fn places(html: &str) -> Vec<String> {
             attributes(&html[start + 1 + name.len()..end])
                 .filter(move |(key, value)| names_place(key) && !value.is_empty())
         })
-        .map(|(_, value)| value.to_string())
+        .map(|(_, value)| decoded(value))
         .collect()
+}
+
+/// Where the links in `html` lead.
+pub(crate) fn addresses(html: &str) -> Vec<String> {
+    tags(html)
+        .filter(|(_, _, name, closes)| !closes && name.eq_ignore_ascii_case("a"))
+        .filter_map(|(start, end, name, _)| {
+            attributes(&html[start + 1 + name.len()..end])
+                .find(|(key, value)| key.eq_ignore_ascii_case("href") && !value.is_empty())
+        })
+        .map(|(_, value)| decoded(value))
+        .collect()
+}
+
+/// What the headings in `html` say.
+pub(crate) fn headings(html: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut open = None;
+    for (start, end, name, closes) in tags(html) {
+        let level = name.strip_prefix(['h', 'H']).unwrap_or_default();
+        if !matches!(level, "1" | "2" | "3" | "4" | "5" | "6") {
+            continue;
+        }
+        let from = open.take();
+        if !closes {
+            open = Some(end);
+        } else if let Some(from) = from {
+            out.push(text(&html[from..start]));
+        }
+    }
+    out
+}
+
+fn decoded(value: &str) -> String {
+    if value.contains('&') {
+        text(value)
+    } else {
+        value.to_string()
+    }
 }
 
 /// The names and values in a tag, from behind its own name on.

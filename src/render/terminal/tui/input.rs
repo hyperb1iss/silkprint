@@ -870,9 +870,7 @@ impl App {
         let block = match tab.destination(link) {
             Some(Destination::Link(LinkTarget::Anchor(anchor))) => {
                 let at = tab.doc.anchors.get(&anchor);
-                at.and_then(|at| tab.doc.blocks.get(*at))
-                    .filter(|block| !matches!(block, Block::Details { .. }))
-                    .cloned()
+                at.and_then(|at| tab.doc.blocks.get(*at)).cloned()
             }
             // Without a height it's the page that is meant, not a note on it.
             Some(Destination::Page {

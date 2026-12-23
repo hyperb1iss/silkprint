@@ -8,15 +8,14 @@ use typst::syntax::is_ident;
 use crate::theme::ResolvedTheme;
 use crate::warnings::{SilkprintWarning, WarningCollector};
 
+use super::anchors::Labels;
 use super::escape::{
     escape_typst_content, escape_typst_string, typst_inline_code, typst_link_target,
 };
+use super::html::Around;
 use super::image::PreparedImages;
 use super::mermaid::Diagrams;
-use super::semantics::{
-    AnchorCounter, code_fence_language, heading_slug, html_within, is_known_code_fence_language,
-    wikilink_target,
-};
+use super::semantics::{code_fence_language, is_known_code_fence_language, wikilink_target};
 use super::typst::{Fonts, check_snippet};
 
 /// Configure comrak with all extensions enabled per SPEC Section 8.2.
@@ -259,16 +258,16 @@ pub fn emit_typst<'a>(
 
     // First pass: collect footnote definitions by name so we can inline them
     // at the reference site (Typst's #footnote[...] model).
-    let anchors = Anchors::collect(root);
+    let labels = Labels::collect(root);
     let footnotes =
-        collect_footnote_definitions(root, images, fonts, &anchors, &mut diagrams, warnings);
+        collect_footnote_definitions(root, images, fonts, &labels, &mut diagrams, warnings);
 
     let mut ctx = EmitContext {
         out: String::with_capacity(8192),
         indent: 0,
         nesting: 0,
         footnotes: &footnotes,
-        anchors: &anchors,
+        labels: &labels,
         table_alignments: Vec::new(),
         table_cell_index: 0,
         in_table_header: false,
@@ -302,7 +301,7 @@ struct EmitContext<'w> {
     indent: usize,
     nesting: usize,
     footnotes: &'w HashMap<String, String>,
-    anchors: &'w Anchors,
+    labels: &'w Labels,
     table_alignments: Vec<TableAlignment>,
     table_cell_index: usize,
     in_table_header: bool,
@@ -313,7 +312,14 @@ struct EmitContext<'w> {
     warnings: &'w mut WarningCollector,
 }
 
-impl EmitContext<'_> {
+impl<'w> EmitContext<'w> {
+    fn around(&self) -> Around<'w> {
+        Around {
+            images: self.images,
+            labels: self.labels,
+        }
+    }
+
     fn push(&mut self, s: &str) {
         self.out.push_str(s);
     }
@@ -321,93 +327,6 @@ impl EmitContext<'_> {
     fn newline(&mut self) {
         self.out.push('\n');
     }
-}
-
-/// Typst labels for the headings and other places that in-document links point
-/// at.
-///
-/// Typst rejects a link to a label that does not exist, so only links whose
-/// target was found here are emitted as jumps.
-#[derive(Default)]
-struct Anchors {
-    /// Label of each linked heading, keyed by its source position.
-    labels: HashMap<(usize, usize), String>,
-    /// Labels of the places that HTML names in each block, keyed the same way.
-    places: HashMap<(usize, usize), Vec<String>>,
-    /// The same labels keyed by anchor.
-    targets: HashMap<String, String>,
-}
-
-impl Anchors {
-    fn collect<'a>(root: &'a AstNode<'a>) -> Self {
-        let linked: HashSet<String> = root
-            .descendants()
-            .filter_map(|node| match &node.data.borrow().value {
-                NodeValue::Link(link) => link.url.strip_prefix('#').map(heading_slug),
-                NodeValue::WikiLink(link) => link.url.strip_prefix('#').map(heading_slug),
-                _ => None,
-            })
-            .collect();
-        let mut anchors = Self::default();
-        if linked.is_empty() {
-            return anchors;
-        }
-
-        let mut counter = AnchorCounter::default();
-        for node in root.children() {
-            if !matches!(node.data.borrow().value, NodeValue::Heading(_)) {
-                continue;
-            }
-            let mut title = String::new();
-            collect_text(node, &mut title);
-            let anchor = counter.next(&title);
-            if linked.contains(&anchor) {
-                let label = format!("silkprint-heading-{}", anchors.labels.len());
-                anchors.labels.insert(source_position(node), label.clone());
-                anchors.targets.insert(anchor, label);
-            }
-        }
-        for node in root.children() {
-            if matches!(
-                node.data.borrow().value,
-                NodeValue::FootnoteDefinition(_) | NodeValue::FrontMatter(_)
-            ) {
-                continue;
-            }
-            for name in super::html::tags::places(&html_within(node)) {
-                let anchor = heading_slug(&name);
-                if linked.contains(&anchor) && !anchors.targets.contains_key(&anchor) {
-                    let label = format!("silkprint-place-{}", anchors.targets.len());
-                    let labels = anchors.places.entry(source_position(node)).or_default();
-                    labels.push(label.clone());
-                    anchors.targets.insert(anchor, label);
-                }
-            }
-        }
-        anchors
-    }
-
-    fn label(&self, heading: &AstNode<'_>) -> Option<&str> {
-        self.labels
-            .get(&source_position(heading))
-            .map(String::as_str)
-    }
-
-    fn places(&self, block: &AstNode<'_>) -> &[String] {
-        self.places
-            .get(&source_position(block))
-            .map_or(&[], Vec::as_slice)
-    }
-
-    fn target(&self, url: &str) -> Option<&str> {
-        let anchor = heading_slug(url.strip_prefix('#')?);
-        self.targets.get(&anchor).map(String::as_str)
-    }
-}
-
-fn source_position(node: &AstNode<'_>) -> (usize, usize) {
-    let start = node.data.borrow().sourcepos.start;
-    (start.line, start.column)
 }
 
 /// Extract data we need from a node, cloning what's necessary to avoid
@@ -663,7 +582,8 @@ fn emit_extracted<'a>(node: &'a AstNode<'a>, extracted: ExtractedNode, ctx: &mut
 
         ExtractedNode::Document => {
             for block in node.children() {
-                for label in ctx.anchors.places(block) {
+                let is_heading = matches!(block.data.borrow().value, NodeValue::Heading(_));
+                if let Some(label) = ctx.labels.of(block).filter(|_| !is_heading) {
                     let _ = write!(ctx.out, "\n#metadata(none) <{label}>\n");
                 }
                 emit_node(block, ctx);
@@ -689,7 +609,7 @@ fn emit_extracted<'a>(node: &'a AstNode<'a>, extracted: ExtractedNode, ctx: &mut
             }
             ctx.push(" ");
             emit_children(node, ctx);
-            if let Some(label) = ctx.anchors.label(node) {
+            if let Some(label) = ctx.labels.of(node) {
                 let _ = write!(ctx.out, " <{label}>");
             }
             ctx.newline();
@@ -837,13 +757,13 @@ fn emit_extracted<'a>(node: &'a AstNode<'a>, extracted: ExtractedNode, ctx: &mut
 
         // ─── HTML block → convert to Typst ──────────────────────
         ExtractedNode::HtmlBlock { literal } => {
-            let typst = super::html::emit_html_block(&literal, ctx.images, ctx.warnings);
+            let typst = super::html::emit_html_block(&literal, &ctx.around(), ctx.warnings);
             ctx.push(&typst);
         }
 
         // ─── HTML inline → convert to Typst ─────────────────────
         ExtractedNode::HtmlInline(html) => {
-            let typst = super::html::emit_html_inline(&html, ctx.images, ctx.warnings);
+            let typst = super::html::emit_html_inline(&html, &ctx.around(), ctx.warnings);
             ctx.push(&typst);
         }
 
@@ -1018,10 +938,10 @@ fn emit_code_block(ctx: &mut EmitContext<'_>, lang: &str, literal: &str) {
 }
 
 fn emit_link<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>, url: &str) {
-    let target = match ctx.anchors.target(url) {
-        Some(label) => Ok(format!("<{label}>")),
-        None => typst_link_target(url),
-    };
+    let target = ctx
+        .labels
+        .target(url)
+        .map_or_else(|| typst_link_target(url), Ok);
     match target {
         // See the same for HTML: a link can't be tagged when something in it
         // splits the paragraph.
@@ -1110,7 +1030,7 @@ fn emit_children<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
                 i += 1;
             }
 
-            let typst = super::html::emit_html_inline(&buf, ctx.images, ctx.warnings);
+            let typst = super::html::emit_html_inline(&buf, &ctx.around(), ctx.warnings);
             ctx.push(&typst);
             continue;
         }
@@ -1464,7 +1384,7 @@ fn collect_footnote_definitions<'a>(
     root: &'a AstNode<'a>,
     images: &'a PreparedImages,
     fonts: &Fonts,
-    anchors: &Anchors,
+    labels: &Labels,
     diagrams: &mut Diagrams,
     warnings: &mut WarningCollector,
 ) -> HashMap<String, String> {
@@ -1481,7 +1401,7 @@ fn collect_footnote_definitions<'a>(
         rendered: HashMap::new(),
         images,
         fonts,
-        anchors,
+        labels,
         diagrams,
         warnings,
     };
@@ -1499,7 +1419,7 @@ struct Footnotes<'a, 'w> {
     rendered: HashMap<String, String>,
     images: &'w PreparedImages,
     fonts: &'w Fonts,
-    anchors: &'w Anchors,
+    labels: &'w Labels,
     diagrams: &'w mut Diagrams,
     warnings: &'w mut WarningCollector,
 }
@@ -1536,7 +1456,7 @@ impl Footnotes<'_, '_> {
             indent: 0,
             nesting: 0,
             footnotes: &self.rendered,
-            anchors: self.anchors,
+            labels: self.labels,
             table_alignments: Vec::new(),
             table_cell_index: 0,
             in_table_header: false,
@@ -1820,24 +1740,27 @@ pub(crate) mod tests {
     #[test]
     fn in_document_links_jump_to_places_named_by_html() {
         let out = typst(
-            "[a](#Page_5) [b](#title) [c](#gone)\n\n<a id=\"Page_5\"></a>text\n\n\
+            "[a](#Page_5) [b](#title) [c](#gone) [d](#top)\n\n\
+             <p><a href=\"#title\">e</a></p>\n\n<a id=\"Page_5\"></a>text\n\n\
              <a name=\"title\"></a>\n\n# Title\n\n<p id=\"unused\">x</p>\n",
         );
-        assert!(out.contains("#link(<silkprint-place-1>)[a]"), "{out}");
-        assert!(out.contains("#link(<silkprint-heading-0>)[b]"), "{out}");
+        assert!(out.contains("#link(<silkprint-anchor-0>)[a]"), "{out}");
+        assert!(out.contains("#link(<silkprint-anchor-1>)[b]"), "{out}");
+        assert!(out.contains("#link((page: 1, x: 0pt, y: 0pt))[d]"), "{out}");
+        assert!(out.contains("#link(<silkprint-anchor-1>)[e]"), "{out}");
         assert!(
-            out.contains("#metadata(none) <silkprint-place-1>\n\ntext"),
+            out.contains("#metadata(none) <silkprint-anchor-0>\n\ntext"),
             "{out}"
         );
-        assert_eq!(out.matches("#metadata").count(), 1, "{out}");
+        assert_eq!(out.matches("#metadata").count(), 2, "{out}");
     }
 
     #[test]
     fn in_document_links_jump_to_labelled_headings() {
         let out = typst("# Intro\n\n[go](#the-end)\n\n## The End\n\n## Intro\n\n[up](#intro-1)\n");
-        assert!(out.contains("#link(<silkprint-heading-0>)[go]"), "{out}");
-        assert!(out.contains("== The End <silkprint-heading-0>\n"), "{out}");
-        assert!(out.contains("== Intro <silkprint-heading-1>\n"), "{out}");
+        assert!(out.contains("#link(<silkprint-anchor-0>)[go]"), "{out}");
+        assert!(out.contains("== The End <silkprint-anchor-0>\n"), "{out}");
+        assert!(out.contains("== Intro <silkprint-anchor-1>\n"), "{out}");
         assert!(out.contains("\n= Intro\n"), "{out}");
     }
 

@@ -10,10 +10,10 @@ use std::collections::HashMap;
 
 use comrak::nodes::{AstNode, ListType, NodeValue, TableAlignment};
 
-use crate::render::html::tags;
+use crate::render::anchors;
 use crate::render::image::{self, PictureSize};
 use crate::render::origin::DocumentOrigin;
-use crate::render::semantics::{code_fence_language, html_within, wikilink_target};
+use crate::render::semantics::{code_fence_language, heading_slug, wikilink_target};
 use crate::warnings::{SilkprintWarning, WarningCollector};
 
 use super::containers::Containers;
@@ -42,7 +42,7 @@ pub fn walk_with_origin<'a>(
         doc: RenderedDoc::default(),
         origin,
         depth: 0,
-        places: Vec::new(),
+        folded: Vec::new(),
         _marker: std::marker::PhantomData,
     };
 
@@ -52,21 +52,42 @@ pub fn walk_with_origin<'a>(
     walker.append_footnotes(&mut blocks);
     source_lines.resize(blocks.len(), end);
 
+    let folded = walker.folded;
     let mut doc = walker.doc;
-    doc.places = walker
-        .places
-        .into_iter()
-        .rev()
-        .map(|(name, line, in_fold)| (name, block_at(&source_lines, line, in_fold)))
-        .collect();
+    doc.places = places(root, &source_lines, &folded);
     dedupe_anchors(&mut blocks, &mut HashMap::new());
     doc.source_lines = source_lines;
     doc.title = first_heading_text(&blocks);
     doc.outline = build_outline(&blocks);
-    anchor_folded_headings(&blocks, &mut doc.anchors);
     doc.blocks = blocks;
     doc.origin = origin.cloned();
     doc
+}
+
+/// The block that each named place is in, by its key. The first one counts.
+fn places<'a>(root: &'a AstNode<'a>, starts: &[usize], folded: &[usize]) -> HashMap<String, usize> {
+    let mut out = HashMap::new();
+    for (node, keys) in anchors::by_block(root) {
+        let line = node.data.borrow().sourcepos.start.line;
+        let block = block_at(starts, line, folded.contains(&line));
+        for key in keys {
+            out.entry(key).or_insert(block);
+        }
+    }
+    out
+}
+
+/// All the HTML inside a Markdown block.
+fn html_within<'a>(node: &'a AstNode<'a>) -> String {
+    let mut out = String::new();
+    for node in node.descendants() {
+        match &node.data.borrow().value {
+            NodeValue::HtmlInline(html) => out.push_str(html),
+            NodeValue::HtmlBlock(html) => out.push_str(&html.literal),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// The block that starts on a source line. What shows nothing has none, and
@@ -89,9 +110,8 @@ struct Walker<'a, 'w> {
     doc: RenderedDoc,
     origin: Option<&'w DocumentOrigin>,
     depth: usize,
-    /// The places that HTML gives a name, each with the line of the block it's
-    /// in, and whether that's inside a fold.
-    places: Vec<(String, usize, bool)>,
+    /// The lines of the top-level nodes that went into a fold.
+    folded: Vec<usize>,
     _marker: std::marker::PhantomData<&'a ()>,
 }
 
@@ -120,15 +140,13 @@ impl<'a> Walker<'a, '_> {
             let line = data.sourcepos.start.line;
             if let NodeValue::HtmlBlock(html) = &data.value {
                 out.html(line, &html.literal, |fragment| self.html_blocks(fragment));
-                self.note_places(&html.literal, line, out.in_fold());
+                self.note_fold(line, &out);
             } else {
                 drop(data);
                 let mut blocks = Vec::new();
                 self.block_node(child, &mut blocks);
-                if self.depth == 1 {
-                    self.note_places(&html_within(child), line, out.in_fold());
-                }
                 out.markdown(line, blocks);
+                self.note_fold(line, &out);
                 if out.is_open() {
                     out.close_from_within(&html_within(child));
                 }
@@ -138,10 +156,9 @@ impl<'a> Walker<'a, '_> {
         out.finish()
     }
 
-    fn note_places(&mut self, html: &str, line: usize, in_fold: bool) {
-        if self.depth == 1 {
-            let places = tags::places(html).into_iter();
-            self.places.extend(places.map(|name| (name, line, in_fold)));
+    fn note_fold(&mut self, line: usize, out: &Containers) {
+        if self.depth == 1 && out.in_fold() {
+            self.folded.push(line);
         }
     }
 
@@ -169,7 +186,7 @@ impl<'a> Walker<'a, '_> {
                     }
                 }
                 let title = spans_to_text(&spans);
-                let anchor = slug(&title);
+                let anchor = heading_slug(&title);
                 out.push(Block::Heading {
                     level: h.level,
                     spans,
@@ -655,7 +672,7 @@ fn collect_footnotes<'a>(
             doc: RenderedDoc::default(),
             origin,
             depth: 0,
-            places: Vec::new(),
+            folded: Vec::new(),
             _marker: std::marker::PhantomData,
         };
         let blocks = sub.block_children(node);
@@ -718,26 +735,6 @@ fn dedupe_anchors(blocks: &mut [Block], seen: &mut HashMap<String, usize>) {
     }
 }
 
-/// Links to a heading inside a fold lead to the fold, which opens on arrival.
-fn anchor_folded_headings(blocks: &[Block], anchors: &mut HashMap<String, usize>) {
-    fn collect(blocks: &[Block], at: usize, anchors: &mut HashMap<String, usize>) {
-        for block in blocks {
-            match block.uncentered() {
-                Block::Heading { anchor, .. } => {
-                    anchors.insert(anchor.clone(), at);
-                }
-                Block::Details { body, .. } => collect(body, at, anchors),
-                _ => {}
-            }
-        }
-    }
-    for (at, block) in blocks.iter().enumerate() {
-        if let Block::Details { body, .. } = block {
-            collect(body, at, anchors);
-        }
-    }
-}
-
 fn build_outline(blocks: &[Block]) -> Vec<OutlineItem> {
     blocks
         .iter()
@@ -760,25 +757,6 @@ fn build_outline(blocks: &[Block]) -> Vec<OutlineItem> {
 
 pub(super) fn spans_to_text(spans: &[Span]) -> String {
     spans.iter().map(|s| s.text.as_str()).collect()
-}
-
-/// GitHub-style heading slug.
-fn slug(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut prev_dash = false;
-    for ch in text.chars() {
-        if ch.is_alphanumeric() {
-            out.extend(ch.to_lowercase());
-            prev_dash = false;
-        } else if matches!(ch, ' ' | '-' | '_') && !prev_dash && !out.is_empty() {
-            out.push('-');
-            prev_dash = true;
-        }
-    }
-    while out.ends_with('-') {
-        out.pop();
-    }
-    out
 }
 
 fn convert_align(a: TableAlignment) -> Align {

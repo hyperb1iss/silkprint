@@ -4,9 +4,9 @@ use scraper::node::Element;
 use scraper::{Html, Selector};
 
 use crate::render::escape::{escape_typst_content, escape_typst_string};
-use crate::render::image::{self, PictureSize, PreparedImages};
+use crate::render::image::{self, PictureSize};
 
-use super::{Context, tags};
+use super::{Around, Context, tags};
 
 pub(crate) fn collect_sources(html: &str) -> Vec<String> {
     if tags::too_deep(html) {
@@ -22,13 +22,13 @@ pub(crate) fn collect_sources(html: &str) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn emit(el: &Element, out: &mut String, images: &PreparedImages, ctx: Context) {
+pub(super) fn emit(el: &Element, out: &mut String, around: &Around<'_>, ctx: Context) {
     let src = el.attr("src").unwrap_or("");
     let alt = el.attr("alt").unwrap_or("");
     let title = el.attr("title").unwrap_or("");
     let label = if title.is_empty() { alt } else { title };
 
-    if let Some(typst_path) = images.typst_path(src) {
+    if let Some(typst_path) = around.images.typst_path(src) {
         let width_arg = width_of(el)
             .map(|width| format!(", width: {width}"))
             .unwrap_or_default();

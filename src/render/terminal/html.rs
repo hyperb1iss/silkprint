@@ -18,6 +18,7 @@ use scraper::node::{Element, Node};
 use crate::render::html::tags::{text, too_deep};
 use crate::render::image::{self, PictureSize};
 use crate::render::origin::DocumentOrigin;
+use crate::render::semantics::heading_slug;
 
 use super::model::{
     Align, Block, ItemMarker, LinkTarget, ListBlock, ListItem, Mods, Role, Span, TableBlock,
@@ -299,7 +300,7 @@ impl Builder<'_> {
                 let mut sub = self.nested(self.inline_only);
                 sub.children(node, mods, Role::Heading(level), link);
                 let spans = sub.inline;
-                let anchor = slug(&spans_text(&spans));
+                let anchor = heading_slug(&spans_text(&spans));
                 let heading = Block::Heading {
                     level,
                     spans,
@@ -585,25 +586,6 @@ fn collapse_whitespace(s: &str) -> String {
             out.push(c);
             prev_space = false;
         }
-    }
-    out
-}
-
-/// GitHub-style heading slug (mirrors `walk::slug`).
-fn slug(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut prev_dash = false;
-    for ch in text.chars() {
-        if ch.is_alphanumeric() {
-            out.extend(ch.to_lowercase());
-            prev_dash = false;
-        } else if matches!(ch, ' ' | '-' | '_') && !prev_dash && !out.is_empty() {
-            out.push('-');
-            prev_dash = true;
-        }
-    }
-    while out.ends_with('-') {
-        out.pop();
     }
     out
 }

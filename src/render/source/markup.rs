@@ -128,6 +128,13 @@ impl Inlines {
         out.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
+    /// The part of the text that a heading's anchor is made of.
+    fn without_pictures(&self) -> String {
+        let runs = self.0.iter();
+        let words = runs.filter(|run| !matches!(run.piece, Piece::Image { .. }));
+        Self(words.cloned().collect()).plain()
+    }
+
     /// Collapse whitespace the way HTML does, merge runs that share
     /// formatting, and trim both ends.
     fn normalized(&self) -> Vec<Run> {
@@ -309,6 +316,22 @@ pub enum Block {
     Rule,
 }
 
+impl Block {
+    /// The blocks inside this one.
+    fn nested(&self) -> Vec<&[Block]> {
+        match self {
+            Self::Quote(blocks)
+            | Self::Alert { blocks, .. }
+            | Self::Footnote { blocks, .. }
+            | Self::Definition {
+                details: blocks, ..
+            } => vec![blocks],
+            Self::List { items, .. } => items.iter().map(|item| &*item.blocks).collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
 /// The numbers of an ordered list. Markdown reads up to nine digits.
 pub fn numbers(start: Option<u64>, len: usize) -> impl Iterator<Item = u64> {
     let len = u64::try_from(len).unwrap_or(u64::MAX);
@@ -372,63 +395,71 @@ pub fn to_markdown(blocks: &[Block]) -> String {
 /// heading, that's the one of the heading. Returns the names by key, and the
 /// keys of the places that need a mark of their own.
 fn resolve_anchors(blocks: &[Block]) -> (HashMap<String, String>, HashSet<String>) {
-    let mut names = HashMap::new();
-    let mut counter = AnchorCounter::default();
-    let mut elsewhere: Vec<&String> = Vec::new();
-    let mut waiting: Vec<&String> = Vec::new();
-    for block in blocks {
-        match block {
-            Block::Anchor(key) => waiting.push(key),
-            Block::Heading { content, .. } if !content.is_blank() => {
-                let slug = counter.next(&content.plain());
-                for key in waiting.drain(..) {
-                    names.insert(key.clone(), slug.clone());
-                }
-            }
-            _ => {
-                elsewhere.append(&mut waiting);
-                collect_anchor_keys(block, &mut elsewhere);
-            }
-        }
-    }
-    elsewhere.append(&mut waiting);
+    let mut found = Anchors::default();
+    found.visit(blocks);
 
     let mut linked = HashSet::new();
     for block in blocks {
         collect_links(block, &mut linked);
     }
     let mut places = HashSet::new();
-    for key in elsewhere {
-        if linked.contains(key.as_str()) && !names.contains_key(key) {
+    for key in found.elsewhere {
+        if linked.contains(key.as_str()) && !found.names.contains_key(key) {
             let name = key.rsplit_once('#').map_or(key.as_str(), |(_, name)| name);
-            names.insert(key.clone(), counter.next(&format!("at {name}")));
+            let name = found.counter.next(&format!("at {name}"));
+            found.names.insert(key.clone(), name);
             places.insert(key.clone());
         }
     }
-    (names, places)
+    (found.names, places)
+}
+
+#[derive(Default)]
+struct Anchors<'a> {
+    counter: AnchorCounter,
+    /// The names of headings, by the keys in front of them.
+    names: HashMap<String, String>,
+    /// The keys that aren't in front of a heading.
+    elsewhere: Vec<&'a String>,
+}
+
+impl<'a> Anchors<'a> {
+    fn visit(&mut self, blocks: &'a [Block]) {
+        let mut waiting: Vec<&String> = Vec::new();
+        for block in blocks {
+            match block {
+                Block::Anchor(key) => waiting.push(key),
+                Block::Heading { content, .. } if !content.is_blank() => {
+                    let name = self.counter.next(&content.without_pictures());
+                    if name.is_empty() {
+                        self.elsewhere.append(&mut waiting);
+                    }
+                    for key in waiting.drain(..) {
+                        self.names.insert(key.clone(), name.clone());
+                    }
+                }
+                // Links reach a note by its number.
+                Block::Footnote { .. } => {}
+                _ => {
+                    self.elsewhere.append(&mut waiting);
+                    for blocks in block.nested() {
+                        self.visit(blocks);
+                    }
+                }
+            }
+        }
+        self.elsewhere.append(&mut waiting);
+    }
 }
 
 /// The keys that links lead to. One into a file also counts for the file.
 fn collect_links<'a>(block: &'a Block, out: &mut HashSet<&'a str>) {
     let mut lines: Vec<&Inlines> = Vec::new();
-    let mut nested: Vec<&Block> = Vec::new();
     match block {
         Block::Heading { content, .. } | Block::Paragraph(content) => lines.push(content),
-        Block::Quote(blocks) | Block::Alert { blocks, .. } | Block::Footnote { blocks, .. } => {
-            nested.extend(blocks);
-        }
-        Block::List { items, .. } => nested.extend(items.iter().flat_map(|item| &item.blocks)),
-        Block::Definition { term, details } => {
-            lines.push(term);
-            nested.extend(details);
-        }
+        Block::Definition { term, .. } => lines.push(term),
         Block::Table { header, rows, .. } => lines.extend(rows.iter().flatten().chain(header)),
-        Block::Code { .. }
-        | Block::Math(_)
-        | Block::Image { .. }
-        | Block::Anchor(_)
-        | Block::Raw(_)
-        | Block::Rule => {}
+        _ => {}
     }
     for run in lines.into_iter().flat_map(|line| &line.0) {
         if let Some(Link::Internal(key)) = &run.link {
@@ -436,7 +467,7 @@ fn collect_links<'a>(block: &'a Block, out: &mut HashSet<&'a str>) {
             out.extend(key.split_once('#').map(|(file, _)| file));
         }
     }
-    for block in nested {
+    for block in block.nested().into_iter().flatten() {
         collect_links(block, out);
     }
 }
@@ -449,29 +480,6 @@ fn opens_with_text(block: &Block) -> bool {
     let mut runs = line.0.iter().filter(|run| !run.is_blank());
     runs.next()
         .is_some_and(|run| matches!(run.piece, Piece::Text(_) | Piece::Code(_)))
-}
-
-fn collect_anchor_keys<'a>(block: &'a Block, out: &mut Vec<&'a String>) {
-    let nested: &[Block] = match block {
-        Block::Anchor(key) => {
-            out.push(key);
-            return;
-        }
-        Block::List { items, .. } => {
-            for block in items.iter().flat_map(|item| &item.blocks) {
-                collect_anchor_keys(block, out);
-            }
-            return;
-        }
-        Block::Quote(blocks) | Block::Alert { blocks, .. } | Block::Footnote { blocks, .. } => {
-            blocks
-        }
-        Block::Definition { details, .. } => details,
-        _ => return,
-    };
-    for block in nested {
-        collect_anchor_keys(block, out);
-    }
 }
 
 fn defined_footnotes(blocks: &[Block]) -> HashSet<String> {
@@ -1639,6 +1647,7 @@ mod tests {
         for key in [
             "next",
             "inside",
+            "title",
             "f.html#Item 2",
             "g.html#gone",
             "code",
@@ -1660,7 +1669,15 @@ mod tests {
                 level: 2,
                 content: Inlines::text("Part One"),
             },
-            Block::Quote(vec![anchor("inside"), para("deep")]),
+            Block::Quote(vec![
+                anchor("inside"),
+                para("deep"),
+                anchor("title"),
+                Block::Heading {
+                    level: 3,
+                    content: Inlines::text("Part One"),
+                },
+            ]),
             anchor("g.html"),
             anchor("nobody links here"),
             Block::List {
@@ -1679,10 +1696,10 @@ mod tests {
 
         assert_eq!(
             markdown,
-            "[next](#part-one) [inside](#at-inside) [f.html#Item 2](#at-item-2) \
+            "[next](#part-one) [inside](#at-inside) [title](#part-one-2) [f.html#Item 2](#at-item-2) \
              [g.html#gone](#at-ghtml) [code](#at-code) gone\n\n\
              ## Part One\n\ntext\n\n## Part One\n\n\
-             > <a id=\"at-inside\"></a>deep\n\n\
+             > <a id=\"at-inside\"></a>deep\n>\n> ### Part One\n\n\
              <a id=\"at-ghtml\"></a>\n\n\
              - one\n- <a id=\"at-item-2\"></a>two\n\n\
              <a id=\"at-code\"></a>\n\n```\nx\n```\n"

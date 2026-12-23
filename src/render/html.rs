@@ -15,6 +15,7 @@ use scraper::node::{Element, Node};
 
 use crate::warnings::{SilkprintWarning, WarningCollector};
 
+use super::anchors::Labels;
 use super::escape::{escape_typst_content, typst_inline_code};
 use super::image::PreparedImages;
 
@@ -30,15 +31,22 @@ pub(crate) use images::collect_sources as collect_image_sources;
 /// `MAX_NESTING` in the Markdown emitter.
 const MAX_NESTING: usize = 24;
 
+/// What HTML refers to in the document around it.
+#[derive(Clone, Copy)]
+pub(super) struct Around<'a> {
+    pub images: &'a PreparedImages,
+    pub labels: &'a Labels,
+}
+
 // ─── Public API ──────────────────────────────────────────────────────
 
 /// Convert a block-level HTML string into Typst markup.
 ///
 /// Parses the HTML as a full document and walks the DOM tree, emitting
 /// Typst equivalents for supported elements.
-pub fn emit_html_block(
+pub(super) fn emit_html_block(
     html: &str,
-    images: &PreparedImages,
+    around: &Around<'_>,
     warnings: &mut WarningCollector,
 ) -> String {
     if tags::too_deep(html) {
@@ -50,7 +58,7 @@ pub fn emit_html_block(
     let mut out = String::new();
 
     for child in doc.tree.root().children() {
-        emit_dom_node(child, &mut out, images, warnings, Context::Block);
+        emit_dom_node(child, &mut out, around, warnings, Context::Block);
     }
 
     out
@@ -59,9 +67,9 @@ pub fn emit_html_block(
 /// Convert an inline HTML fragment into Typst markup.
 ///
 /// Parses the HTML as a fragment and emits only inline-level Typst.
-pub fn emit_html_inline(
+pub(super) fn emit_html_inline(
     html: &str,
-    images: &PreparedImages,
+    around: &Around<'_>,
     warnings: &mut WarningCollector,
 ) -> String {
     if tags::too_deep(html) {
@@ -73,7 +81,7 @@ pub fn emit_html_inline(
     let mut out = String::new();
 
     for child in doc.tree.root().children() {
-        emit_dom_node(child, &mut out, images, warnings, Context::Inline);
+        emit_dom_node(child, &mut out, around, warnings, Context::Inline);
     }
 
     out
@@ -101,7 +109,7 @@ enum Context {
 fn emit_dom_node(
     node: NodeRef<'_, Node>,
     out: &mut String,
-    images: &PreparedImages,
+    around: &Around<'_>,
     warnings: &mut WarningCollector,
     ctx: Context,
 ) {
@@ -111,21 +119,21 @@ fn emit_dom_node(
         }
 
         Node::Element(el) => {
-            let around = node.ancestors().filter(|node| node.value().is_element());
-            if around.count() >= MAX_NESTING {
+            let parents = node.ancestors().filter(|node| node.value().is_element());
+            if parents.count() >= MAX_NESTING {
                 let mut text = String::new();
                 collect_text(node, &mut text);
                 out.push_str(&escape_typst_content(&text));
                 warnings.push(SilkprintWarning::NestedTooDeeply);
                 return;
             }
-            emit_element(el.name(), node, el, out, images, warnings, ctx);
+            emit_element(el.name(), node, el, out, around, warnings, ctx);
         }
 
         // Document/Fragment roots, doctype, comments — recurse through children
         _ => {
             for child in node.children() {
-                emit_dom_node(child, out, images, warnings, ctx);
+                emit_dom_node(child, out, around, warnings, ctx);
             }
         }
     }
@@ -138,7 +146,7 @@ fn emit_element(
     node: NodeRef<'_, Node>,
     el: &Element,
     out: &mut String,
-    images: &PreparedImages,
+    around: &Around<'_>,
     warnings: &mut WarningCollector,
     ctx: Context,
 ) {
@@ -146,10 +154,10 @@ fn emit_element(
         // ─── Headings ────────────────────────────────────────────
         "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
             if ctx == Context::Block {
-                emit_heading(tag, node, el, out, images, warnings);
+                emit_heading(tag, node, el, out, around, warnings);
             } else {
                 // A cell or a link can't hold a section title, only bold text.
-                emit_call("strong", node, out, images, warnings, ctx);
+                emit_call("strong", node, out, around, warnings, ctx);
                 out.push('\n');
             }
         }
@@ -158,26 +166,26 @@ fn emit_element(
         "p" | "div" => {
             if ctx != Context::Block {
                 // In inline/table-cell context, just emit children directly
-                emit_children(node, out, images, warnings, ctx);
+                emit_children(node, out, around, warnings, ctx);
                 return;
             }
-            emit_aligned_block(node, el, out, images, warnings);
+            emit_aligned_block(node, el, out, around, warnings);
         }
 
         // ─── Table ───────────────────────────────────────────────
-        "table" => tables::emit(node, out, images, warnings),
+        "table" => tables::emit(node, out, around, warnings),
 
         // ─── Images ──────────────────────────────────────────────
-        "img" => images::emit(el, out, images, ctx),
+        "img" => images::emit(el, out, around, ctx),
 
         // ─── Links ───────────────────────────────────────────────
-        "a" => links::emit(node, el, out, images, warnings),
+        "a" => links::emit(node, el, out, around, warnings),
 
         // ─── Inline formatting ───────────────────────────────────
-        "strong" | "b" => emit_call("strong", node, out, images, warnings, ctx),
-        "em" | "i" => emit_call("emph", node, out, images, warnings, ctx),
-        "sub" => emit_call("sub", node, out, images, warnings, ctx),
-        "sup" => emit_call("super", node, out, images, warnings, ctx),
+        "strong" | "b" => emit_call("strong", node, out, around, warnings, ctx),
+        "em" | "i" => emit_call("emph", node, out, around, warnings, ctx),
+        "sub" => emit_call("sub", node, out, around, warnings, ctx),
+        "sup" => emit_call("super", node, out, around, warnings, ctx),
 
         "code" => {
             let mut literal = String::new();
@@ -198,14 +206,14 @@ fn emit_element(
         }
 
         // ─── Lists ──────────────────────────────────────────────
-        "ul" => emit_list("list", node, out, images, warnings),
-        "ol" => emit_list("enum", node, out, images, warnings),
+        "ul" => emit_list("list", node, out, around, warnings),
+        "ol" => emit_list("enum", node, out, around, warnings),
 
         // ─── Disclosure ──────────────────────────────────────────
         // Paper can't fold, so the summary is a line above the details.
         "summary" => {
             out.push('\n');
-            emit_call("strong", node, out, images, warnings, ctx);
+            emit_call("strong", node, out, around, warnings, ctx);
             out.push_str("\n\n");
         }
 
@@ -215,7 +223,7 @@ fn emit_element(
         // all just pass through to their children.
         "thead" | "tbody" | "tfoot" | "tr" | "td" | "th" | "li" | "span" | "details" | "html"
         | "head" | "body" => {
-            emit_children(node, out, images, warnings, ctx);
+            emit_children(node, out, around, warnings, ctx);
         }
 
         // ─── Unknown tags ────────────────────────────────────────
@@ -223,7 +231,7 @@ fn emit_element(
             warnings.push(SilkprintWarning::UnsupportedHtmlTag {
                 tag: tag.to_string(),
             });
-            emit_children(node, out, images, warnings, ctx);
+            emit_children(node, out, around, warnings, ctx);
         }
     }
 }
@@ -236,14 +244,14 @@ fn emit_heading(
     node: NodeRef<'_, Node>,
     el: &Element,
     out: &mut String,
-    images: &PreparedImages,
+    around: &Around<'_>,
     warnings: &mut WarningCollector,
 ) {
     let level = heading_level(tag);
     let prefix = "=".repeat(level);
 
     let mut content = String::new();
-    emit_children(node, &mut content, images, warnings, Context::Inline);
+    emit_children(node, &mut content, around, warnings, Context::Inline);
 
     // Strip line breaks (`\` + newline) and collapse whitespace in heading text.
     // HTML headings like `<h1><br>Title<br></h1>` shouldn't produce Typst breaks.
@@ -265,11 +273,11 @@ fn emit_aligned_block(
     node: NodeRef<'_, Node>,
     el: &Element,
     out: &mut String,
-    images: &PreparedImages,
+    around: &Around<'_>,
     warnings: &mut WarningCollector,
 ) {
     let mut content = String::new();
-    emit_children(node, &mut content, images, warnings, Context::Block);
+    emit_children(node, &mut content, around, warnings, Context::Block);
 
     if let Some(align) = parse_alignment(el) {
         let _ = writeln!(out, "#align({align})[{content}]");
@@ -286,13 +294,13 @@ fn emit_list(
     func: &str,
     node: NodeRef<'_, Node>,
     out: &mut String,
-    images: &PreparedImages,
+    around: &Around<'_>,
     warnings: &mut WarningCollector,
 ) {
     let mut items: Vec<String> = Vec::new();
     for child in node.children() {
         let mut content = String::new();
-        emit_dom_node(child, &mut content, images, warnings, Context::Inline);
+        emit_dom_node(child, &mut content, around, warnings, Context::Inline);
         let content = content.trim();
         if child
             .value()
@@ -329,12 +337,12 @@ fn emit_call(
     func: &str,
     node: NodeRef<'_, Node>,
     out: &mut String,
-    images: &PreparedImages,
+    around: &Around<'_>,
     warnings: &mut WarningCollector,
     ctx: Context,
 ) {
     let _ = write!(out, "#{func}[");
-    emit_children(node, out, images, warnings, ctx);
+    emit_children(node, out, around, warnings, ctx);
     out.push_str("];");
 }
 
@@ -344,12 +352,12 @@ fn emit_call(
 fn emit_children(
     node: NodeRef<'_, Node>,
     out: &mut String,
-    images: &PreparedImages,
+    around: &Around<'_>,
     warnings: &mut WarningCollector,
     ctx: Context,
 ) {
     for child in node.children() {
-        emit_dom_node(child, out, images, warnings, ctx);
+        emit_dom_node(child, out, around, warnings, ctx);
     }
 }
 
@@ -409,14 +417,30 @@ mod tests {
     use crate::render::image::PreparedImages;
     use crate::warnings::WarningCollector;
 
-    fn images() -> PreparedImages {
-        PreparedImages::as_written(&["logo.png", "wide.png", "photo.jpg", "icon.png"])
+    type Emit = fn(&str, &Around<'_>, &mut WarningCollector) -> String;
+
+    fn emit(html: &str, w: &mut WarningCollector, emit: Emit) -> String {
+        let images = PreparedImages::as_written(&["logo.png", "wide.png", "photo.jpg", "icon.png"]);
+        let labels = Labels::default();
+        let around = Around {
+            images: &images,
+            labels: &labels,
+        };
+        emit(html, &around, w)
+    }
+
+    fn emit_html_block(html: &str, w: &mut WarningCollector) -> String {
+        emit(html, w, super::emit_html_block)
+    }
+
+    fn emit_html_inline(html: &str, w: &mut WarningCollector) -> String {
+        emit(html, w, super::emit_html_inline)
     }
 
     #[test]
     fn test_centered_heading() {
         let mut w = WarningCollector::new();
-        let result = emit_html_block("<h1 align=\"center\">Title</h1>", &images(), &mut w);
+        let result = emit_html_block("<h1 align=\"center\">Title</h1>", &mut w);
         assert!(result.contains("#align(center)"), "got: {result}");
         assert!(result.contains("= Title"), "got: {result}");
     }
@@ -424,7 +448,7 @@ mod tests {
     #[test]
     fn test_heading_levels() {
         let mut w = WarningCollector::new();
-        let result = emit_html_block("<h3>Third</h3>", &images(), &mut w);
+        let result = emit_html_block("<h3>Third</h3>", &mut w);
         assert!(result.contains("=== Third"), "got: {result}");
     }
 
@@ -433,7 +457,6 @@ mod tests {
         let mut w = WarningCollector::new();
         let result = emit_html_block(
             "<table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>",
-            &images(),
             &mut w,
         );
         assert!(result.contains("#table("), "got: {result}");
@@ -446,7 +469,6 @@ mod tests {
         let mut w = WarningCollector::new();
         let result = emit_html_block(
             "<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>D</td></tr></tbody></table>",
-            &images(),
             &mut w,
         );
         assert!(result.contains("#table("), "got: {result}");
@@ -457,7 +479,7 @@ mod tests {
     #[test]
     fn test_image_with_width() {
         let mut w = WarningCollector::new();
-        let result = emit_html_block("<img src=\"logo.png\" width=\"200\">", &images(), &mut w);
+        let result = emit_html_block("<img src=\"logo.png\" width=\"200\">", &mut w);
         assert!(result.contains("image(\"logo.png\""), "got: {result}");
         assert!(result.contains("width: 200pt"), "got: {result}");
     }
@@ -465,14 +487,14 @@ mod tests {
     #[test]
     fn test_image_percentage_width() {
         let mut w = WarningCollector::new();
-        let result = emit_html_block("<img src=\"wide.png\" width=\"80%\">", &images(), &mut w);
+        let result = emit_html_block("<img src=\"wide.png\" width=\"80%\">", &mut w);
         assert!(result.contains("width: 80%"), "got: {result}");
     }
 
     #[test]
     fn test_image_default_width() {
         let mut w = WarningCollector::new();
-        let result = emit_html_block("<img src=\"photo.jpg\">", &images(), &mut w);
+        let result = emit_html_block("<img src=\"photo.jpg\">", &mut w);
         // No explicit width attr → image uses natural size (no width param)
         assert!(!result.contains("width:"), "got: {result}");
         assert!(result.contains("image(\"photo.jpg\")"), "got: {result}");
@@ -485,7 +507,6 @@ mod tests {
         let mut w = WarningCollector::new();
         let result = emit_html_block(
             "<img src=\"https://example.com/img.png\" alt=\"Badge\">",
-            &images(),
             &mut w,
         );
         assert!(result.contains("Badge"), "got: {result}");
@@ -495,11 +516,7 @@ mod tests {
     #[test]
     fn test_link() {
         let mut w = WarningCollector::new();
-        let result = emit_html_inline(
-            "<a href=\"https://example.com\">Click</a>",
-            &images(),
-            &mut w,
-        );
+        let result = emit_html_inline("<a href=\"https://example.com\">Click</a>", &mut w);
         assert!(
             result.contains("#link(\"https://example.com\")[Click]"),
             "got: {result}"
@@ -509,36 +526,36 @@ mod tests {
     #[test]
     fn test_strong() {
         let mut w = WarningCollector::new();
-        let result = emit_html_inline("<strong>bold</strong>", &images(), &mut w);
+        let result = emit_html_inline("<strong>bold</strong>", &mut w);
         assert!(result.contains("#strong[bold];"), "got: {result}");
     }
 
     #[test]
     fn test_bold_tag() {
         let mut w = WarningCollector::new();
-        let result = emit_html_inline("<b>bold</b>", &images(), &mut w);
+        let result = emit_html_inline("<b>bold</b>", &mut w);
         assert!(result.contains("#strong[bold];"), "got: {result}");
     }
 
     #[test]
     fn test_emphasis() {
         let mut w = WarningCollector::new();
-        let result = emit_html_inline("<em>italic</em>", &images(), &mut w);
+        let result = emit_html_inline("<em>italic</em>", &mut w);
         assert!(result.contains("#emph[italic];"), "got: {result}");
     }
 
     #[test]
     fn test_inline_code() {
         let mut w = WarningCollector::new();
-        let result = emit_html_inline("<code>foo</code>", &images(), &mut w);
+        let result = emit_html_inline("<code>foo</code>", &mut w);
         assert!(result.contains("`foo`"), "got: {result}");
     }
 
     #[test]
     fn test_sub_sup() {
         let mut w = WarningCollector::new();
-        let sub = emit_html_inline("<sub>2</sub>", &images(), &mut w);
-        let sup = emit_html_inline("<sup>n</sup>", &images(), &mut w);
+        let sub = emit_html_inline("<sub>2</sub>", &mut w);
+        let sup = emit_html_inline("<sup>n</sup>", &mut w);
         assert!(sub.contains("#sub[2]"), "got: {sub}");
         assert!(sup.contains("#super[n]"), "got: {sup}");
     }
@@ -548,7 +565,6 @@ mod tests {
         let mut w = WarningCollector::new();
         let result = emit_html_block(
             "<details><summary>More</summary><p>Hidden</p></details>",
-            &images(),
             &mut w,
         );
         assert_eq!(result, "\n#strong[More];\n\nHidden\n");
@@ -558,28 +574,28 @@ mod tests {
     #[test]
     fn test_br() {
         let mut w = WarningCollector::new();
-        let result = emit_html_inline("before<br>after", &images(), &mut w);
+        let result = emit_html_inline("before<br>after", &mut w);
         assert!(result.contains("#linebreak()"), "got: {result}");
     }
 
     #[test]
     fn test_br_self_closing() {
         let mut w = WarningCollector::new();
-        let result = emit_html_inline("before<br/>after", &images(), &mut w);
+        let result = emit_html_inline("before<br/>after", &mut w);
         assert!(result.contains("#linebreak()"), "got: {result}");
     }
 
     #[test]
     fn test_hr() {
         let mut w = WarningCollector::new();
-        let result = emit_html_block("<hr>", &images(), &mut w);
+        let result = emit_html_block("<hr>", &mut w);
         assert!(result.contains("#silkprint-rule\n"), "got: {result}");
     }
 
     #[test]
     fn test_unordered_list() {
         let mut w = WarningCollector::new();
-        let result = emit_html_block("<ul><li>Alpha</li><li>Beta</li></ul>", &images(), &mut w);
+        let result = emit_html_block("<ul><li>Alpha</li><li>Beta</li></ul>", &mut w);
         assert!(result.contains("#list(\n  [Alpha],"), "got: {result}");
         assert!(result.contains("  [Beta],"), "got: {result}");
     }
@@ -587,7 +603,7 @@ mod tests {
     #[test]
     fn test_ordered_list() {
         let mut w = WarningCollector::new();
-        let result = emit_html_block("<ol><li>One</li><li>Two</li></ol>", &images(), &mut w);
+        let result = emit_html_block("<ol><li>One</li><li>Two</li></ol>", &mut w);
         assert!(result.contains("#enum(\n  [One],"), "got: {result}");
         assert!(result.contains("  [Two],"), "got: {result}");
     }
@@ -595,7 +611,7 @@ mod tests {
     #[test]
     fn test_span_transparent() {
         let mut w = WarningCollector::new();
-        let result = emit_html_inline("<span>hello</span>", &images(), &mut w);
+        let result = emit_html_inline("<span>hello</span>", &mut w);
         assert!(result.contains("hello"), "got: {result}");
         assert!(w.is_empty());
     }
@@ -603,7 +619,7 @@ mod tests {
     #[test]
     fn test_div_with_alignment() {
         let mut w = WarningCollector::new();
-        let result = emit_html_block("<div align=\"center\">Centered</div>", &images(), &mut w);
+        let result = emit_html_block("<div align=\"center\">Centered</div>", &mut w);
         assert!(result.contains("#align(center)"), "got: {result}");
         assert!(result.contains("Centered"), "got: {result}");
     }
@@ -611,7 +627,7 @@ mod tests {
     #[test]
     fn test_unknown_tag_warns() {
         let mut w = WarningCollector::new();
-        let result = emit_html_inline("<marquee>scroll</marquee>", &images(), &mut w);
+        let result = emit_html_inline("<marquee>scroll</marquee>", &mut w);
         assert!(result.contains("scroll"), "got: {result}");
         assert!(!w.is_empty());
         let warning = &w.warnings()[0];
@@ -624,7 +640,7 @@ mod tests {
     #[test]
     fn test_nested_inline() {
         let mut w = WarningCollector::new();
-        let result = emit_html_inline("<strong><em>bold italic</em></strong>", &images(), &mut w);
+        let result = emit_html_inline("<strong><em>bold italic</em></strong>", &mut w);
         assert!(
             result.contains("#strong[#emph[bold italic];];"),
             "got: {result}"
@@ -634,7 +650,7 @@ mod tests {
     #[test]
     fn test_p_alignment() {
         let mut w = WarningCollector::new();
-        let result = emit_html_block("<p align=\"right\">Right text</p>", &images(), &mut w);
+        let result = emit_html_block("<p align=\"right\">Right text</p>", &mut w);
         assert!(result.contains("#align(right)"), "got: {result}");
         assert!(result.contains("Right text"), "got: {result}");
     }
@@ -642,15 +658,15 @@ mod tests {
     #[test]
     fn test_image_px_width() {
         let mut w = WarningCollector::new();
-        let result = emit_html_block("<img src=\"icon.png\" width=\"32px\">", &images(), &mut w);
+        let result = emit_html_block("<img src=\"icon.png\" width=\"32px\">", &mut w);
         assert!(result.contains("width: 32pt"), "got: {result}");
     }
 
     #[test]
     fn test_empty_html() {
         let mut w = WarningCollector::new();
-        let block = emit_html_block("", &images(), &mut w);
-        let inline = emit_html_inline("", &images(), &mut w);
+        let block = emit_html_block("", &mut w);
+        let inline = emit_html_inline("", &mut w);
         assert!(block.is_empty() || block.trim().is_empty(), "got: {block}");
         assert!(
             inline.is_empty() || inline.trim().is_empty(),
@@ -663,7 +679,6 @@ mod tests {
         let mut w = WarningCollector::new();
         let result = emit_html_block(
             "<table><tr><td align=\"right\">R</td><td>L</td></tr></table>",
-            &images(),
             &mut w,
         );
         assert!(result.contains("#align(right)"), "got: {result}");
@@ -673,7 +688,7 @@ mod tests {
     #[test]
     fn test_code_cannot_escape_its_backticks() {
         let mut w = WarningCollector::new();
-        let result = emit_html_inline("<code>`#read(\"x\")`</code>", &images(), &mut w);
+        let result = emit_html_inline("<code>`#read(\"x\")`</code>", &mut w);
         assert_eq!(result, "#raw(\"`#read(\\\"x\\\")`\");");
     }
 
@@ -682,7 +697,7 @@ mod tests {
         let mut w = WarningCollector::new();
         for width in ["read(1)%", "1.2.3", "", "%", "px", "-5", "auto", "0", "nan"] {
             let html = format!("<img src=\"logo.png\" width=\"{width}\">");
-            let result = emit_html_block(&html, &images(), &mut w);
+            let result = emit_html_block(&html, &mut w);
             assert!(!result.contains("width"), "{width}: {result}");
         }
     }
