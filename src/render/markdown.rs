@@ -227,7 +227,8 @@ pub fn emit_typst<'a>(
     let mut ctx = EmitContext {
         out: String::with_capacity(8192),
         indent: 0,
-        footnotes,
+        nesting: 0,
+        footnotes: &footnotes,
         anchors: &anchors,
         table_alignments: Vec::new(),
         table_cell_index: 0,
@@ -249,11 +250,19 @@ pub fn emit_typst<'a>(
 // Emitter context & recursive walker
 // ═══════════════════════════════════════════════════════════════════
 
+/// How much nesting is spent on Markdown before the rest is set as plain text.
+///
+/// Typst gives up on a document past 64 nested show rules. What each element
+/// uses up is in [`ExtractedNode::nesting`]. HTML inside it can take another
+/// 24, and the remainder is for the likes of a code block at the bottom.
+const MAX_NESTING: usize = 32;
+
 /// Mutable state carried through the recursive tree walk.
 struct EmitContext<'w> {
     out: String,
     indent: usize,
-    footnotes: HashMap<String, String>,
+    nesting: usize,
+    footnotes: &'w HashMap<String, String>,
     anchors: &'w HeadingAnchors,
     table_alignments: Vec<TableAlignment>,
     table_cell_index: usize,
@@ -430,6 +439,36 @@ enum ExtractedNode {
     },
 }
 
+impl ExtractedNode {
+    /// Show rules Typst has open at once inside this element.
+    fn nesting(&self) -> usize {
+        match self {
+            Self::DescriptionList => 4,
+            Self::BlockQuote
+            | Self::MultilineBlockQuote
+            | Self::List { .. }
+            | Self::Alert { .. }
+            | Self::Table { .. }
+            | Self::Heading { .. } => 2,
+            Self::Strong
+            | Self::Emph
+            | Self::Strikethrough
+            | Self::Underline
+            | Self::Superscript
+            | Self::Subscript
+            | Self::Highlight
+            | Self::Link { .. }
+            | Self::WikiLink { .. }
+            | Self::Escaped
+            | Self::EscapedTag
+            | Self::SpoileredText
+            | Self::Subtext
+            | Self::Unsupported { .. } => 1,
+            _ => 0,
+        }
+    }
+}
+
 /// Extract all needed data from a node value, cloning strings so we can
 /// drop the `Ref<Ast>` borrow immediately.
 #[allow(clippy::too_many_lines)]
@@ -525,12 +564,29 @@ fn extract_node(node: &AstNode<'_>) -> ExtractedNode {
     }
 }
 
-/// Emit a single AST node and all its children.
-#[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
+/// Emit a single AST node and all its children, or only their text once they
+/// are nested too deeply.
 fn emit_node<'a>(node: &'a AstNode<'a>, ctx: &mut EmitContext<'_>) {
     // Extract all data we need and drop the borrow immediately.
     let extracted = extract_node(node);
+    let nesting = extracted.nesting();
+    if ctx.nesting + nesting > MAX_NESTING {
+        let text = escape_typst_content(&plain_text(node));
+        if node.data.borrow().value.block() {
+            let _ = write!(ctx.out, "\n{text}\n");
+        } else {
+            ctx.push(&text);
+        }
+        ctx.warnings.nested_too_deeply();
+        return;
+    }
+    ctx.nesting += nesting;
+    emit_extracted(node, extracted, ctx);
+    ctx.nesting -= nesting;
+}
 
+#[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
+fn emit_extracted<'a>(node: &'a AstNode<'a>, extracted: ExtractedNode, ctx: &mut EmitContext<'_>) {
     match extracted {
         // ─── Front matter (already extracted, skip) / footnote def ──
         ExtractedNode::FrontMatter | ExtractedNode::FootnoteDefinition => {}
@@ -840,7 +896,11 @@ fn emit_math(ctx: &mut EmitContext<'_>, formula: &str, display: bool) {
     let equation = super::math::equation(formula, display).and_then(|markup| {
         // Without fonts nothing can be set, so there is no telling yet.
         if !ctx.fonts.is_empty() {
-            check_snippet(&markup, ctx.fonts, None)?;
+            // The page around the formula leaves it less room to nest.
+            let (open, close) = ("#strong[", "]");
+            let depth = ctx.nesting;
+            let nested = format!("{}{markup}{}", open.repeat(depth), close.repeat(depth));
+            check_snippet(&nested, ctx.fonts, None)?;
         }
         Ok(markup)
     });
@@ -1363,25 +1423,35 @@ struct Footnotes<'a, 'w> {
 impl Footnotes<'_, '_> {
     /// Render one definition, first rendering every definition it references.
     fn render(&mut self, name: &str) {
-        let Some(&node) = self.definitions.get(name) else {
-            return;
-        };
-        if !self.started.insert(name.to_string()) {
-            return;
-        }
-
-        for descendant in node.descendants() {
-            let reference = match &descendant.data.borrow().value {
-                NodeValue::FootnoteReference(reference) => reference.name.clone(),
-                _ => continue,
+        let mut waiting = vec![name.to_string()];
+        while let Some(name) = waiting.last().cloned() {
+            let Some(&node) = self.definitions.get(&name) else {
+                waiting.pop();
+                continue;
             };
-            self.render(&reference);
+            let references = footnote_references(node);
+            if self.started.insert(name.clone()) {
+                let new = |reference: &String| !self.started.contains(reference);
+                waiting.extend(references.into_iter().filter(new));
+                continue;
+            }
+            waiting.pop();
+            if !self.rendered.contains_key(&name) {
+                let body = self.body(node, !references.is_empty());
+                self.rendered.insert(name, body);
+            }
         }
+    }
+
+    fn body<'a>(&mut self, node: &'a AstNode<'a>, has_references: bool) -> String {
+        // Footnotes that repeat footnotes that repeat footnotes add up fast.
+        const MAX_COMBINED: usize = 16 * 1024;
 
         let mut ctx = EmitContext {
             out: String::new(),
             indent: 0,
-            footnotes: self.rendered.clone(),
+            nesting: 0,
+            footnotes: &self.rendered,
             anchors: self.anchors,
             table_alignments: Vec::new(),
             table_cell_index: 0,
@@ -1394,8 +1464,36 @@ impl Footnotes<'_, '_> {
         };
         emit_children(node, &mut ctx);
         let body = ctx.out;
-        self.rendered.insert(name.to_string(), body);
+        if (has_references && body.len() > MAX_COMBINED) || !can_be_nested(&body) {
+            self.warnings.nested_too_deeply();
+            return escape_typst_content(&plain_text(node));
+        }
+        body
     }
+}
+
+/// The names of the footnotes that a definition refers to.
+fn footnote_references<'a>(definition: &'a AstNode<'a>) -> Vec<String> {
+    definition
+        .descendants()
+        .filter_map(|node| match &node.data.borrow().value {
+            NodeValue::FootnoteReference(reference) => Some(reference.name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether Typst can still parse this markup inside the rest of a document.
+///
+/// Footnotes are written out where they are referenced, so a chain of them
+/// adds up to more than Typst's parser takes.
+fn can_be_nested(markup: &str) -> bool {
+    // Each of these uses up two of the parser's 256 levels, which leaves the
+    // document around the footnote as many as it can need.
+    const AROUND: usize = 64;
+    let nested = format!("{}{markup}{}", "#f[".repeat(AROUND), "]".repeat(AROUND));
+    let (errors, _) = typst::syntax::parse(&nested).errors_and_warnings();
+    errors.is_empty()
 }
 
 // ═══════════════════════════════════════════════════════════════════
@@ -1432,6 +1530,31 @@ fn collect_text<'a>(node: &'a AstNode<'a>, buf: &mut String) {
             buf.push_str(text);
         }
     }
+}
+
+/// Everything a node says, without its formatting.
+fn plain_text<'a>(node: &'a AstNode<'a>) -> String {
+    let mut text = String::new();
+    for descendant in node.descendants() {
+        match &descendant.data.borrow().value {
+            NodeValue::Text(literal) => text.push_str(literal),
+            NodeValue::Code(code) => text.push_str(&code.literal),
+            NodeValue::Math(math) => text.push_str(&math.literal),
+            NodeValue::ShortCode(code) => text.push_str(&code.emoji),
+            NodeValue::SoftBreak | NodeValue::LineBreak => text.push(' '),
+            NodeValue::CodeBlock(code) => {
+                text.push(' ');
+                text.push_str(&code.literal);
+            }
+            NodeValue::HtmlBlock(html) => {
+                text.push(' ');
+                text.push_str(&super::html::plain_text(&html.literal));
+            }
+            other if other.block() => text.push(' '),
+            _ => {}
+        }
+    }
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn emit_image_placeholder(ctx: &mut EmitContext<'_>, label: &str, standalone: bool) {

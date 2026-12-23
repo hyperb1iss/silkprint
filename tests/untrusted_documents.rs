@@ -161,3 +161,109 @@ fn odd_elements_never_cost_the_document() {
         "{warnings:?}"
     );
 }
+
+#[test]
+fn deep_nesting_becomes_plain_text() {
+    let nest = |open: &str, close: &str| {
+        let (open, close) = (open.repeat(2_000), close.repeat(2_000));
+        format!("{open}deep{close}\n\nafter")
+    };
+    let footnotes = |references: fn(usize) -> String| {
+        let definitions: Vec<String> = (0..200)
+            .map(|idx| format!("[^{idx}]: note{}", references(idx + 1)))
+            .collect();
+        format!(
+            "deep[^0]\n\n{}\n\n[^200]: last\n\nafter",
+            definitions.join("\n\n")
+        )
+    };
+    let lists: Vec<String> = (0..300)
+        .map(|level| format!("{}- item", "  ".repeat(level)))
+        .collect();
+    // Every one of these used to abort, hang or fail to compile.
+    let shapes = [
+        ("quotes", nest("> ", "")),
+        (
+            "quoted lists",
+            format!("{}deep\n\nafter", "> - ".repeat(200)),
+        ),
+        ("bold", nest("*", "*")),
+        ("superscript", nest("^a ", " b^")),
+        ("bold HTML", nest("<b>", "</b>")),
+        ("open bold HTML", nest("a <b>", "")),
+        ("divs", nest("<div align=\"center\">", "</div>")),
+        ("open divs", nest("<div>", "")),
+        ("HTML lists", nest("<ul><li>", "")),
+        ("HTML tables", nest("<table><tr><td>", "")),
+        ("details", nest("<details>", "")),
+        (
+            "quoted definitions",
+            format!("term\n\n: {}deep\n\nafter", "> ".repeat(2_000)),
+        ),
+        ("lists", format!("{}\n\ndeep\n\nafter", lists.join("\n"))),
+        ("footnotes", footnotes(|next| format!("[^{next}]"))),
+        (
+            "footnotes that double",
+            footnotes(|next| format!("[^{next}] [^{next}]")),
+        ),
+    ];
+    let dir = tempfile::tempdir().expect("tempdir");
+    let check = |shape: &str, body: &str| {
+        let (text, warnings) = render_text(body, dir.path())
+            .unwrap_or_else(|error| panic!("{shape} lost the document: {error:?}"));
+        for word in ["deep", "after"] {
+            assert!(text.contains(word), "{shape} lost {word:?}");
+        }
+        let flattened = warnings
+            .iter()
+            .filter(|warning| matches!(warning, SilkprintWarning::NestedTooDeeply));
+        assert_eq!(flattened.count(), 1, "{shape}: {warnings:?}");
+    };
+    std::thread::scope(|scope| {
+        for (shape, body) in &shapes {
+            scope.spawn(|| check(shape, body));
+        }
+    });
+}
+
+/// Typst has limits of its own, and content that is nested just deeply enough
+/// to keep its formatting must stay within them.
+#[test]
+fn nesting_up_to_the_limit_still_compiles() {
+    let html = format!(
+        "<div align=\"center\">{}<sub>x</sub>{}</div>",
+        "<ul><li>".repeat(9),
+        "</li></ul>".repeat(9)
+    );
+    let inline = format!("{}x{}", "**a *b ".repeat(12), " b* a**".repeat(12));
+    let bottom = [
+        "# Title `code`",
+        "```rust\nfn main() {}\n```",
+        "| a | b |\n|---|---|\n| `x` | **y** |",
+        "$$\n1/(1/(1/(1/x)))\n$$",
+        "text $1/(1/(1/(1/x)))$ note[^n]",
+        "> [!TIP]\n> alert",
+        "term\n\n: details",
+        "![alt](missing.png)",
+        &html,
+        &inline,
+    ];
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::thread::scope(|scope| {
+        for part in bottom {
+            let dir = dir.path();
+            scope.spawn(move || {
+                // Sixteen is the deepest that quotes and lists go.
+                for depth in [15, 16] {
+                    for (first, rest) in [("> ", "> "), ("- ", "  "), ("1. ", "   ")] {
+                        let part = part.replace('\n', &format!("\n{}", rest.repeat(depth)));
+                        let body = format!("{}{part}\n\n[^n]: {part}\n", first.repeat(depth));
+                        if let Err(error) = render_text(&body, dir) {
+                            panic!("{depth} times {first:?} around {part:?}: {error:?}");
+                        }
+                    }
+                }
+            });
+        }
+    });
+}

@@ -43,6 +43,7 @@ pub enum SilkprintWarning {
         formula: String,
         message: String,
     },
+    NestedTooDeeply,
     UnsupportedHtmlTag {
         tag: String,
     },
@@ -107,6 +108,9 @@ impl fmt::Display for SilkprintWarning {
             Self::MathUnsupported { formula, message } => {
                 write!(f, "formula '{formula}' shown as source: {message}")
             }
+            Self::NestedTooDeeply => {
+                write!(f, "content nested too deeply, shown as plain text")
+            }
             Self::UnsupportedHtmlTag { tag } => {
                 write!(f, "unsupported HTML tag <{tag}>, content may be lost")
             }
@@ -133,6 +137,15 @@ impl WarningCollector {
 
     pub fn push(&mut self, warning: SilkprintWarning) {
         self.warnings.push(warning);
+    }
+
+    /// Say that nested content was flattened, once for the whole document.
+    pub(crate) fn nested_too_deeply(&mut self) {
+        let known =
+            |warning: &SilkprintWarning| matches!(warning, SilkprintWarning::NestedTooDeeply);
+        if !self.warnings.iter().any(known) {
+            self.warnings.push(SilkprintWarning::NestedTooDeeply);
+        }
     }
 
     pub fn warnings(&self) -> &[SilkprintWarning] {

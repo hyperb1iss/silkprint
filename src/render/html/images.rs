@@ -6,9 +6,12 @@ use scraper::{Html, Selector};
 use crate::render::escape::{escape_typst_content, escape_typst_string};
 use crate::render::image::PreparedImages;
 
-use super::Context;
+use super::{Context, tags};
 
 pub(crate) fn collect_sources(html: &str) -> Vec<String> {
+    if tags::too_deep(html) {
+        return Vec::new();
+    }
     let document = Html::parse_fragment(html);
     let selector = Selector::parse("img").expect("valid img selector");
 

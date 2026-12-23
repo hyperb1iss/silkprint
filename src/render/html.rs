@@ -21,8 +21,14 @@ use super::image::PreparedImages;
 mod images;
 mod links;
 mod tables;
+mod tags;
 
 pub(crate) use images::collect_sources as collect_image_sources;
+
+/// Elements inside each other before the rest is set as plain text. Together
+/// with the Markdown around them they have to fit what Typst can nest, see
+/// `MAX_NESTING` in the Markdown emitter.
+const MAX_NESTING: usize = 24;
 
 // ─── Public API ──────────────────────────────────────────────────────
 
@@ -35,6 +41,11 @@ pub fn emit_html_block(
     images: &PreparedImages,
     warnings: &mut WarningCollector,
 ) -> String {
+    if tags::too_deep(html) {
+        warnings.nested_too_deeply();
+        return format!("\n{}\n", escape_typst_content(&plain_text(html)));
+    }
+
     let doc = Html::parse_document(html);
     let mut out = String::new();
 
@@ -53,6 +64,11 @@ pub fn emit_html_inline(
     images: &PreparedImages,
     warnings: &mut WarningCollector,
 ) -> String {
+    if tags::too_deep(html) {
+        warnings.nested_too_deeply();
+        return escape_typst_content(&plain_text(html));
+    }
+
     let doc = Html::parse_fragment(html);
     let mut out = String::new();
 
@@ -61,6 +77,11 @@ pub fn emit_html_inline(
     }
 
     out
+}
+
+/// The text of an HTML fragment, without its tags.
+pub(super) fn plain_text(html: &str) -> String {
+    tags::text(html)
 }
 
 // ─── Internal Types ──────────────────────────────────────────────────
@@ -90,8 +111,15 @@ fn emit_dom_node(
         }
 
         Node::Element(el) => {
-            let tag = el.name();
-            emit_element(tag, node, el, out, images, warnings, ctx);
+            let around = node.ancestors().filter(|node| node.value().is_element());
+            if around.count() >= MAX_NESTING {
+                let mut text = String::new();
+                collect_text(node, &mut text);
+                out.push_str(&escape_typst_content(&text));
+                warnings.nested_too_deeply();
+                return;
+            }
+            emit_element(el.name(), node, el, out, images, warnings, ctx);
         }
 
         // Document/Fragment roots, doctype, comments — recurse through children
@@ -313,13 +341,10 @@ fn emit_children(
 }
 
 /// Collect raw text from all descendant text nodes (no escaping).
-/// Used for `<code>`, whose content is literal.
 fn collect_text(node: NodeRef<'_, Node>, out: &mut String) {
-    for child in node.children() {
-        match *child.value() {
-            Node::Text(ref t) => out.push_str(t),
-            Node::Element(_) => collect_text(child, out),
-            _ => {}
+    for descendant in node.descendants() {
+        if let Node::Text(text) = descendant.value() {
+            out.push_str(text);
         }
     }
 }
