@@ -1,36 +1,42 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# The website
 
-## Getting Started
-
-First, run the development server:
+One page at <https://hyperb1iss.github.io/silkprint/>: what silkprint does, and an
+editor that makes PDFs in the browser with the engine compiled to WebAssembly.
+It is a static Next.js export, and every push to `main` deploys it.
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+just wasm        # from the root: builds the engine and copies the fonts here
+pnpm install
+pnpm dev         # http://localhost:7455
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+The engine and the fonts are build output, so git ignores them. Without
+`just wasm`, everything but the editor works.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Before you push
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+pnpm typecheck && pnpm lint
+GITHUB_PAGES=true pnpm build && pnpm test
+```
 
-## Learn More
+`pnpm test` opens the built site in Chrome the way GitHub Pages serves it, under
+`/silkprint`. CI runs it on the build that it then deploys. Set `CHROME` to the
+path of another browser if Chrome isn't installed.
 
-To learn more about Next.js, take a look at the following resources:
+Two things only break once the site is live:
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+- `src` and `fetch` don't know about `/silkprint`. Use `asset()` from
+  `src/lib/assets.ts` for every file in `public/`.
+- A deploy deletes the scripts of the one before. `src/lib/stale-page.ts` reloads
+  pages that ask for them.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Where things come from
 
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+| | |
+|:--|:--|
+| the themes | read from `../themes` during the build |
+| `public/themes` | `scripts/theme-pages.sh`, after a theme changes |
+| `public/reader` | copies of `../docs/img/reader` |
+| `public/film` | 57 seconds of the film in the main README, without its titles |
+| `src/lib/install.ts` | the ways to install silkprint |
