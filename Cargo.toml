@@ -3,7 +3,7 @@ members = ["fonts/emoji", "silkprint-wasm"]
 
 [package]
 name = "silkprint"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.94"
 authors = ["Stefanie Jane <stef@hyperbliss.tech>"]
