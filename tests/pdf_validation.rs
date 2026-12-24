@@ -300,10 +300,14 @@ fn letters_that_no_font_has_are_named() {
     let warnings = warnings_for("A \u{a4d2f} in \u{a4d2f} text\n");
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("no font has") && warnings[0].contains('\u{a4d2f}'));
-    assert!(warnings_for("Žluťoučký kůň, Ωμέγα, привет, ∑ → ✓ 💜\n").is_empty());
+    let none: [String; 0] = [];
+    assert_eq!(
+        warnings_for("Žluťoučký kůň, Ωμέγα, привет, ∑ → ✓ 💜\n"),
+        none
+    );
     // Not in what nobody sees.
     let hidden = "---\nlang: en\n---\n\n[text](https://example.com/\u{a4d2f})\n";
-    assert!(warnings_for(hidden).is_empty());
+    assert_eq!(warnings_for(hidden), none);
 }
 
 #[test]

@@ -241,7 +241,7 @@ mod tests {
 
     #[test]
     fn installed_fonts_are_found_by_name() {
-        assert!(files_of("No Such Font").is_empty());
+        assert_eq!(files_of("No Such Font").len(), 0);
         // Not every computer that builds this has fonts.
         if let Some(face) = INSTALLED.faces().next() {
             let name = &face.families[0].0;
