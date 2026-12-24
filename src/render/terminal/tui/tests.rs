@@ -19,7 +19,7 @@ use super::finder::Kind;
 use super::tab::View;
 use super::*;
 use crate::render::terminal::config::{ReaderSession, SavedPosition, UserConfig};
-use crate::render::terminal::lines::FigureSource;
+use crate::render::terminal::lines::{FigureSource, Line};
 use crate::render::terminal::model::Rgb;
 
 mod documents;
@@ -656,6 +656,37 @@ fn only_readable_files_inside_the_project_open_here() {
         "/etc/hosts",
     ] {
         assert!(reader.app.local_target(url).is_none(), "{url}");
+    }
+}
+
+#[test]
+fn long_names_and_titles_stay_in_the_column() {
+    let long = "several words that go on until they are far wider than the page ".repeat(2);
+    let long = long.trim();
+    let bodies = [
+        format!("![{long}](missing.png)"),
+        format!("- ![{long}](missing.png)"),
+        format!("<p align=\"center\"><img src=\"missing.png\" alt=\"{long}\"></p>"),
+        format!("> ![{long}](missing.png)"),
+        format!("> [!NOTE] {long}\n> x"),
+        format!("```{}\nx\n```", long.replace(' ', "-")),
+    ];
+    for blank in ["&nbsp;", "\u{a0}", "&#8195;"] {
+        Reader::body(&format!("> [!NOTE] {blank}\n> below")).find("below");
+        Reader::body(&format!("![{blank}](missing.png)\n\nbelow")).find("below");
+    }
+    for body in &bodies {
+        for width in [44, 70] {
+            let reader = Reader::body(body).resize(width, 40);
+            let edge = usize::from(reader.app.areas.page.width) - 2;
+            for line in &reader.app.tab().layout.lines {
+                assert!(line.width() <= edge, "{body} at {width}: {}", line.width());
+            }
+            let lines = reader.app.tab().layout.lines.iter();
+            let text: Vec<String> = lines.map(Line::plain).collect();
+            let said = text.concat().matches("page").count();
+            assert!(said == 2 || body.starts_with("```"), "{body}: {text:?}");
+        }
     }
 }
 

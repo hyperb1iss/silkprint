@@ -485,6 +485,7 @@ impl Composer<'_> {
     fn code_bar(&self, label: Option<String>, lines: &[Vec<Span>], width: usize) -> Vec<Line> {
         let accent = fg(self.palette.accent);
         let mut out: Vec<Line> = label
+            .map(|label| truncate(&label, width, self.glyphs().ellipsis()))
             .map(|label| Line::of(vec![Run::decor(label, accent)]))
             .into_iter()
             .collect();
@@ -553,20 +554,19 @@ impl Composer<'_> {
             Run::decor(format!("{} ", self.glyphs().alert(kind)), strong),
             Run::text(label, strong, None),
         ];
-        if !title.eq_ignore_ascii_case(label) {
-            head.push(Run::text(
-                format!("  {}", sanitize(title)),
-                Style {
-                    bold: true,
-                    ..fg(self.palette.text)
-                },
-                None,
-            ));
-        }
-
         let bar = self.bar(color);
         let inset = bar.width() + 2;
-        let mut lines = vec![Line::of(head)];
+        let mut lines = if title.eq_ignore_ascii_case(label) {
+            vec![Line::of(head)]
+        } else {
+            head.push(Run::decor("  ", Style::default()));
+            let bold = Mods {
+                bold: true,
+                ..Mods::default()
+            };
+            let title = Span::new(title, Role::Body, bold);
+            self.beside(head, &[title], width.saturating_sub(inset))
+        };
         let outer = std::mem::replace(&mut self.tinted, true);
         lines.extend(self.blocks(body, width.saturating_sub(inset)));
         self.tinted = outer;
@@ -781,18 +781,33 @@ impl Composer<'_> {
             }
             return figure;
         }
-        let label = image::label(&alt.text, src);
-        let muted = Style {
+        let italic = Mods {
             italic: true,
-            ..fg(self.palette.muted)
+            ..Mods::default()
         };
-        vec![Line::of(vec![
-            Run::decor(
-                format!("{} ", self.glyphs().image()),
-                fg(self.palette.accent),
-            ),
-            Run::text(sanitize(&label).into_owned(), muted, alt.link),
-        ])]
+        let label = Span {
+            link: alt.link,
+            ..Span::new(image::label(&alt.text, src), Role::Muted, italic)
+        };
+        let icon = Run::decor(
+            format!("{} ", self.glyphs().image()),
+            fg(self.palette.accent),
+        );
+        self.beside(vec![icon], &[label], width)
+    }
+
+    /// Text to the right of `head`, on as many lines as it takes.
+    fn beside(&self, head: Vec<Run>, text: &[Span], width: usize) -> Vec<Line> {
+        let head = Line::of(head);
+        let inset = head.width();
+        let mut lines = self.lines(text, width.saturating_sub(inset).max(1));
+        if let Some((first, rest)) = lines.split_first_mut() {
+            first.runs.splice(..0, head.runs);
+            indent(rest, inset);
+        } else {
+            lines.push(head);
+        }
+        lines
     }
 
     /// Reserve rows for a raster, or `None` when it can't be drawn.
