@@ -31,7 +31,7 @@ struct Session {
 impl Session {
     fn start(file: &Path, envs: &[(&str, &str)]) -> Self {
         let home = tempfile::tempdir().expect("tempdir");
-        let args = ["--theme", "silk-dark"];
+        let args = ["--no-images", "--theme", "silk-dark"];
         let mut session = Self::start_in(home.path(), &args, file, envs);
         session.home = Some(home);
         session
@@ -47,7 +47,6 @@ impl Session {
         let pty = openpty(Some(&size), None).expect("a terminal");
         let end = || pty.slave.try_clone().expect("another handle");
         let child = Command::new(assert_cmd::cargo::cargo_bin!("silkprint"))
-            .arg("--no-images")
             .args(args)
             .arg(file)
             .env("HOME", home)
@@ -151,7 +150,7 @@ fn a_theme_picked_in_the_reader_is_there_the_next_time() {
     std::fs::write(&path, "# Notes\n").expect("write");
     let envs = [("COLORTERM", "truecolor"), ("COLORFGBG", "15;0")];
     for pick in [Some("tnord\r"), None] {
-        let mut session = Session::start_in(dir.path(), &[], &path, &envs);
+        let mut session = Session::start_in(dir.path(), &["--no-images"], &path, &envs);
         session.wait_for("Notes");
         if let Some(keys) = pick {
             assert!(!session.seen.contains(NORD), "{:?}", session.seen);
@@ -183,6 +182,29 @@ fn a_password_prompt_that_is_stopped_gives_the_terminal_back() {
     session.press("sesame\r");
     session.wait_for("Secret");
     assert!(!session.seen.contains("sesame"));
+    session.press("q");
+    session.wait_for_end();
+    assert!(session.shows_typing());
+}
+
+/// What terminals say takes a moment, more so over a network.
+#[test]
+fn a_terminal_that_shows_pictures_gets_some_and_keys_still_work() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("a.md");
+    std::fs::write(&path, "# Hello\n").expect("write");
+    let args = ["--theme", "silk-dark"];
+    let mut session = Session::start_in(dir.path(), &args, &path, &[]);
+    session.wait_for("\u{1b}[5n");
+    std::thread::sleep(Duration::from_millis(100));
+    // It has kitty's pictures, and cells of 10 by 20 pixels.
+    session.press("\u{1b}_Gi=31;OK\u{1b}\\\u{1b}[?62;4c\u{1b}[6;20;10t\u{1b}[0n");
+    session.wait_for("\u{1b}[?1049h");
+    // The question had one of these too.
+    let opened = session.seen.find("\u{1b}[?1049h").expect("just seen");
+    session.seen.drain(..opened);
+    // The title is a picture.
+    session.wait_for("\u{1b}_G");
     session.press("q");
     session.wait_for_end();
     assert!(session.shows_typing());

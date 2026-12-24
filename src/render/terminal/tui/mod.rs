@@ -221,7 +221,9 @@ pub fn run(
 fn query_graphics() -> Option<Picker> {
     let options = QueryStdioOptions {
         #[cfg(not(windows))]
-        stdio: QueryStdioOptions::stdio_dev_tty().ok(),
+        stdio: super::tty::open()
+            .and_then(|tty| Ok((tty.try_clone()?.into(), tty.into())))
+            .ok(),
         ..QueryStdioOptions::default()
     };
     // The query leaves the terminal raw when there's no answer. This puts it

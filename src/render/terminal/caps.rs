@@ -8,8 +8,6 @@ use std::env;
 use std::io::IsTerminal;
 
 #[cfg(unix)]
-use std::fs::OpenOptions;
-#[cfg(unix)]
 use std::io::Write;
 #[cfg(unix)]
 use std::os::fd::AsFd;
@@ -194,11 +192,9 @@ fn detect_glyphs_from_env() -> Option<GlyphTier> {
 
 #[cfg(unix)]
 fn query_osc11_background() -> Option<BackgroundTone> {
-    let mut tty = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/tty")
-        .ok()?;
+    use nix::poll::{PollFd, PollFlags, poll};
+
+    let mut tty = super::tty::open().ok()?;
     let _raw_mode = RawMode::enable()?;
     tty.write_all(b"\x1b]11;?\x07").ok()?;
     tty.flush().ok()?;
@@ -208,15 +204,13 @@ fn query_osc11_background() -> Option<BackgroundTone> {
     let mut buf = [0_u8; 96];
 
     while Instant::now() < deadline && response.len() < 512 {
-        let ready = {
-            let mut fds = [nix::poll::PollFd::new(
-                tty.as_fd(),
-                nix::poll::PollFlags::POLLIN,
-            )];
-            nix::poll::poll(&mut fds, 15_u16).ok()?
-        };
-        if ready == 0 {
+        let mut fds = [PollFd::new(tty.as_fd(), PollFlags::POLLIN)];
+        if poll(&mut fds, 15_u16).ok()? == 0 {
             continue;
+        }
+        // Reading anything else would wait for a key.
+        if !fds[0].revents()?.contains(PollFlags::POLLIN) {
+            return None;
         }
         let read = nix::unistd::read(&tty, &mut buf).ok()?;
         if read == 0 {

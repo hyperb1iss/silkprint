@@ -1,6 +1,10 @@
 //! The terminal as something that has to be given back in order.
 
+#[cfg(unix)]
+use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal as _};
+#[cfg(unix)]
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(unix)]
 use std::sync::{Arc, OnceLock};
@@ -88,11 +92,26 @@ impl Drop for Signals {
     }
 }
 
+/// The terminal, whatever is piped in and out. macOS can't wait for something to
+/// read from `/dev/tty`: it says at once that there is an error. Under its own
+/// name, it's a terminal like any other. After `su`, that one can be closed to us.
+#[cfg(unix)]
+pub(super) fn open() -> io::Result<File> {
+    use nix::unistd::ttyname;
+    let open = |path: &Path| OpenOptions::new().read(true).write(true).open(path);
+    ttyname(io::stdin())
+        .or_else(|_| ttyname(io::stdout()))
+        .or_else(|_| ttyname(io::stderr()))
+        .map_err(io::Error::from)
+        .and_then(|name| open(&name))
+        .or_else(|_| open(Path::new("/dev/tty")))
+}
+
 /// The terminal that keys come from. When its window closes, crossterm asks it
 /// for more over and over and never returns, so look first.
 pub struct Keyboard {
     #[cfg(unix)]
-    tty: Option<std::fs::File>,
+    tty: Option<File>,
 }
 
 impl Keyboard {
@@ -105,7 +124,7 @@ impl Keyboard {
                 if stdin.is_terminal() {
                     stdin.as_fd().try_clone_to_owned().map(Into::into).ok()
                 } else {
-                    std::fs::File::open("/dev/tty").ok()
+                    open().ok()
                 }
             },
         }
