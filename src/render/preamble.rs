@@ -492,7 +492,7 @@ fn emit_code_block_rule(out: &mut String, t: &crate::theme::tokens::ThemeTokens)
     out.push_str("  )[\n");
     let _ = writeln!(
         out,
-        "    #set text(font: \"{mono_font}\", size: {code_size}, ligatures: false)"
+        "    #set text(font: \"{mono_font}\", size: {code_size}, ligatures: false, dir: ltr)"
     );
     let _ = writeln!(
         out,
@@ -505,10 +505,14 @@ fn emit_code_block_rule(out: &mut String, t: &crate::theme::tokens::ThemeTokens)
     // through a list of all its colored pieces. In portions, twice the code
     // takes twice as long, not four times.
     out.push_str("    #if it.lines.len() <= 100 { it } else {\n");
+    out.push_str("      for part in it.lines.chunks(50) {\n");
+    // An empty line at the end only counts with a break of its own.
+    out.push_str("        let last = if part.last().text == \"\" { linebreak() }\n");
     let _ = writeln!(
         out,
-        "      for part in it.lines.chunks(50) {{ block(spacing: {code_leading:.2}em, part.join(linebreak())) }}"
+        "        block(spacing: {code_leading:.2}em, part.join(linebreak()) + last)"
     );
+    out.push_str("      }\n");
     out.push_str("    }\n");
     out.push_str("  ]\n");
     out.push_str("}\n\n");
@@ -530,7 +534,7 @@ fn emit_inline_code_rule(out: &mut String, t: &crate::theme::tokens::ThemeTokens
     out.push_str("  )[\n");
     let _ = writeln!(
         out,
-        "    #set text(font: \"{mono_font}\", size: {code_size}, ligatures: false)"
+        "    #set text(font: \"{mono_font}\", size: {code_size}, ligatures: false, dir: ltr)"
     );
     out.push_str("    #it\n");
     out.push_str("  ]\n");

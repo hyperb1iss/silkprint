@@ -108,11 +108,14 @@ expression: typst
     width: 100%,
     breakable: true,
   )[
-    #set text(font: "JetBrains Mono", size: 9pt, ligatures: false)
+    #set text(font: "JetBrains Mono", size: 9pt, ligatures: false, dir: ltr)
     #set par(justify: false, leading: 0.50em)
     #show "\u{feff}": none
     #if it.lines.len() <= 100 { it } else {
-      for part in it.lines.chunks(50) { block(spacing: 0.50em, part.join(linebreak())) }
+      for part in it.lines.chunks(50) {
+        let last = if part.last().text == "" { linebreak() }
+        block(spacing: 0.50em, part.join(linebreak()) + last)
+      }
     }
   ]
 }
@@ -124,7 +127,7 @@ expression: typst
     radius: 3pt,
     inset: (x: 3pt, y: 1.5pt),
   )[
-    #set text(font: "JetBrains Mono", size: 9pt, ligatures: false)
+    #set text(font: "JetBrains Mono", size: 9pt, ligatures: false, dir: ltr)
     #it
   ]
 }

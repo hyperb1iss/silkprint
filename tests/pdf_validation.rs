@@ -267,6 +267,30 @@ fn every_line_of_long_code_is_there() {
 }
 
 #[test]
+fn empty_lines_at_the_end_of_a_portion_take_their_room() {
+    let pages = |empty: std::ops::Range<usize>| {
+        let lines: Vec<String> = (1..=2000)
+            .map(|n| {
+                if empty.contains(&(n % 50)) {
+                    String::new()
+                } else {
+                    format!("line{n}x")
+                }
+            })
+            .collect();
+        text_of_pages(&format!("```\n{}\n```\n", lines.join("\n")))
+    };
+    // Lines 50, 100, and so on are the last of their portions.
+    let [last, middle] = [0..1, 25..26].map(pages);
+    assert_eq!(last.len(), middle.len());
+    let ends = |pages: &[String]| pages.last().map(|page| page.matches("line").count());
+    let difference = ends(&last)
+        .unwrap_or(0)
+        .abs_diff(ends(&middle).unwrap_or(0));
+    assert!(difference <= 2, "{difference} lines");
+}
+
+#[test]
 fn letters_that_no_font_has_are_named() {
     let warnings_for = |markdown: &str| -> Vec<String> {
         let (_, warnings) = render(markdown, None, &RenderOptions::default()).expect("a PDF");
@@ -294,4 +318,18 @@ fn hebrew_and_arabic_run_from_right_to_left() {
         "The word שלום means peace, and a lot more than that.\n"
     ));
     assert!(!source("---\nlang: ja\n---\n\n日本語\n"));
+}
+
+#[test]
+fn code_runs_from_left_to_right_in_any_language() {
+    let code = "```\nCODE});\n```\n";
+    let hebrew = "# שלום\n\nזה מבחן של טקסט עם קוד.\n\n";
+    for start in [
+        hebrew.to_string(),
+        format!("---\nlang: he\n---\n\n{hebrew}"),
+    ] {
+        let text = text_of_pages(&format!("{start}{code}\n`INLINE./`\n")).concat();
+        assert!(text.contains("CODE});"), "{text}");
+        assert!(text.contains("INLINE./"), "{text}");
+    }
 }
