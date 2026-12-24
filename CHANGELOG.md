@@ -6,6 +6,28 @@ What changed for people who use silkprint. The format follows
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-24
+
+### Fixed
+
+- On macOS, the reader works. It showed the first screen, then heard no keys
+  and kept a processor core busy. The password prompt for PDFs had the same
+  problem. To close a reader that hangs, use `killall silkprint`.
+- On macOS, the reader shows pictures in terminals that can.
+- On Linux, silkprint always ends with its window. Now and then it stayed behind
+  and kept a processor core busy. It did the same after a very fast turn of the
+  wheel, until the next key.
+- On macOS, the reader opens without saved settings in terminals that don't tell
+  their background color. It waited for a key first.
+- A link to a page of a PDF leads there even if the PDF has just been made again.
+- The list of files starts at the open one in folders behind a symlink, too.
+- Over SSH, a link to a website is copied. It opened a browser on the other
+  computer, where nobody saw it.
+- The name of a picture that isn't drawn and the title of a note wrap like all
+  other text.
+- A pasted password for a PDF is entered at once. It took a tenth of a second
+  for every character.
+
 ## [0.1.1] - 2026-12-24
 
 ### Added
@@ -80,6 +102,7 @@ typeset PDF of it.
   then, a formula in a document made for the purpose could read files on your
   computer into the PDF. No release was affected.
 
-[Unreleased]: https://github.com/hyperb1iss/silkprint/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/hyperb1iss/silkprint/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/hyperb1iss/silkprint/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/hyperb1iss/silkprint/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/hyperb1iss/silkprint/releases/tag/v0.1.0
