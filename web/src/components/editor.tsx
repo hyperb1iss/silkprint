@@ -43,7 +43,7 @@ fn main() {
 `;
 
 type EngineState =
-  | { status: 'loading'; progress: string }
+  | { status: 'loading' }
   | { status: 'ready' }
   | { status: 'rendering' }
   | { status: 'error'; message: string };
@@ -51,10 +51,7 @@ type EngineState =
 export function Editor() {
   const [markdown, setMarkdown] = useState(SAMPLE_MARKDOWN);
   const [activeTheme, setActiveTheme] = useState('silkcircuit-dawn');
-  const [engineState, setEngineState] = useState<EngineState>({
-    status: 'loading',
-    progress: 'Downloading SilkPrint engine...',
-  });
+  const [engineState, setEngineState] = useState<EngineState>({ status: 'loading' });
   const [pdfBytes, setPdfBytes] = useState<Uint8Array | null>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [engineReady, setEngineReady] = useState(false);
@@ -81,24 +78,19 @@ export function Editor() {
     setEngineReady(false);
     hasRendered.current = false;
 
-    setEngineState({ status: 'loading', progress: 'Downloading SilkPrint engine...' });
+    setEngineState({ status: 'loading' });
 
     (async () => {
       try {
         const silkprint = await import('@/lib/silkprint');
 
+        const [themes] = await Promise.all([
+          silkprint.listThemesDetailed(),
+          silkprint.preloadEngine(),
+        ]);
         if (cancelled) return;
-        setEngineState({ status: 'loading', progress: 'Loading theme catalog...' });
 
-        const themes = await silkprint.listThemesDetailed();
-        if (cancelled) return;
         setThemes(themes);
-
-        setEngineState({ status: 'loading', progress: 'Initializing Typst compiler...' });
-
-        // Triggers font registration for the renderer.
-        await silkprint.preloadEngine();
-        if (cancelled) return;
 
         silkprintRef.current = silkprint;
         setEngineState({ status: 'ready' });
@@ -299,7 +291,7 @@ export function Editor() {
             {engineState.status === 'loading' && (
               <div className="flex h-full flex-col items-center justify-center gap-4 p-8">
                 <LoadingSpinner />
-                <p className="text-sm text-sc-fg-muted">{engineState.progress}</p>
+                <p className="text-sm text-sc-fg-muted">Downloading SilkPrint engine...</p>
               </div>
             )}
 

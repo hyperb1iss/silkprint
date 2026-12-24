@@ -1,27 +1,28 @@
+import { asset } from '@/lib/assets';
 import { TerminalFrame } from './terminal-frame';
 
 const SHOTS = [
   {
-    src: '/reader/mermaid.png',
+    src: asset('/reader/mermaid.png'),
     label: 'silkprint read docs/demo.md',
     title: 'Diagrams, tables & alerts — inline',
     blurb:
       'Mermaid diagrams rasterized right in the flow, GitHub-style alerts, and striped tables.',
   },
   {
-    src: '/reader/picker.png',
+    src: asset('/reader/picker.png'),
     label: 't  —  theme picker',
     title: 'Live theme switching',
     blurb: 'Press t and preview any of 40 themes instantly. No restart, no config edit.',
   },
   {
-    src: '/reader/search.png',
+    src: asset('/reader/search.png'),
     label: '/theme',
     title: 'Search & navigate',
     blurb: 'Incremental search with highlighted matches, an outline sidebar, and link following.',
   },
   {
-    src: '/reader/oneshot.png',
+    src: asset('/reader/oneshot.png'),
     label: 'silkprint read README.md | less -R',
     title: 'Pipe-friendly one-shot',
     blurb: 'Styled ANSI when piped, with graceful fallbacks for images and glyphs.',
@@ -29,11 +30,11 @@ const SHOTS = [
 ];
 
 const THEMES = [
-  { src: '/reader/theme-neon.png', name: 'neon' },
-  { src: '/reader/theme-dawn.png', name: 'dawn' },
-  { src: '/reader/theme-vibrant.png', name: 'vibrant' },
-  { src: '/reader/theme-soft.png', name: 'soft' },
-  { src: '/reader/theme-glow.png', name: 'glow' },
+  { src: asset('/reader/theme-neon.png'), name: 'neon' },
+  { src: asset('/reader/theme-dawn.png'), name: 'dawn' },
+  { src: asset('/reader/theme-vibrant.png'), name: 'vibrant' },
+  { src: asset('/reader/theme-soft.png'), name: 'soft' },
+  { src: asset('/reader/theme-glow.png'), name: 'glow' },
 ];
 
 const CAPABILITIES = [

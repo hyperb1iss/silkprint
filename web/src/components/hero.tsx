@@ -1,3 +1,4 @@
+import { asset } from '@/lib/assets';
 import { TerminalFrame } from './terminal-frame';
 
 export function Hero() {
@@ -56,7 +57,7 @@ export function Hero() {
         <TerminalFrame label="silkprint read README.md" glow>
           {/* biome-ignore lint/performance/noImgElement: animated GIF must stay unoptimized */}
           <img
-            src="/reader/demo.gif"
+            src={asset('/reader/demo.gif')}
             alt="SilkPrint terminal reader: scrolling, mermaid diagrams, live theme switching across the SilkCircuit family, and search"
             className="block w-full"
             width={1100}

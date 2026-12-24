@@ -52,6 +52,6 @@
     }
   },
   "files": {
-    "includes": ["src/**", "*.ts", "*.mjs", "!next-env.d.ts", "!src/lib/wasm"]
+    "includes": ["src/**", "tests/**", "*.ts", "*.mjs", "!next-env.d.ts", "!src/lib/wasm"]
   }
 }

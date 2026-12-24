@@ -1,172 +1,5 @@
-import type { InitOutput } from './wasm/silkprint_wasm';
-
-let wasmModule: InitOutput | null = null;
-let wasmInitPromise: Promise<InitOutput> | null = null;
-let fontInitPromise: Promise<void> | null = null;
-let fontsRegistered = false;
-let themeDetailsPromise: Promise<ThemeInfo[]> | null = null;
-
-const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH ?? '';
-
-const FONT_FILES = [
-  { path: 'inter/Inter-Regular.ttf', required: true },
-  { path: 'inter/Inter-Medium.ttf', required: true },
-  { path: 'inter/Inter-SemiBold.ttf', required: true },
-  { path: 'inter/Inter-Bold.ttf', required: true },
-  { path: 'inter/Inter-Italic.ttf', required: true },
-  { path: 'inter/Inter-BoldItalic.ttf', required: true },
-  { path: 'source-serif/SourceSerif4-Regular.ttf', required: true },
-  { path: 'source-serif/SourceSerif4-Italic.ttf', required: true },
-  { path: 'source-serif/SourceSerif4-SemiBold.ttf', required: true },
-  { path: 'source-serif/SourceSerif4-Bold.ttf', required: true },
-  { path: 'source-serif/SourceSerif4-BoldItalic.ttf', required: true },
-  { path: 'jetbrains-mono/JetBrainsMono-Regular.ttf', required: true },
-  { path: 'jetbrains-mono/JetBrainsMono-Italic.ttf', required: true },
-  { path: 'jetbrains-mono/JetBrainsMono-Bold.ttf', required: true },
-  { path: 'jetbrains-mono/JetBrainsMono-BoldItalic.ttf', required: true },
-  { path: 'noto-emoji/NotoColorEmoji.ttf', required: false },
-] as const;
-
-async function fetchRequired(url: string): Promise<Response> {
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(`Failed to fetch ${url}: ${response.status} ${response.statusText}`);
-  }
-
-  return response;
-}
-
-async function fetchArrayBuffer(url: string): Promise<ArrayBuffer> {
-  const response = await fetchRequired(url);
-  return response.arrayBuffer();
-}
-
-async function fetchOptionalArrayBuffer(url: string): Promise<ArrayBuffer | null> {
-  const response = await fetch(url);
-  if (!response.ok) {
-    return null;
-  }
-
-  return response.arrayBuffer();
-}
-
-// Pre-warm: start all fetches immediately on module load.
-// WASM + bundled fonts download in parallel over HTTP/2.
-const wasmFetchPromise: Promise<Response> | null =
-  typeof window !== 'undefined' ? fetchRequired(`${BASE_PATH}/wasm/silkprint_wasm_bg.wasm`) : null;
-
-const fontFetchPromises: Promise<ArrayBuffer | null>[] =
-  typeof window !== 'undefined'
-    ? FONT_FILES.map(async ({ path, required }) => {
-        const url = `${BASE_PATH}/fonts/${path}`;
-        const buffer = required ? await fetchArrayBuffer(url) : await fetchOptionalArrayBuffer(url);
-        return buffer;
-      })
-    : [];
-
-async function loadWasmBindings() {
-  return import('./wasm/silkprint_wasm');
-}
-
-async function ensureWasm(): Promise<InitOutput> {
-  if (wasmModule) return wasmModule;
-
-  if (!wasmInitPromise) {
-    wasmInitPromise = (async () => {
-      try {
-        const wasm = await loadWasmBindings();
-        const source =
-          wasmFetchPromise ?? fetchRequired(`${BASE_PATH}/wasm/silkprint_wasm_bg.wasm`);
-        const output = await wasm.default({ module_or_path: await source });
-
-        wasmModule = output;
-        return output;
-      } catch (error) {
-        wasmInitPromise = null;
-        wasmModule = null;
-        throw error;
-      }
-    })();
-  }
-
-  return wasmInitPromise;
-}
-
-/**
- * Lazily initialize the SilkPrint WASM module and register fonts.
- *
- * Uses module-level preloaded fetches so WASM compilation and font
- * downloads race in parallel from first import.
- */
-async function ensureInit(): Promise<InitOutput> {
-  const output = await ensureWasm();
-
-  if (!fontsRegistered) {
-    if (!fontInitPromise) {
-      fontInitPromise = (async () => {
-        try {
-          const [wasm, fontBuffers] = await Promise.all([
-            loadWasmBindings(),
-            Promise.all(fontFetchPromises),
-          ]);
-
-          // Reset first so retries or hot reloads don't accumulate duplicate blobs.
-          wasm.reset_fonts();
-
-          for (const buf of fontBuffers) {
-            if (!buf) continue;
-            wasm.register_font(new Uint8Array(buf));
-          }
-
-          fontsRegistered = true;
-        } catch (error) {
-          fontInitPromise = null;
-          fontsRegistered = false;
-          throw error;
-        }
-      })();
-    }
-
-    await fontInitPromise;
-  }
-
-  return output;
-}
-
-export async function preloadEngine(): Promise<void> {
-  await ensureInit();
-}
-
-/**
- * Render markdown to PDF bytes using a built-in theme.
- */
-export async function renderPdf(markdown: string, theme: string): Promise<Uint8Array> {
-  await ensureInit();
-  const wasm = await import('./wasm/silkprint_wasm');
-  return wasm.render_pdf(markdown, theme);
-}
-
-/**
- * Render markdown to PDF bytes with explicit paper size.
- */
-export async function renderPdfWithOptions(
-  markdown: string,
-  theme: string,
-  paper: string
-): Promise<Uint8Array> {
-  await ensureInit();
-  const wasm = await import('./wasm/silkprint_wasm');
-  return wasm.render_pdf_with_options(markdown, theme, paper);
-}
-
-/**
- * Render markdown to Typst source (for debugging).
- */
-export async function renderToTypst(markdown: string, theme: string): Promise<string> {
-  await ensureInit();
-  const wasm = await import('./wasm/silkprint_wasm');
-  return wasm.render_to_typst(markdown, theme);
-}
+import { asset } from './assets';
+import { reportStalePage } from './stale-page';
 
 export interface ThemeInfo {
   name: string;
@@ -177,28 +10,98 @@ export interface ThemeInfo {
   colors: { bg: string; fg: string; accent: string };
 }
 
-/**
- * Get all available theme names.
- */
-export async function listThemes(): Promise<string[]> {
-  const themes = await listThemesDetailed();
-  return themes.map(theme => theme.name);
-}
+const ENGINE = asset(`/wasm/silkprint_wasm_bg.wasm?v=${process.env.NEXT_PUBLIC_ENGINE_VERSION}`);
 
-/**
- * Get detailed theme metadata.
- */
-export async function listThemesDetailed(): Promise<ThemeInfo[]> {
-  if (!themeDetailsPromise) {
-    themeDetailsPromise = (async () => {
-      await ensureWasm();
-      const wasm = await loadWasmBindings();
-      return wasm.list_themes_structured() as ThemeInfo[];
-    })().catch(error => {
-      themeDetailsPromise = null;
+const FONTS = [
+  'inter/Inter-Regular.ttf',
+  'inter/Inter-Medium.ttf',
+  'inter/Inter-SemiBold.ttf',
+  'inter/Inter-Bold.ttf',
+  'inter/Inter-Italic.ttf',
+  'inter/Inter-BoldItalic.ttf',
+  'source-serif/SourceSerif4-Regular.ttf',
+  'source-serif/SourceSerif4-Italic.ttf',
+  'source-serif/SourceSerif4-SemiBold.ttf',
+  'source-serif/SourceSerif4-Bold.ttf',
+  'source-serif/SourceSerif4-BoldItalic.ttf',
+  'jetbrains-mono/JetBrainsMono-Regular.ttf',
+  'jetbrains-mono/JetBrainsMono-Italic.ttf',
+  'jetbrains-mono/JetBrainsMono-Bold.ttf',
+  'jetbrains-mono/JetBrainsMono-BoldItalic.ttf',
+  'NewCMMath-Book.otf',
+];
+
+/** As large as the engine and all other fonts together, so it waits until a document needs it. */
+const EMOJI_FONT = 'noto-emoji/NotoColorEmoji.ttf';
+const EMOJI = /(?![©®™])[\p{Extended_Pictographic}\p{Regional_Indicator}]|\uFE0F|:[\w+-]+:/u;
+
+/** Runs `load` the first time only, and again after a failure. */
+function once<T>(load: () => Promise<T>): () => Promise<T> {
+  let result: Promise<T> | null = null;
+  return () => {
+    result ??= load().catch(error => {
+      result = null;
       throw error;
     });
-  }
+    return result;
+  };
+}
 
-  return themeDetailsPromise;
+async function download(url: string): Promise<Response> {
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`Couldn't download ${url}: ${response.status} ${response.statusText}`);
+  }
+  return response;
+}
+
+async function downloadFont(path: string): Promise<Uint8Array> {
+  const response = await download(asset(`/fonts/${path}`));
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+const engine = once(async () => {
+  const [wasm, module_or_path] = await Promise.all([
+    import('./wasm/silkprint_wasm'),
+    download(ENGINE),
+  ]);
+  try {
+    await wasm.default({ module_or_path });
+  } catch (error) {
+    // The engine and the code that calls it come from different builds.
+    if (error instanceof WebAssembly.LinkError) reportStalePage();
+    throw error;
+  }
+  return wasm;
+});
+
+const engineWithFonts = once(async () => {
+  const [wasm, fonts] = await Promise.all([engine(), Promise.all(FONTS.map(downloadFont))]);
+  for (const font of fonts) wasm.register_font(font);
+  return wasm;
+});
+
+const emojiFont = once(async () => {
+  const [wasm, font] = await Promise.all([engineWithFonts(), downloadFont(EMOJI_FONT)]);
+  wasm.register_font(font);
+});
+
+/** Downloads the engine and its fonts, so that the first render only has to render. */
+export async function preloadEngine(): Promise<void> {
+  await engineWithFonts();
+}
+
+/** Turns Markdown into the bytes of a PDF, with a built-in theme. */
+export async function renderPdf(markdown: string, theme: string): Promise<Uint8Array> {
+  const wasm = await engineWithFonts();
+  if (EMOJI.test(markdown)) {
+    // Without the font, emoji come out as boxes and the rest is still right.
+    await emojiFont().catch(error => console.warn(error));
+  }
+  return wasm.render_pdf(markdown, theme);
+}
+
+export async function listThemesDetailed(): Promise<ThemeInfo[]> {
+  const wasm = await engine();
+  return wasm.list_themes_structured() as ThemeInfo[];
 }
