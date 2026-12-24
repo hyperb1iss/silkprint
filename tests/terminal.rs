@@ -7,6 +7,7 @@ use std::io::{Read as _, Write as _};
 use std::os::fd::{AsFd as _, OwnedFd};
 use std::path::Path;
 use std::process::{Child, Command};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use lopdf::{EncryptionState, EncryptionVersion, Object, Permissions};
@@ -17,6 +18,8 @@ use nix::sys::termios::{LocalFlags, tcgetattr};
 use nix::unistd::Pid;
 
 const PATIENCE: Duration = Duration::from_secs(60);
+/// Held while a terminal is made and a program starts in it.
+static STARTING: Mutex<()> = Mutex::new(());
 
 struct Session {
     child: Child,
@@ -38,30 +41,39 @@ impl Session {
     }
 
     fn start_in(home: &Path, args: &[&str], file: &Path, envs: &[(&str, &str)]) -> Self {
+        let mut command = Command::new(assert_cmd::cargo::cargo_bin!("silkprint"));
+        command.args(args).arg(file).envs(envs.iter().copied());
+        Self::run(command, home)
+    }
+
+    fn run(mut command: Command, home: &Path) -> Self {
         let size = Winsize {
             ws_row: 24,
             ws_col: 80,
             ws_xpixel: 0,
             ws_ypixel: 0,
         };
+        // A program started later must not get this end of the terminal as well,
+        // or it stays open. Only the copy is ours alone.
+        let starting = STARTING.lock();
         let pty = openpty(Some(&size), None).expect("a terminal");
+        let screen = File::from(pty.master.try_clone().expect("another handle"));
+        drop(pty.master);
         let end = || pty.slave.try_clone().expect("another handle");
-        let child = Command::new(assert_cmd::cargo::cargo_bin!("silkprint"))
-            .args(args)
-            .arg(file)
+        let child = command
             .env("HOME", home)
             .env("XDG_CONFIG_HOME", home.join("config"))
             .env("XDG_DATA_HOME", home.join("data"))
             .env("TERM", "xterm-256color")
-            .envs(envs.iter().copied())
             .stdin(end())
             .stdout(end())
             .stderr(end())
             .spawn()
             .expect("start");
+        drop(starting);
         Self {
             child,
-            screen: File::from(pty.master),
+            screen,
             tty: pty.slave,
             seen: String::new(),
             home: None,
@@ -77,9 +89,26 @@ impl Session {
         }
     }
 
+    /// Read for exactly this long, whether or not something comes.
+    #[cfg(target_os = "linux")]
+    fn read_for(&mut self, time: Duration) {
+        let end = Instant::now() + time;
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
+            match u8::try_from(left.as_millis()) {
+                Ok(0) => std::thread::sleep(left),
+                Ok(left) => self.read_within(left),
+                Err(_) => self.read(),
+            }
+        }
+    }
+
     fn read(&mut self) {
+        self.read_within(50);
+    }
+
+    fn read_within(&mut self, millis: u8) {
         let mut fds = [PollFd::new(self.screen.as_fd(), PollFlags::POLLIN)];
-        let timeout = PollTimeout::from(50_u8);
+        let timeout = PollTimeout::from(millis);
         if poll(&mut fds, timeout).is_ok_and(|ready| ready > 0) {
             let mut bytes = [0; 4096];
             let count = self.screen.read(&mut bytes).expect("read");
@@ -208,6 +237,46 @@ fn a_terminal_that_shows_pictures_gets_some_and_keys_still_work() {
     session.press("q");
     session.wait_for_end();
     assert!(session.shows_typing());
+}
+
+/// On Linux, crossterm never returns from a terminal that is gone. Closed in the
+/// middle of an animation, it's gone between any two steps of the reader.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_reader_ends_when_its_window_closes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("long.md");
+    std::fs::write(&path, "# Hello\n\n".to_string() + &"More.\n\n".repeat(2000)).expect("write");
+    for batch in 0..6 {
+        let start = |_| {
+            // As the first program in its window.
+            let mut command = Command::new("setsid");
+            command
+                .arg("--ctty")
+                .arg(assert_cmd::cargo::cargo_bin!("silkprint"))
+                .args(["--no-images", "--theme", "silk-dark"])
+                .arg(&path);
+            Session::run(command, dir.path())
+        };
+        let mut sessions: Vec<Session> = (0..8).map(start).collect();
+        for session in &mut sessions {
+            session.wait_for("More.");
+        }
+        for (idx, session) in (0..).zip(&mut sessions) {
+            session.press("d");
+            // Spread over the whole animation, and not right after it drew.
+            let step = Duration::from_micros(1900) * (batch * 8 + idx);
+            session.read_for(Duration::from_millis(20) + step);
+            session.screen = File::open("/dev/null").expect("nothing");
+        }
+        for session in &mut sessions {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while session.child.try_wait().expect("wait").is_none() {
+                assert!(Instant::now() < deadline, "still running without a window");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
 }
 
 #[test]

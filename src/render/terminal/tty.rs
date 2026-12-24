@@ -107,6 +107,10 @@ pub(super) fn open() -> io::Result<File> {
         .or_else(|_| open(Path::new("/dev/tty")))
 }
 
+/// How long to let crossterm look for a key. With `use-dev-tty`, it doesn't look
+/// at all if it gets no time.
+const GLANCE: Duration = Duration::from_millis(if cfg!(unix) { 1 } else { 0 });
+
 /// The terminal that keys come from. When its window closes, crossterm asks it
 /// for more over and over and never returns, so look first.
 pub struct Keyboard {
@@ -160,7 +164,6 @@ impl Keyboard {
     /// Whether [`event::read`] has something right away.
     #[allow(clippy::unused_self)]
     pub fn ready(&self) -> io::Result<bool> {
-        // Without any time, crossterm on macOS says no and never looks.
-        event::poll(Duration::from_millis(1))
+        event::poll(GLANCE)
     }
 }

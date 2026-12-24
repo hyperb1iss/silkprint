@@ -172,10 +172,8 @@ unicode-normalization = { version = "0.1.25", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 signal-hook = { version = "0.3", optional = true }
-
-# Reading a piped document leaves the keyboard on /dev/tty, which macOS can't
-# poll through kqueue. This makes crossterm use select there instead.
-[target.'cfg(target_os = "macos")'.dependencies]
+# Without `use-dev-tty`, crossterm hears no keys on macOS while a document is
+# piped in, and on Linux it never returns from a window that was closed.
 crossterm = { version = "0.29", default-features = false, features = ["use-dev-tty"], optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

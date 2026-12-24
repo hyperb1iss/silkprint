@@ -133,8 +133,7 @@ not in a workflow.
 Snapshots are in `tests/snapshots`. After a change that is meant to be visible,
 run `just snapshots` and read the diff.
 `tests/terminal.rs` runs the real program in a pseudo-terminal. CI does that on
-macOS too, where `/dev/tty` can't be waited on and crossterm reads keys in its own
-way (`tty.rs`).
+macOS too, where `/dev/tty` can't be waited on (`tty.rs`).
 
 `--no-default-features` builds a library that only makes PDFs, and
 `silkprint-wasm` depends on that: check it with
