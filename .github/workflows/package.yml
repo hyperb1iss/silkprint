@@ -1,0 +1,182 @@
+# Builds everything people download, and uses each of them once. Releases call
+# this; a change to the packaging runs it on its own and publishes nothing.
+name: Packages
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/package.yml"
+      - "install.*"
+      - "packaging/**"
+      - "Cargo.toml"
+      - "fonts/emoji/Cargo.toml"
+      - "src/completions.rs"
+      - "src/bin/sp.rs"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-amd64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            glibc: "2.28"
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            glibc: "2.28"
+          - name: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+          - name: macos-amd64
+            os: macos-latest
+            target: x86_64-apple-darwin
+          - name: windows-amd64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      NAME: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - name: Build
+        if: "!matrix.glibc"
+        env:
+          # Otherwise Windows needs Microsoft's C++ runtime, which not every PC has.
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          cargo build --release --locked --bins --target "$TARGET"
+          if grep -l VCRUNTIME "target/$TARGET/release/"{silkprint,sp}.exe 2>/dev/null; then
+            echo "::error::needs the C++ runtime"
+            exit 1
+          fi
+
+      # Linked on the runner, the programs would need the glibc of the runner or
+      # a newer one. Zig links them against the oldest that is still around.
+      - uses: mlugg/setup-zig@v2.2.1
+        if: matrix.glibc
+        with:
+          version: 0.17.1
+      - uses: taiki-e/install-action@v2
+        if: matrix.glibc
+        with:
+          tool: cargo-zigbuild@0.24.0,cargo-deb,cargo-generate-rpm
+      - name: Build against an old glibc
+        if: matrix.glibc
+        run: cargo zigbuild --release --locked --bins --target "$TARGET.${{ matrix.glibc }}"
+
+      - name: Pack
+        run: packaging/pack.sh "$TARGET" "$NAME"
+      - name: Pack for Debian and Fedora
+        if: matrix.glibc
+        run: |
+          cargo deb --no-build --no-strip --target "$TARGET" --output dist/
+          cargo generate-rpm --target "$TARGET" --output dist/
+
+      - name: Try the programs
+        run: packaging/smoke.sh "target/silkprint-$NAME"
+      - name: Try the install script
+        if: runner.os != 'Windows'
+        # The Intel build runs on an ARM Mac, which has to act like the older one.
+        run: ${{ matrix.name == 'macos-amd64' && 'arch -x86_64' || '' }} packaging/try-install.sh
+      - name: Try the install script for Windows
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          # Stands in for a release. It sees the variables of install.ps1, so it
+          # must not share a name with them.
+          $release = "$env:RUNNER_TEMP\release"
+          New-Item -ItemType Directory $release | Out-Null
+          Copy-Item dist\* $release
+          function Invoke-WebRequest([switch]$UseBasicParsing, $Uri, $OutFile) {
+              Copy-Item "$release\$(Split-Path -Leaf $Uri)" $OutFile
+          }
+          $file = "silkprint-windows-amd64.zip"
+          "$((Get-FileHash "$release\$file").Hash.ToLower())  $file" | Set-Content "$release\SHA256SUMS"
+          $env:INSTALL_DIR = "$env:RUNNER_TEMP\silkprint"
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          & "$env:INSTALL_DIR\sp.exe" --version
+          if ($LASTEXITCODE) { exit 1 }
+
+          Remove-Item -Recurse $env:INSTALL_DIR
+          "$("0" * 64)  $file" | Set-Content "$release\SHA256SUMS"
+          try { Get-Content -Raw install.ps1 | Invoke-Expression } catch { Write-Host $_ }
+          if (Test-Path $env:INSTALL_DIR) { throw "a damaged download was installed" }
+      - name: Try the packages where they get installed
+        if: matrix.glibc
+        run: |
+          ls -l dist
+          try() { docker run --rm -v "$PWD:/repo:ro" "$1" sh -euc "$2 && /repo/packaging/smoke.sh"; }
+          # AlmaLinux 8 has glibc 2.28, the oldest that these programs run on.
+          docker run --rm --network none -v "$PWD:/repo:ro" almalinux:8 \
+            /repo/packaging/smoke.sh "/repo/target/silkprint-$NAME"
+          try debian:12 'apt-get update -qq && apt-get install -qq -y /repo/dist/*.deb >/dev/null'
+          try almalinux:9 'dnf install -q -y /repo/dist/*.rpm'
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.name }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  checksums:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+      - run: |
+          cd dist
+          sha256sum -- * | tee /tmp/SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-checksums
+          path: /tmp/SHA256SUMS
+          retention-days: 7
+
+  homebrew:
+    needs: checksums
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+      - name: Install the formula from these archives
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          brew tap-new --no-git try/silkprint
+          formula="$(brew --repository try/silkprint)/Formula/silkprint.rb"
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          packaging/homebrew/formula.sh "$version" dist/SHA256SUMS > "$formula"
+          brew style "$formula"
+          sed -i '' "s|https://.*/releases/download/v$version/|file://$PWD/dist/|" "$formula"
+          brew install try/silkprint/silkprint
+          brew test try/silkprint/silkprint
+          packaging/smoke.sh

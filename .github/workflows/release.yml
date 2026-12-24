@@ -29,6 +29,7 @@ jobs:
       version: ${{ inputs.version }}
       bump: ${{ inputs.bump }}
       dry_run: ${{ inputs.dry_run }}
+      workspace-crates: silkprint-wasm
     permissions:
       contents: write
       actions: write

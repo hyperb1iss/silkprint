@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.94"
 authors = ["Stefanie Jane <stef@hyperbliss.tech>"]
-description = "Read Markdown, PDFs, books, and more beautifully in your terminal, and turn them into typeset PDFs"
+description = "Read Markdown, PDFs, books, and more in your terminal, or typeset them as PDFs"
 readme = "README.md"
 repository = "https://github.com/hyperb1iss/silkprint"
 license = "Apache-2.0"
@@ -177,11 +177,11 @@ signal-hook = { version = "0.3", optional = true }
 crossterm = { version = "0.29", default-features = false, features = ["use-dev-tty"], optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+silkprint-emoji = { path = "fonts/emoji", version = "0.1.0" }
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 ureq = "3.6.0"
 
 # Later releases read the system clock during layout, which panics in browsers.
-silkprint-emoji = { path = "fonts/emoji", version = "0.1.0" }
 # Drop this once one of them runs on wasm32.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 mermaid-wasm = { package = "mermaid-rs-renderer", version = "0.2.0", git = "https://github.com/1jehuang/mermaid-rs-renderer", tag = "v0.2.0", default-features = false }
@@ -255,25 +255,48 @@ multiple_crate_versions = { level = "allow", priority = 40 }
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
+# Both take what packaging/pack.sh leaves in target/extras.
 [package.metadata.deb]
 maintainer = "Stefanie Jane <stef@hyperbliss.tech>"
 copyright = "2026, silkprint Contributors <https://github.com/hyperb1iss/silkprint>"
-license-file = ["LICENSE", "4"]
-extended-description = "Read Markdown, PDFs, books, and more beautifully in your terminal, and turn them into typeset PDFs"
-depends = "$auto"
-section = "utility"
+license-file = ["LICENSE", "0"]
+extended-description = """
+Opens Markdown, PDF, EPUB, HTML, Word files, notebooks, CSV, JSON, code, and
+images in the terminal, with images, diagrams, and formulas, in 40 themes. The
+same documents become typeset PDFs."""
+# The glibc that packages are linked against; see .github/workflows/package.yml.
+depends = "libc6 (>= 2.28)"
+section = "text"
 priority = "optional"
 assets = [
     ["target/release/silkprint", "usr/bin/", "755"],
     ["target/release/sp", "usr/bin/", "755"],
-    ["README.md", "usr/share/doc/silkprint/README", "644"],
+    ["target/extras/man/*", "usr/share/man/man1/", "644"],
+    ["target/extras/completions/silkprint.bash", "usr/share/bash-completion/completions/silkprint", "644"],
+    ["target/extras/completions/silkprint.bash", "usr/share/bash-completion/completions/sp", "644"],
+    ["target/extras/completions/_silkprint", "usr/share/zsh/vendor-completions/", "644"],
+    ["target/extras/completions/silkprint.fish", "usr/share/fish/vendor_completions.d/silkprint.fish", "644"],
+    ["target/extras/completions/silkprint.fish", "usr/share/fish/vendor_completions.d/sp.fish", "644"],
+    ["target/extras/licenses/*", "usr/share/doc/silkprint/licenses/", "644"],
+    ["README.md", "usr/share/doc/silkprint/", "644"],
 ]
 
 [package.metadata.generate-rpm]
+auto-req = "no"
+requires = { glibc = ">= 2.28" }
+license = "Apache-2.0 AND OFL-1.1"
 assets = [
     { source = "target/release/silkprint", dest = "/usr/bin/silkprint", mode = "755" },
     { source = "target/release/sp", dest = "/usr/bin/sp", mode = "755" },
-    { source = "README.md", dest = "/usr/share/doc/silkprint/README", mode = "644" },
+    { source = "target/extras/man/*", dest = "/usr/share/man/man1/", mode = "644", doc = true },
+    { source = "target/extras/completions/silkprint.bash", dest = "/usr/share/bash-completion/completions/silkprint", mode = "644" },
+    { source = "target/extras/completions/silkprint.bash", dest = "/usr/share/bash-completion/completions/sp", mode = "644" },
+    { source = "target/extras/completions/_silkprint", dest = "/usr/share/zsh/site-functions/_silkprint", mode = "644" },
+    { source = "target/extras/completions/silkprint.fish", dest = "/usr/share/fish/vendor_completions.d/silkprint.fish", mode = "644" },
+    { source = "target/extras/completions/silkprint.fish", dest = "/usr/share/fish/vendor_completions.d/sp.fish", mode = "644" },
+    { source = "target/extras/licenses/*", dest = "/usr/share/licenses/silkprint/", mode = "644", doc = true },
+    { source = "LICENSE", dest = "/usr/share/licenses/silkprint/LICENSE", mode = "644", doc = true },
+    { source = "README.md", dest = "/usr/share/doc/silkprint/README.md", mode = "644", doc = true },
 ]
 
 # Its debug assertions check layout quality and panic on valid diagrams.
@@ -286,9 +309,6 @@ lto = true
 codegen-units = 1
 strip = true
 
-[profile.release.package.silkprint-wasm]
-opt-level = "s"
-codegen-units = 1
 # `just fast`: nearly as quick as a release, without waiting for the linker.
 [profile.fast]
 inherits = "release"
@@ -297,3 +317,6 @@ codegen-units = 16
 incremental = true
 strip = false
 
+[profile.release.package.silkprint-wasm]
+opt-level = "s"
+codegen-units = 1
