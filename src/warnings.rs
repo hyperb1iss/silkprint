@@ -6,6 +6,7 @@ use std::fmt;
 /// Displayed after completion in default/verbose modes.
 /// Suppressed by `--quiet`. Never cause non-zero exit codes.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum SilkprintWarning {
     ImageNotFound {
         path: String,
@@ -17,6 +18,9 @@ pub enum SilkprintWarning {
     FontNotAvailable {
         name: String,
         fallback: String,
+    },
+    LettersWithoutFont {
+        letters: String,
     },
     UnknownLanguage {
         lang: String,
@@ -78,6 +82,12 @@ impl fmt::Display for SilkprintWarning {
                 write!(
                     f,
                     "font '{name}' not available, falling back to '{fallback}'"
+                )
+            }
+            Self::LettersWithoutFont { letters } => {
+                write!(
+                    f,
+                    "no font has these characters, so they show as boxes: {letters}"
                 )
             }
             Self::UnknownLanguage { lang } => {

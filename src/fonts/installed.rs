@@ -1,0 +1,253 @@
+//! Fonts of this computer, for letters that no bundled font has.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
+
+use fontdb::{Database, FaceInfo, ID, Stretch, Style};
+use unicode_script::{Script, UnicodeScript};
+
+/// Looking through every font takes a moment, and few documents need it.
+static INSTALLED: LazyLock<Database> = LazyLock::new(|| {
+    let mut fonts = Database::new();
+    fonts.load_system_fonts();
+    tracing::debug!(faces = fonts.len(), "looked through the installed fonts");
+    fonts
+});
+
+/// Fonts made for reading, the best first. A computer can have many others with
+/// the same letters: for posters, for terminals, or drawn in pixels.
+const GOOD: &[&str] = &[
+    "Noto Sans",
+    "Source Han Sans",
+    "PingFang",
+    "Hiragino Sans",
+    "Yu Gothic",
+    "Meiryo",
+    "Microsoft YaHei",
+    "Microsoft JhengHei",
+    "Malgun Gothic",
+    "Apple SD Gothic Neo",
+    "Geeza Pro",
+    "Segoe UI",
+    "Arial",
+    "Helvetica",
+    "Noto Serif",
+    "Liberation Sans",
+    "DejaVu Sans",
+];
+
+/// These claim to have every letter there is, and draw a box for each.
+const BLANK: &[&str] = &["LastResort", "Last Resort", "Adobe Blank", "NotDef"];
+
+/// More than one is needed when no font has all the letters of a script.
+const FONTS_PER_SCRIPT: usize = 3;
+
+/// The regular and bold faces that together have the most of `letters`: font
+/// files, and which of the fonts in the file to take.
+pub fn faces_with(letters: &BTreeSet<char>, language: Option<&str>) -> Vec<(Vec<u8>, u32)> {
+    let mut scripts: BTreeMap<&str, BTreeSet<char>> = BTreeMap::new();
+    for &letter in letters {
+        scripts.entry(script(letter)).or_default().insert(letter);
+    }
+    let families = families_with(letters);
+    let region = EastAsia::of(letters, language);
+
+    let mut faces: Vec<ID> = Vec::new();
+    for mut letters in scripts.into_values() {
+        for _ in 0..FONTS_PER_SCRIPT {
+            let Some(family) = best(&families, &letters, region) else {
+                break;
+            };
+            letters.retain(|letter| !family.letters.contains(letter));
+            faces.extend(family.regular_and_bold());
+        }
+    }
+    let mut seen = BTreeSet::new();
+    faces.retain(|id| seen.insert(id.to_string()));
+    faces
+        .into_iter()
+        .filter_map(|id| INSTALLED.with_face_data(id, |data, index| (data.to_vec(), index)))
+        .collect()
+}
+
+/// Chinese, Japanese, and Korean mix several scripts in one sentence, which
+/// should come from one font.
+fn script(letter: char) -> &'static str {
+    match letter.script() {
+        Script::Han | Script::Hiragana | Script::Katakana | Script::Hangul | Script::Bopomofo => {
+            "East Asian"
+        }
+        script => script.full_name(),
+    }
+}
+
+struct Family<'a> {
+    name: &'a str,
+    faces: Vec<&'a FaceInfo>,
+    /// Which of the letters in question it has.
+    letters: BTreeSet<char>,
+}
+
+fn families_with(letters: &BTreeSet<char>) -> Vec<Family<'static>> {
+    let mut families: BTreeMap<&str, Vec<&FaceInfo>> = BTreeMap::new();
+    for face in INSTALLED.faces() {
+        if face.style == Style::Normal
+            && face.stretch == Stretch::Normal
+            && let Some((name, _)) = face.families.first()
+            && !BLANK.iter().any(|blank| name.contains(blank))
+        {
+            families.entry(name).or_default().push(face);
+        }
+    }
+    families
+        .into_iter()
+        .filter_map(|(name, faces)| {
+            let regular = closest(&faces, 400)?;
+            let letters = INSTALLED.with_face_data(regular.id, |data, index| {
+                let face = ttf_parser::Face::parse(data, index).ok()?;
+                let has = |letter: &char| face.glyph_index(*letter).is_some();
+                Some(letters.iter().copied().filter(has).collect::<BTreeSet<_>>())
+            })??;
+            (!letters.is_empty()).then_some(Family {
+                name,
+                faces,
+                letters,
+            })
+        })
+        .collect()
+}
+
+impl Family<'_> {
+    fn regular_and_bold(&self) -> impl Iterator<Item = ID> {
+        [400, 700]
+            .into_iter()
+            .filter_map(|weight| closest(&self.faces, weight))
+            .map(|face| face.id)
+    }
+}
+
+fn closest<'a>(faces: &[&'a FaceInfo], weight: u16) -> Option<&'a FaceInfo> {
+    faces
+        .iter()
+        .min_by_key(|face| face.weight.0.abs_diff(weight))
+        .copied()
+}
+
+/// The family to set `letters` in. One that lacks a few of them wins over one
+/// that has them all but isn't made for reading.
+fn best<'a>(
+    families: &'a [Family<'a>],
+    letters: &BTreeSet<char>,
+    region: EastAsia,
+) -> Option<&'a Family<'a>> {
+    let count = |family: &Family<'_>| family.letters.intersection(letters).count();
+    let most = families.iter().map(count).max().filter(|most| *most > 0)?;
+    families
+        .iter()
+        .filter(|family| count(family) * 5 >= most * 4)
+        .min_by_key(|family| {
+            let good = GOOD.iter().position(|good| family.name.starts_with(good));
+            (
+                !region.has(family.name),
+                family.name.contains("Mono"),
+                good.unwrap_or(GOOD.len()),
+                Reverse(count(family)),
+                family.name.len(),
+            )
+        })
+}
+
+/// The same Chinese character is drawn differently from country to country.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum EastAsia {
+    Japan,
+    Korea,
+    Taiwan,
+    China,
+}
+
+impl EastAsia {
+    fn of(letters: &BTreeSet<char>, language: Option<&str>) -> Self {
+        let language = language.unwrap_or_default().to_ascii_lowercase();
+        let has = |wanted: &[Script]| letters.iter().any(|c| wanted.contains(&c.script()));
+        match language.split('-').next() {
+            Some("ja") => Self::Japan,
+            Some("ko") => Self::Korea,
+            Some("zh") if ["-tw", "-hk", "-mo"].iter().any(|r| language.ends_with(r)) => {
+                Self::Taiwan
+            }
+            Some("zh") => Self::China,
+            _ if has(&[Script::Hiragana, Script::Katakana]) => Self::Japan,
+            _ if has(&[Script::Hangul]) => Self::Korea,
+            _ if has(&[Script::Bopomofo]) => Self::Taiwan,
+            _ => Self::China,
+        }
+    }
+
+    fn has(self, family: &str) -> bool {
+        let names: &[&str] = match self {
+            Self::Japan => &[" JP", "Hiragino Sans", "Yu Gothic", "Meiryo"],
+            Self::Korea => &[" KR", "Malgun Gothic", "Apple SD Gothic Neo", "Nanum"],
+            Self::Taiwan => &[" TC", " HK", "Microsoft JhengHei"],
+            Self::China => &[" SC", "Microsoft YaHei", "Hiragino Sans GB"],
+        };
+        names.iter().any(|name| family.contains(name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn family(name: &'static str, letters: &str) -> Family<'static> {
+        Family {
+            name,
+            faces: Vec::new(),
+            letters: letters.chars().collect(),
+        }
+    }
+
+    fn pick(families: &[Family<'_>], letters: &str) -> Option<String> {
+        let letters: BTreeSet<char> = letters.chars().collect();
+        let region = EastAsia::of(&letters, None);
+        best(families, &letters, region).map(|family| family.name.to_string())
+    }
+
+    #[test]
+    fn a_font_for_reading_wins() {
+        let fonts = [
+            family("Arabic Newspaper", "مرحبا"),
+            family("DejaVu Sans Mono", "مرحبا"),
+            family("DejaVu Sans", "مرحبا"),
+            family("Noto Sans Arabic", "مرحبا"),
+        ];
+        assert_eq!(pick(&fonts, "مرحبا").as_deref(), Some("Noto Sans Arabic"));
+        assert_eq!(pick(&fonts[..3], "مرحبا").as_deref(), Some("DejaVu Sans"));
+        assert_eq!(pick(&fonts, "שלום"), None);
+    }
+
+    #[test]
+    fn one_rare_letter_does_not_bring_in_a_pixel_font() {
+        let fonts = [
+            family("Unifont", "שלוםאבג"),
+            family("Noto Sans Hebrew", "שלוםאב"),
+        ];
+        assert_eq!(pick(&fonts, "שלוםאבג").as_deref(), Some("Noto Sans Hebrew"));
+        assert_eq!(pick(&fonts, "ג").as_deref(), Some("Unifont"));
+    }
+
+    #[test]
+    fn chinese_characters_look_like_those_of_their_country() {
+        let fonts = ["SC", "TC", "JP", "KR"].map(|region| {
+            let name = format!("Noto Sans CJK {region}");
+            family(Box::leak(name.into_boxed_str()), "直漢字テ한")
+        });
+        assert_eq!(pick(&fonts, "直漢字").as_deref(), Some("Noto Sans CJK SC"));
+        assert_eq!(pick(&fonts, "直漢テ").as_deref(), Some("Noto Sans CJK JP"));
+        assert_eq!(pick(&fonts, "漢한").as_deref(), Some("Noto Sans CJK KR"));
+        let letters = BTreeSet::from(['直']);
+        assert_eq!(EastAsia::of(&letters, Some("zh-TW")), EastAsia::Taiwan);
+        assert_eq!(EastAsia::of(&letters, Some("ja")), EastAsia::Japan);
+    }
+}

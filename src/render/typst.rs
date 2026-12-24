@@ -4,14 +4,14 @@
 //! giving full control over font loading, file resolution, and compilation
 //! without depending on a third-party wrapper.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
 use typst::diag::{FileError, FileResult, SourceDiagnostic};
 use typst::foundations::{Bytes, Datetime, Duration};
 use typst::syntax::{FileId, Source, VirtualPath};
-use typst::text::{Font, FontBook};
+use typst::text::{Font, FontBook, is_default_ignorable};
 use typst::utils::LazyHash;
 use typst::{Library, LibraryExt, World};
 use typst_layout::PagedDocument;
@@ -48,10 +48,59 @@ impl Fonts {
             .flat_map(|data| Font::iter(Bytes::new(data)))
             .collect();
         tracing::debug!(font_count = fonts.len(), "loaded fonts");
+        Self::from_fonts(fonts)
+    }
+
+    fn from_fonts(fonts: Vec<Font>) -> Self {
         Self(Arc::new(FontSet {
             book: LazyHash::new(FontBook::from_fonts(&fonts)),
             fonts,
         }))
+    }
+
+    /// These fonts, and with them those of this computer that have the letters
+    /// of `texts` which these lack. Everything else looks the same everywhere.
+    pub(crate) fn with_letters_of<'a>(
+        &self,
+        texts: impl IntoIterator<Item = &'a str>,
+        language: Option<&str>,
+    ) -> Self {
+        let letters = self.missing_letters(texts);
+        if letters.is_empty() {
+            return self.clone();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let found = crate::fonts::installed::faces_with(&letters, language);
+            let found = found
+                .into_iter()
+                .filter_map(|(data, index)| Font::new(Bytes::new(data), index));
+            Self::from_fonts(self.0.fonts.iter().cloned().chain(found).collect())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = language;
+            self.clone()
+        }
+    }
+
+    /// What would be an empty box in these fonts.
+    pub(crate) fn missing_letters<'a>(
+        &self,
+        texts: impl IntoIterator<Item = &'a str>,
+    ) -> BTreeSet<char> {
+        let mut letters: BTreeSet<char> = texts
+            .into_iter()
+            .flat_map(str::chars)
+            .filter(|c| {
+                !c.is_ascii() && !c.is_whitespace() && !c.is_control() && !is_default_ignorable(*c)
+            })
+            .collect();
+        letters.retain(|letter| {
+            let has = |font: &Font| font.info().coverage.contains(u32::from(*letter));
+            !self.0.fonts.iter().any(has)
+        });
+        letters
     }
 
     /// Whether there is nothing to draw text with, as in a WASM host that has
@@ -192,7 +241,8 @@ pub(crate) fn snippet_world(
     font_dirs: &[PathBuf],
 ) -> Result<SilkWorld, SilkprintError> {
     let none = HashMap::new();
-    document_world(typst_source, theme, &Fonts::load(font_dirs), &none, &none)
+    let fonts = Fonts::load(font_dirs).with_letters_of([typst_source], None);
+    document_world(typst_source, theme, &fonts, &none, &none)
 }
 
 fn document_world(

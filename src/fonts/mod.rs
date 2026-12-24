@@ -74,6 +74,9 @@ mod wasm {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod installed;
+
 // ── Re-exports ──────────────────────────────────────────────────────
 
 #[cfg(not(target_arch = "wasm32"))]

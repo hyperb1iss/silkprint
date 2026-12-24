@@ -254,3 +254,33 @@ fn a_header_of_two_rows_is_drawn() {
         assert!(pages.concat().contains(word), "{word}: {pages:?}");
     }
 }
+
+#[test]
+fn letters_that_no_font_has_are_named() {
+    let warnings_for = |markdown: &str| -> Vec<String> {
+        let (_, warnings) = render(markdown, None, &RenderOptions::default()).expect("a PDF");
+        warnings.iter().map(ToString::to_string).collect()
+    };
+    // From a plane that nobody uses.
+    let warnings = warnings_for("A \u{a4d2f} in \u{a4d2f} text\n");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("no font has") && warnings[0].contains('\u{a4d2f}'));
+    assert!(warnings_for("Žluťoučký kůň, Ωμέγα, привет, ∑ → ✓ 💜\n").is_empty());
+}
+
+#[test]
+fn hebrew_and_arabic_run_from_right_to_left() {
+    let source = |markdown: &str| {
+        let (source, _) =
+            silkprint::render_to_typst(markdown, &RenderOptions::default()).expect("source");
+        source.contains("dir: rtl")
+    };
+    assert!(source(
+        "# שלום\n\nזה מבחן עם `code` ו־[link](https://example.com).\n"
+    ));
+    assert!(source("مرحبا بالعالم\n"));
+    assert!(!source(
+        "The word שלום means peace, and a lot more than that.\n"
+    ));
+    assert!(!source("---\nlang: ja\n---\n\n日本語\n"));
+}
