@@ -189,8 +189,9 @@ fn same_style(a: &Span, b: &Span) -> bool {
 }
 
 /// Break a line of spans into chunks at most `width` cells wide, after a space
-/// when there is one near the end, or else after a slash. Joined back together,
-/// the chunks are the line again.
+/// when there is one near the end, or else after a slash if that is near the end
+/// or keeps the name after it whole. Joined back together, the chunks are the
+/// line again.
 pub fn split_wide(spans: &[Span], width: usize) -> Vec<Vec<Span>> {
     let width = width.max(1);
     let cells: Vec<(char, usize, &Span)> = spans
@@ -211,11 +212,28 @@ pub fn split_wide(spans: &[Span], width: usize) -> Vec<Vec<Span>> {
             end += 1;
         }
         if end < rest.len() {
-            let after_last = |wanted: char| {
-                let at = rest[..end].iter().rposition(|cell| cell.0 == wanted)? + 1;
-                (at * 3 >= end * 2).then_some(at)
+            let char_at = |at: usize| rest.get(at).map(|cell| cell.0);
+            let is_slash = |at: usize| {
+                let previous = at.checked_sub(2).and_then(char_at);
+                splits_after(previous, rest[at - 1].0, char_at(at))
             };
-            end = after_last(' ').or_else(|| after_last('/')).unwrap_or(end);
+            let is_near = |at: &usize| at * 3 >= end * 2;
+            let fits = |at: &usize| {
+                let is_over = |next: usize| rest[next].0 == ' ' || (next > *at && is_slash(next));
+                let name = (*at..rest.len()).take_while(|next| !is_over(*next));
+                let mut used = 0;
+                name.map(|next| rest[next].1).all(|cells| {
+                    used += cells;
+                    used <= width
+                })
+            };
+            let space = rest[..end].iter().rposition(|cell| cell.0 == ' ');
+            let slash = || (1..=end).rev().find(|at| is_slash(*at));
+            end = space
+                .map(|at| at + 1)
+                .filter(is_near)
+                .or_else(|| slash().filter(|at| is_near(at) || fits(at)))
+                .unwrap_or(end);
         }
         let (chunk, tail) = rest.split_at(end);
         let mut line = Vec::new();
@@ -361,6 +379,18 @@ mod tests {
         assert_eq!(
             chunks("https://example.com/install.sh", 24),
             ["https://example.com/", "install.sh"]
+        );
+        assert_eq!(
+            chunks("src/dashboard/SomeVeryLongName.tsx", 24),
+            ["src/dashboard/", "SomeVeryLongName.tsx"]
+        );
+        assert_eq!(
+            chunks("/usr/local/share/something", 9),
+            ["/usr/", "local/", "share/", "something"]
+        );
+        assert_eq!(
+            chunks("a/muchtoolongforoneline", 9),
+            ["a/muchtoo", "longforon", "eline"]
         );
         assert_eq!(chunks("\u{6f22}\u{5b57}", 1), ["\u{6f22}", "\u{5b57}"]);
         assert_eq!(chunks("", 5), [""]);
