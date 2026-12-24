@@ -1,6 +1,6 @@
 //! Keys and mouse: what each one does given what's on screen.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use ratatui::crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position as Cell, Rect};
@@ -18,7 +18,6 @@ use super::text::truncate_plain;
 use super::{App, Drag, Hints, Hover, MEASURES, Mark, Side, Skin, Target};
 
 const WHEEL: isize = 3;
-const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// Letters for hints, easiest to reach first.
 const HINT_KEYS: &[u8] = b"asdfjklghqwertyuiopzxcvbnm";
 const NOTE_WIDTH: usize = 56;
@@ -747,7 +746,7 @@ impl App {
         let again = self
             .clicks
             .at
-            .is_some_and(|(at, when)| at == point && now.duration_since(when) < DOUBLE_CLICK);
+            .is_some_and(|(at, when)| at == point && now.duration_since(when) < self.double_click);
         self.clicks.count = if again { self.clicks.count % 3 + 1 } else { 1 };
         self.clicks.at = Some((point, now));
         self.drag = Some(Drag::Text);

@@ -81,6 +81,8 @@ const MEASURES: [usize; 4] = [72, DEFAULT_MEASURE, 120, usize::MAX];
 const GLIDE: Duration = Duration::from_millis(110);
 /// How long events may keep the page from being drawn.
 const FRAME: Duration = Duration::from_millis(16);
+/// How far apart two clicks still belong together.
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 const TOAST: Duration = Duration::from_secs(4);
 /// How long opening a document waits for its images before showing it anyway.
 const FIGURE_PATIENCE: Duration = Duration::from_millis(120);
@@ -428,6 +430,7 @@ struct App {
     /// for images.
     fresh: bool,
     page_patience: Duration,
+    double_click: Duration,
     /// Pictures have to be drawn again in other colors.
     recolored: bool,
 
@@ -520,6 +523,7 @@ impl App {
             placeholders: Placeholders::default(),
             fresh: true,
             page_patience: PAGE_PATIENCE,
+            double_click: DOUBLE_CLICK,
             recolored: false,
             side: contents.then_some(Side::Contents),
             contents,

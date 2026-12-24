@@ -64,6 +64,8 @@ impl Reader {
         };
         // Leave the clipboard of whoever is running the tests alone.
         reader.app.clipboard = |_| Ok(());
+        // A slow computer draws for longer than this between two clicks.
+        reader.app.double_click = Duration::from_secs(60);
         reader.draw();
         reader
     }
