@@ -1414,17 +1414,21 @@ fn is_title(node: NodeOf<'_>) -> bool {
 fn is_extra(button: NodeOf<'_>, title: NodeOf<'_>) -> bool {
     /// Letters in "Copy link to section", and a few more.
     const LITTLE: usize = 24;
-    /// Nodes to look at, in case there are thousands and no letters.
-    const ENOUGH: usize = 1000;
+    /// Nodes and characters to look at. A title can have thousands of buttons.
+    const ENOUGH: usize = 4000;
     let letters = |node: NodeOf<'_>| {
         let mut count = 0;
+        let mut left = ENOUGH;
         let mut hidden: Option<NodeId> = None;
-        for edge in node.traverse().take(ENOUGH) {
+        for edge in node.traverse() {
             match edge {
                 Edge::Close(it) if hidden == Some(it.id()) => hidden = None,
                 Edge::Open(it) if hidden.is_none() => match it.value() {
                     Node::Text(text) => {
-                        count += text.chars().filter(|ch| ch.is_alphanumeric()).count();
+                        for ch in text.chars().take(left) {
+                            count += usize::from(ch.is_alphanumeric());
+                            left -= 1;
+                        }
                     }
                     Node::Element(element)
                         if shows_no_text(it, element) || element.attr("hidden").is_some() =>
@@ -1435,7 +1439,8 @@ fn is_extra(button: NodeOf<'_>, title: NodeOf<'_>) -> bool {
                 },
                 _ => {}
             }
-            if count >= LITTLE * 2 {
+            left = left.saturating_sub(1);
+            if count >= LITTLE * 2 || left == 0 {
                 break;
             }
         }
