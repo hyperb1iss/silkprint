@@ -255,6 +255,17 @@ fn a_header_of_two_rows_is_drawn() {
     }
 }
 
+/// Long code is laid out in portions, and no line may get lost between them.
+#[test]
+fn every_line_of_long_code_is_there() {
+    let code: Vec<String> = (0..420).map(|n| format!("let line{n}x = {n};")).collect();
+    let text = text_of_pages(&format!("```rust\n{}\n```\n", code.join("\n"))).concat();
+    let missing: Vec<usize> = (0..420)
+        .filter(|n| text.matches(&format!("line{n}x")).count() != 1)
+        .collect();
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
 #[test]
 fn letters_that_no_font_has_are_named() {
     let warnings_for = |markdown: &str| -> Vec<String> {

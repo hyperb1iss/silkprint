@@ -111,7 +111,9 @@ expression: typst
     #set text(font: "JetBrains Mono", size: 9pt, ligatures: false)
     #set par(justify: false, leading: 0.50em)
     #show "\u{feff}": none
-    #it
+    #if it.lines.len() <= 100 { it } else {
+      for part in it.lines.chunks(50) { block(spacing: 0.50em, part.join(linebreak())) }
+    }
   ]
 }
 

@@ -501,7 +501,15 @@ fn emit_code_block_rule(out: &mut String, t: &crate::theme::tokens::ThemeTokens)
     // It has done its work once the code is highlighted.
     let invisible = u32::from(super::tripwire::INVISIBLE);
     let _ = writeln!(out, "    #show \"\\u{{{invisible:x}}}\": none");
-    out.push_str("    #it\n");
+    // Typst takes all lines for one paragraph, and for each letter of it goes
+    // through a list of all its colored pieces. In portions, twice the code
+    // takes twice as long, not four times.
+    out.push_str("    #if it.lines.len() <= 100 { it } else {\n");
+    let _ = writeln!(
+        out,
+        "      for part in it.lines.chunks(50) {{ block(spacing: {code_leading:.2}em, part.join(linebreak())) }}"
+    );
+    out.push_str("    }\n");
     out.push_str("  ]\n");
     out.push_str("}\n\n");
 }
