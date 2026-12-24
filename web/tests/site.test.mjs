@@ -83,18 +83,17 @@ beforeEach(async () => {
 /** The editor loads the engine when it is close, so this goes right to it. */
 const openEditor = () => page.goto(`${site}#paper`);
 
-const preview = () => page.locator('#editor canvas').first();
-
 /** The first page of the preview as a picture, once it is no longer `before`. */
 async function shown(before = '') {
-  await preview().waitFor({ timeout: 30_000 });
   const picture = await page.waitForFunction(
     previous => {
       const now = document.querySelector('#editor canvas')?.toDataURL();
+      // A page that reloads before it got to the editor starts at the top.
+      if (!now) document.querySelector('#editor')?.scrollIntoView();
       return now !== previous && now;
     },
     before,
-    { timeout: 15_000 }
+    { timeout: 40_000 }
   );
   return picture.jsonValue();
 }
