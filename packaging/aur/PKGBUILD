@@ -9,6 +9,7 @@ license=('Apache-2.0' 'OFL-1.1')
 depends=('glibc>=2.28')
 provides=('silkprint')
 conflicts=('silkprint')
+options=('!debug')
 
 source_x86_64=("${pkgname}-${pkgver}-x86_64.tar.gz::${url}/releases/download/v${pkgver}/silkprint-linux-amd64.tar.gz")
 source_aarch64=("${pkgname}-${pkgver}-aarch64.tar.gz::${url}/releases/download/v${pkgver}/silkprint-linux-arm64.tar.gz")
