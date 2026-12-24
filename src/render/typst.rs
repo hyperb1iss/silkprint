@@ -58,6 +58,21 @@ impl Fonts {
         }))
     }
 
+    /// Whether there is a font of this name, after a look at those installed on
+    /// this computer.
+    pub(crate) fn add_family(&mut self, name: &str) -> bool {
+        let has = |fonts: &Self| fonts.0.book.contains_family(&name.to_lowercase());
+        #[cfg(not(target_arch = "wasm32"))]
+        if !has(self) {
+            let found = crate::fonts::installed::files_of(name)
+                .into_iter()
+                .flat_map(|data| Font::iter(Bytes::new(data)))
+                .filter(|font| font.info().family.eq_ignore_ascii_case(name));
+            *self = Self::from_fonts(self.0.fonts.iter().cloned().chain(found).collect());
+        }
+        has(self)
+    }
+
     /// These fonts, and with them those of this computer that have the letters
     /// of `texts` which these lack. Everything else looks the same everywhere.
     pub(crate) fn with_letters_of<'a>(

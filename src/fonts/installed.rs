@@ -1,10 +1,11 @@
-//! Fonts of this computer, for letters that no bundled font has.
+//! Fonts of this computer, for themes that ask for one by its name, and for
+//! letters that no bundled font has.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
-use fontdb::{Database, FaceInfo, ID, Stretch, Style};
+use fontdb::{Database, FaceInfo, ID, Source, Stretch, Style};
 use unicode_script::{Script, UnicodeScript};
 
 /// Looking through every font takes a moment, and few documents need it.
@@ -42,6 +43,24 @@ const BLANK: &[&str] = &["LastResort", "Last Resort", "Adobe Blank", "NotDef"];
 
 /// More than one is needed when no font has all the letters of a script.
 const FONTS_PER_SCRIPT: usize = 3;
+
+/// The font files of a family.
+pub fn files_of(family: &str) -> Vec<Vec<u8>> {
+    let mut seen = BTreeSet::new();
+    INSTALLED
+        .faces()
+        .filter(|face| {
+            let mut names = face.families.iter().map(|(name, _)| name);
+            names.any(|name| name.eq_ignore_ascii_case(family))
+        })
+        // One file can have several faces.
+        .filter(|face| match &face.source {
+            Source::File(path) | Source::SharedFile(path, _) => seen.insert(path.clone()),
+            Source::Binary(_) => true,
+        })
+        .filter_map(|face| INSTALLED.with_face_data(face.id, |data, _| data.to_vec()))
+        .collect()
+}
 
 /// The regular and bold faces that together have the most of `letters`: font
 /// files, and which of the fonts in the file to take.
@@ -212,6 +231,16 @@ mod tests {
         let letters: BTreeSet<char> = letters.chars().collect();
         let region = EastAsia::of(&letters, None);
         best(families, &letters, region).map(|family| family.name.to_string())
+    }
+
+    #[test]
+    fn installed_fonts_are_found_by_name() {
+        assert!(files_of("No Such Font").is_empty());
+        // Not every computer that builds this has fonts.
+        if let Some(face) = INSTALLED.faces().next() {
+            let name = &face.families[0].0;
+            assert!(!files_of(&name.to_uppercase()).is_empty(), "{name}");
+        }
     }
 
     #[test]

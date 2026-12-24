@@ -35,6 +35,7 @@ first, so a new format is one converter in `source/` and nothing else.
 | `src/render/markdown.rs` `html.rs` `preamble.rs` | AST and theme to Typst markup |
 | `src/render/latex.rs` `math.rs` | LaTeX to Typst math, for both renderers |
 | `src/render/mermaid.rs` `mermaid/flowchart.rs` | diagrams; flowcharts are read here, since the library misreads some |
+| `src/render/typefaces.rs` | which fonts a PDF gets, and which way its text runs |
 | `src/render/anchors.rs` | what `#links` within a document can reach |
 | `src/render/paths.rs` `remote.rs` | which files and addresses a document may point at |
 | `src/render/terminal/` | the reader, behind the `terminal` feature |
@@ -167,8 +168,8 @@ or `silk-dark` to match the terminal's background.
 [`docs/themes.md`](docs/themes.md) is the guide for people who write themes. It
 leaves out settings that exist but don't do anything in PDFs yet: columns, line
 numbers, language labels and wrapping of code, the leader and entry color of the
-table of contents, the font and first page of page numbers, the style of rules,
-and fallback fonts.
+table of contents, the font and first page of page numbers, and the style of
+rules.
 
 ### Theme Schema (24 sections)
 
@@ -212,7 +213,7 @@ Themes are embedded at compile time in `src/theme/builtin.rs`:
 - `get_builtin_theme(name)` match arm returns the TOML
 - `list_themes()` has metadata for `--list-themes` display
 
-### Bundled Fonts (only these available)
+### Bundled Fonts
 
 - **Inter**: sans-serif, for headings
 - **Source Serif 4**: serif, for body text
@@ -222,7 +223,9 @@ Themes are embedded at compile time in `src/theme/builtin.rs`:
 Typst fakes nothing: a weight or an italic that isn't in `fonts/` silently comes
 out upright or regular, so bundle the file.
 
-System fallbacks: Helvetica Neue, Arial, Georgia, Times New Roman, Fira Code, SF Mono, Cascadia Code
+Installed fonts (`fonts/installed.rs`) are only looked at when a theme names one,
+or when a document has letters that no bundled font has. So a document with a
+built-in theme comes out the same on every computer.
 
 ### Color Reference Resolution
 

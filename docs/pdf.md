@@ -88,9 +88,14 @@ strong contrast, and little ink. `silkprint --list-themes` shows it too.
 
 Inter, Source Serif 4, and JetBrains Mono come with silkprint, along with color
 emoji, so a document looks the same on every computer. Themes can ask for
-others, from your system or from `--font-dir`. The included fonts cover Latin,
-Greek, and Cyrillic. For Arabic, Hebrew, Chinese, Japanese, or Korean, point
-`--font-dir` at fonts that have them.
+others, installed on your computer or in a folder that you name with
+`--font-dir`.
+
+The included fonts cover Latin, Greek, and Cyrillic. Letters of other scripts,
+such as Arabic, Hebrew, Chinese, Japanese, or Korean, come from the fonts on
+your computer. silkprint says so when none of them has a letter. Text in Arabic
+or Hebrew runs from right to left. Set `lang` to get Chinese characters the way
+they are written in Japan (`ja`), Korea (`ko`), or Taiwan (`zh-TW`).
 
 ## As a library
 

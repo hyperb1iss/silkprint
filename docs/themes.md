@@ -216,3 +216,6 @@ on your computer work by their name, and `--font-dir` adds a folder of them:
 heading = "Fraunces"
 body = "Literata"
 ```
+
+silkprint says so when it can't find one, and takes the next one from
+`heading_fallback`, `body_fallback`, or `mono_fallback`.
