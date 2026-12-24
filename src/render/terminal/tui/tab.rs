@@ -327,7 +327,8 @@ impl TabState {
                 self.sheets = Some(sheets);
                 self.unread = true;
                 self.making = None;
-                self.jump = Some(place);
+                // It may not have got to where a link led yet.
+                self.jump.get_or_insert(place);
                 self.invalidate();
             }
             (Document::Text(text), false) => {

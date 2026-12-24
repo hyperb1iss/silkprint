@@ -6,6 +6,7 @@ use super::*;
 use crate::render::pages::PagedDocument;
 use crate::render::pages::fixtures::{Builder, locked, show, show_lines};
 use crate::render::terminal::model::LinkTarget;
+use crate::render::terminal::tui::tab::{Jump, Position};
 
 const LETTER: &str = "0 0 612 792";
 
@@ -438,6 +439,20 @@ fn a_new_version_of_a_pdf_keeps_the_page() {
     reader.draw();
     assert_ne!(id(&reader), old);
     assert_eq!(reader.page(), Some(3));
+}
+
+/// Watching a directory on macOS starts with what just happened there.
+#[test]
+fn a_new_version_does_not_stop_a_link_to_a_page() {
+    let mut reader = reader(report());
+    let third = Position {
+        block: 2,
+        offset: 0,
+    };
+    reader.app.tab_mut().jump = Some(Jump::Page(third));
+    reader.app.tab_mut().refresh(opened_pdf(report()));
+    reader.draw();
+    assert_eq!(reader.page(), Some(2));
 }
 
 #[test]
