@@ -112,7 +112,8 @@ test('the preview follows the text and the theme', async () => {
   const sample = await shown();
   assert.ok(!fonts.some(url => url.includes('Emoji')), 'the emoji font waits until it is needed');
 
-  await page.fill('#editor textarea', '# Hello\n\nSome $x^2$ and 💎');
+  // The icon of an alert is an emoji that isn't in the text.
+  await page.fill('#editor textarea', '# Hello\n\nSome $x^2$\n\n> [!TIP]\n> Try it.');
   const edited = await shown(sample);
   assert.ok(fonts.some(url => url.includes('Emoji')));
 

@@ -33,7 +33,6 @@ fn main() {
 | Manuscript | Light | Yes |
 | Nord | Dark | No |
 
-> [!NOTE]
 > SilkPrint uses Typst under the hood for
 > pixel-perfect PDF rendering.
 

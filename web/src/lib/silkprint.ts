@@ -33,7 +33,9 @@ const FONTS = [
 
 /** As large as the engine and all other fonts together, so it waits until a document needs it. */
 const EMOJI_FONT = 'noto-emoji/NotoColorEmoji.ttf';
-const EMOJI = /(?![©®™])[\p{Extended_Pictographic}\p{Regional_Indicator}]|\uFE0F|:[\w+-]+:/u;
+/** Emoji themselves, shortcodes, and alerts, which have an icon in their title. */
+const EMOJI =
+  /(?![©®™])[\p{Extended_Pictographic}\p{Regional_Indicator}]|\uFE0F|:[\w+-]+:|\[!\w+\]/u;
 
 /** Runs `load` the first time only, and again after a failure. */
 function once<T>(load: () => Promise<T>): () => Promise<T> {
