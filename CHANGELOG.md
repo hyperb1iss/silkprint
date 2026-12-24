@@ -27,8 +27,8 @@ typeset PDF of it.
 
 ### PDFs
 
-- `sp notes.md -o notes.pdf` works for every format above. `p` previews the
-  pages while you write.
+- `sp notes.md -o notes.pdf` works for every format above, except for PDF
+  itself. `p` previews the pages while you write.
 - Front matter, title pages, tables of contents, math, diagrams, and links that
   work. `--check --validate-links` for CI.
 
@@ -39,8 +39,8 @@ typeset PDF of it.
 ### Install
 
 - Homebrew, the AUR, `.deb` and `.rpm` packages, crates.io, and archives for
-  Linux, macOS, and Windows. All of them bring `silkprint`, its short name `sp`,
-  and completions for your shell.
+  Linux, macOS, and Windows. All of them bring `silkprint` and its short name
+  `sp`, and all but crates.io bring completions for your shell.
 
 ### Security
 
