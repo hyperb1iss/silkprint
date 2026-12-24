@@ -26,6 +26,7 @@ first, so a new format is one converter in `source/` and nothing else.
 | `src/lib.rs` | the public API: `render()`, `render_to_typst()`, `render_to_terminal()`, `run_terminal_tui()` |
 | `src/cli.rs` `src/cli_ui.rs` | arguments, which of the two ways they mean (`pdf_signaled`), styled output |
 | `src/main.rs` `src/pdf_mode.rs` `src/reader_mode.rs` | the entry point and the two modes |
+| `src/completions.rs` | shell completions and the man page |
 | `src/bin/sp.rs` | `sp`, a small launcher for the `silkprint` next to it |
 | `src/error.rs` `src/warnings.rs` | `SilkprintError`, `SilkprintWarning` |
 | `src/render/document.rs` | opens anything as `Document::Text` or `Document::Pages` |
@@ -38,7 +39,7 @@ first, so a new format is one converter in `source/` and nothing else.
 | `src/render/paths.rs` `remote.rs` | which files and addresses a document may point at |
 | `src/render/terminal/` | the reader, behind the `terminal` feature |
 | `src/theme/` | theme files, inheritance, color names, contrast |
-| `src/fonts/` | the fonts inside the binary |
+| `src/fonts/` `fonts/` | the fonts inside the binary; `fonts/emoji` is a crate, because crates.io takes 10 MB at most |
 
 ## Documents are untrusted
 
@@ -114,22 +115,32 @@ Rules worth knowing before changing any of it:
 ## Build & Test
 
 ```bash
-cargo test --all-features                                # everything
-cargo clippy --all-targets --all-features -- -D warnings # as CI runs it
-cargo +nightly fmt --all
-cargo deny check
-cargo run -- docs/demo.md                                # read in the terminal
-cargo run -- docs/demo.md -o /tmp/demo.pdf               # make a PDF
-docs/gallery.sh                                          # redraw the theme pictures
+just run docs/demo.md                    # read in the terminal
+just run docs/demo.md -o /tmp/demo.pdf   # make a PDF
+just test tables                         # tests with a name like that
+just check                               # formatting and lints
+just ci                                  # all that CI runs, website included
+docs/gallery.sh                          # redraw the theme pictures
 ```
 
+CI calls the same recipes where it can, so change a step in the `justfile` and
+not in a workflow.
+
 Snapshots are in `tests/snapshots`. After a change that is meant to be visible,
-run `INSTA_UPDATE=always cargo test --all-features` and read the diff.
+run `just snapshots` and read the diff.
 `tests/terminal.rs` runs the real program in a pseudo-terminal.
 
 `--no-default-features` builds a library that only makes PDFs, and
 `silkprint-wasm` depends on that: check it with
 `cargo check -p silkprint-wasm --target wasm32-unknown-unknown`.
+
+## Packages
+
+`packaging/pack.sh` makes the archives, and leaves the completions, man page,
+and licenses in `target/extras` for the `.deb` and `.rpm`, which are described in
+`Cargo.toml`. `packaging/smoke.sh` uses an installed silkprint like a person
+would. The "Packages" workflow runs both for every system and tries the packages
+in containers. What gets installed must always have both `silkprint` and `sp`.
 
 ## Conventions
 

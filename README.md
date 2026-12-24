@@ -27,11 +27,21 @@ And when you need paper, the same document becomes a typeset PDF.
 
 ## ⚡ Start
 
-```bash
-cargo install --git https://github.com/hyperb1iss/silkprint   # Rust 1.94 or newer
+| | |
+|:--|:--|
+| **macOS, Linux** | `brew install hyperb1iss/tap/silkprint` |
+| **Arch Linux** | `yay -S silkprint-bin` |
+| **Debian, Fedora** | the `.deb` or `.rpm` from the [latest release](https://github.com/hyperb1iss/silkprint/releases/latest) |
+| **Windows** | `irm https://raw.githubusercontent.com/hyperb1iss/silkprint/main/install.ps1 \| iex` |
+| **With Rust 1.94** | `cargo install --locked --git https://github.com/hyperb1iss/silkprint` |
+| **Without any of these** | `curl -fsSL https://raw.githubusercontent.com/hyperb1iss/silkprint/main/install.sh \| sh` |
 
+```bash
 sp README.md
 ```
+
+Packages bring completions for your shell. `silkprint completions zsh` prints
+them for everyone else (also for bash, fish, and PowerShell).
 
 `sp` is `silkprint` with less typing. Give it anything:
 
@@ -160,10 +170,12 @@ them with your document right there, or make your own in a few lines.
 ## 🧪 Development
 
 ```bash
-cargo run -- docs/demo.md     # read the demo
-cargo test --all-features     # everything, including PDFs
-cargo clippy --all-targets --all-features
+just setup                # once
+just run docs/demo.md     # read the demo
+just ci                   # everything that CI checks
 ```
+
+[`CONTRIBUTING.md`](CONTRIBUTING.md) has the rest.
 
 One parser and one theme feed both sides: comrak reads the Markdown, [Typst]
 sets the PDFs, [ratatui] draws the reader, and [hayro] draws the pages of PDFs.

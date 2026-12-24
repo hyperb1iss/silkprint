@@ -1,0 +1,37 @@
+name: Something is wrong
+description: A document that looks wrong, a crash, a key that doesn't work
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what should happen?
+      description: A screenshot helps when it's about looks.
+    validations:
+      required: true
+  - type: textarea
+    id: document
+    attributes:
+      label: The document
+      description: Attach it, or paste the smallest part that still shows the problem.
+      render: markdown
+  - type: input
+    id: command
+    attributes:
+      label: The command you ran
+      placeholder: sp README.md
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: What `silkprint --version` prints
+      placeholder: silkprint 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System and terminal
+      placeholder: macOS 27, Ghostty 1.4, inside tmux

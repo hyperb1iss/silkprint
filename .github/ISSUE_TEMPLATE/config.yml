@@ -1,0 +1,4 @@
+contact_links:
+  - name: A security problem
+    url: https://github.com/hyperb1iss/silkprint/security/advisories/new
+    about: Please report these in private.
