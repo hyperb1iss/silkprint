@@ -1444,3 +1444,43 @@ fn changing_tabs_ends_a_search() {
     assert_eq!(reader.app.active, 0);
     assert!(reader.app.searching.is_none());
 }
+
+/// The first and last cell of every line that isn't blank.
+fn edges(markdown: &str) -> Vec<(usize, usize)> {
+    let reader = Reader::body(markdown).resize(200, 60);
+    let lines = &reader.app.tab().layout.lines;
+    let edges = lines.iter().map(super::super::lines::Line::plain);
+    edges
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            (
+                line.len() - line.trim_start().len(),
+                line.trim_end().chars().count(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn tables_have_the_edges_of_the_text() {
+    let prose = "words that go on until they reach the edge ".repeat(8);
+    let text = edges(&format!("{prose}\n"));
+    let left = text[0].0;
+    let rule_of = |table: &str| {
+        let lines = edges(&format!("{prose}\n\n{table}\n"));
+        *lines.last().expect("a rule")
+    };
+    let short = rule_of("| a | b |\n|---|---|\n| 1 | 2 |");
+    let long = rule_of(&format!("| a | b |\n|---|---|\n| 1 | {prose} |"));
+    let address = rule_of(&format!(
+        "| a |\n|---|\n| https://x.io/{} |",
+        "path/".repeat(40)
+    ));
+    assert_eq!(short, long);
+    assert_eq!(short, address);
+    assert_eq!(short.0, left);
+
+    let columns = "| somewhat-long-word ".repeat(9);
+    let wide = rule_of(&format!("{columns}|\n{}|\n{columns}|", "|---".repeat(9)));
+    assert!(wide.0 < left && wide.1 > short.1, "{wide:?}");
+}

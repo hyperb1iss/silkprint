@@ -92,8 +92,25 @@ pub fn wrap(spans: &[Span], width: usize, split_words: bool) -> Vec<Wrapped> {
                 pending_space = false;
             }
             Token::Space => pending_space = !line.spans.is_empty(),
-            Token::Word(pieces) => {
-                let word_w = spans_width(&pieces);
+            Token::Word(mut pieces) => {
+                let mut word_w = spans_width(&pieces);
+                let room = width.saturating_sub(line_w + usize::from(pending_space));
+                if split_words
+                    && word_w > width
+                    && !line.spans.is_empty()
+                    && let Some((start, rest)) = split_address(&pieces, room)
+                {
+                    if pending_space {
+                        push_space(&mut line.spans, start.first());
+                        pending_space = false;
+                    }
+                    append(&mut line.spans, start);
+                    lines.push(std::mem::take(&mut line));
+                    line.glue = Some("");
+                    line_w = 0;
+                    word_w = spans_width(&rest);
+                    pieces = rest;
+                }
                 if !line.spans.is_empty() && line_w + word_w + usize::from(pending_space) > width {
                     lines.push(std::mem::take(&mut line));
                     line.glue = Some(if pending_space { " " } else { "" });
@@ -172,8 +189,8 @@ fn same_style(a: &Span, b: &Span) -> bool {
 }
 
 /// Break a line of spans into chunks at most `width` cells wide, after a space
-/// when there is one near the end. Joined back together, the chunks are the
-/// line again.
+/// when there is one near the end, or else after a slash. Joined back together,
+/// the chunks are the line again.
 pub fn split_wide(spans: &[Span], width: usize) -> Vec<Vec<Span>> {
     let width = width.max(1);
     let cells: Vec<(char, usize, &Span)> = spans
@@ -193,11 +210,12 @@ pub fn split_wide(spans: &[Span], width: usize) -> Vec<Vec<Span>> {
             used += rest[end].1;
             end += 1;
         }
-        if end < rest.len()
-            && let Some(space) = rest[..end].iter().rposition(|cell| cell.0 == ' ')
-            && (space + 1) * 3 >= end * 2
-        {
-            end = space + 1;
+        if end < rest.len() {
+            let after_last = |wanted: char| {
+                let at = rest[..end].iter().rposition(|cell| cell.0 == wanted)? + 1;
+                (at * 3 >= end * 2).then_some(at)
+            };
+            end = after_last(' ').or_else(|| after_last('/')).unwrap_or(end);
         }
         let (chunk, tail) = rest.split_at(end);
         let mut line = Vec::new();
@@ -210,6 +228,37 @@ pub fn split_wide(spans: &[Span], width: usize) -> Vec<Vec<Span>> {
         }
         rest = tail;
     }
+}
+
+/// The part of an address that fits in `room`, up to one of its slashes, and
+/// the rest. Not when only the `https://` would fit.
+fn split_address(word: &[Span], room: usize) -> Option<(Vec<Span>, Vec<Span>)> {
+    let chars: Vec<(char, &Span)> = word
+        .iter()
+        .flat_map(|span| span.text.chars().map(move |ch| (ch, span)))
+        .collect();
+    let mut used = 0;
+    let mut at = None;
+    for (idx, (ch, _)) in chars.iter().enumerate() {
+        used += ch.width().unwrap_or(0);
+        if used > room {
+            break;
+        }
+        let next = chars.get(idx + 1).map(|next| next.0);
+        let previous = idx.checked_sub(1).map(|idx| chars[idx].0);
+        if *ch == '/' && next.is_some_and(|next| next != '/') && previous != Some('/') {
+            at = Some(idx + 1);
+        }
+    }
+    let (start, rest) = chars.split_at(at?);
+    let spans = |chars: &[(char, &Span)]| {
+        let mut spans = Vec::new();
+        for (ch, span) in chars {
+            push_char(&mut spans, *ch, span);
+        }
+        spans
+    };
+    Some((spans(start), spans(rest)))
 }
 
 fn tokenize(spans: &[Span]) -> Vec<Token> {
@@ -286,6 +335,10 @@ mod tests {
             ["run --theme ", "silk-dark"]
         );
         assert_eq!(chunks("a bcdefghijkl", 6), ["a bcde", "fghijk", "l"]);
+        assert_eq!(
+            chunks("https://example.com/install.sh", 24),
+            ["https://example.com/", "install.sh"]
+        );
         assert_eq!(chunks("\u{6f22}\u{5b57}", 1), ["\u{6f22}", "\u{5b57}"]);
         assert_eq!(chunks("", 5), [""]);
     }
@@ -345,6 +398,26 @@ mod tests {
         assert_eq!(glue, [None, Some(" "), None]);
         let split = wrap(&[body("abcdef")], 3, true);
         assert_eq!(split[1].glue, Some(""));
+    }
+
+    #[test]
+    fn a_long_address_starts_where_the_text_before_it_ends() {
+        let lines = |text: &str, width: usize| -> Vec<String> {
+            let wrapped = wrap(&[body(text)], width, true);
+            wrapped.iter().map(|line| line_text(&line.spans)).collect()
+        };
+        let command = "irm https://example.com/a/long/path/install.ps1 | iex";
+        assert_eq!(
+            lines(command, 30),
+            ["irm https://example.com/a/", "long/path/install.ps1 | iex"]
+        );
+        // The `https://` alone isn't worth it.
+        assert_eq!(
+            lines("see https://example.com/install.ps1", 21),
+            ["see", "https://example.com/", "install.ps1"]
+        );
+        let wrapped = wrap(&[body(command)], 30, true);
+        assert_eq!(wrapped[1].glue, Some(""));
     }
 
     #[test]

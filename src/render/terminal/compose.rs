@@ -36,7 +36,8 @@ pub enum Column {
 pub struct ComposeOptions<'a> {
     /// Full pane width in cells.
     pub width: usize,
-    /// Prose never runs wider than this; tables and diagrams may.
+    /// Everything keeps to this width, except for diagrams and for tables with
+    /// too many columns.
     pub measure: usize,
     pub column: Column,
     pub color: ColorTier,
@@ -162,6 +163,9 @@ impl Composer<'_> {
         if self.on_screen() && !doc.blocks.is_empty() {
             self.out.lines.push(Line::blank());
         }
+        // Tables stay in the column of the text, so that a page has two edges and
+        // not as many as it has tables. A spreadsheet has no text to line up with.
+        let is_sheet = doc.blocks.iter().all(|it| matches!(it, Block::Table(_)));
         let mut previous: Option<(&Block, bool)> = None;
         let mut hidden_below: Option<u8> = None;
 
@@ -179,8 +183,12 @@ impl Composer<'_> {
                 continue;
             }
             let fold = self.options.folds.get(&idx).copied();
-            let breakout = matches!(block, Block::Table(_))
-                || matches!(block, Block::CodeBlock { lang: Some(lang), .. } if lang == "mermaid");
+            let breakout = match block {
+                Block::Table(table) if is_sheet => !super::table::fits(table, measure),
+                Block::Table(table) => !super::table::wraps_well(table, measure),
+                Block::CodeBlock { lang, .. } => lang.as_deref() == Some("mermaid"),
+                _ => false,
+            };
             let mut lines = match (block.uncentered(), fold) {
                 (Block::Heading { level, spans, .. }, Some(false)) => {
                     hidden_below = Some(*level);
@@ -583,7 +591,11 @@ impl Composer<'_> {
         let widest = widths.iter().copied().max().unwrap_or(0);
         let whole = matches!(
             inner,
-            [Block::List(_) | Block::CodeBlock { .. } | Block::Quote(_) | Block::Alert { .. }]
+            [Block::List(_)
+                | Block::Table(_)
+                | Block::CodeBlock { .. }
+                | Block::Quote(_)
+                | Block::Alert { .. }]
         );
         for (line, used) in lines.iter_mut().zip(widths) {
             let slack = width.saturating_sub(if whole { widest } else { used });
