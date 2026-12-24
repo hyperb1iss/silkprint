@@ -73,7 +73,8 @@ One layout serves both outputs, so they can't drift apart:
 In the TUI:
 
 - **Figures** are pictures over cells: images, Mermaid, math, and level 1 and 2
-  titles (`titles.rs`). `figures.rs` loads and encodes them on worker threads.
+  titles (`titles.rs`). One takes the whole line, or several sit next to each
+  other in the row of a table (`Line::beside`). `figures.rs` loads and encodes them on worker threads.
   Layout asks `FigureSizes` how many cells one needs and falls back to text until
   that's known. A title's size comes from font metrics, so it never moves the
   page, and its text stays in the lines for search and selection.
@@ -93,6 +94,8 @@ Rules worth knowing before changing any of it:
 - Pictures go to terminals with kitty's protocol as PNG (`kitty.rs`). Raw pixels
   took half a second for a PDF page on a 4K screen, and compressed ones crash
   Ghostty.
+- All blocks have the same left and right edge, tables included. Only a table
+  with too many columns leaves it, for the full width and nothing in between.
 - Drawing never waits. What takes time (pages, pictures, colors, files) happens on
   a worker, and the answer is dropped if the tab has moved on.
 - The terminal is given back in order however the reader ends (`tty.rs`): `q`, a

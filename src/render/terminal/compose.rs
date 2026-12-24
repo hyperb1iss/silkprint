@@ -310,6 +310,7 @@ impl Composer<'_> {
                 runs: self.runs(&wrapped.spans),
                 tag: Tag::None,
                 glue: wrapped.glue,
+                ..Line::default()
             })
             .collect()
     }
@@ -575,7 +576,7 @@ impl Composer<'_> {
         if self.options.color == ColorTier::TrueColor {
             let bg = self.palette.tint(color);
             for line in &mut lines {
-                if !matches!(line.tag, Tag::Figure { .. }) {
+                if line.figures().next().is_none() {
                     line.panel(bg, width);
                 }
             }
@@ -724,7 +725,12 @@ impl Composer<'_> {
 
     fn table(&mut self, table: &TableBlock, width: usize) -> Vec<Line> {
         let row = |cells: &[Vec<Span>]| cells.iter().map(|cell| unicode_math(cell)).collect();
+        let mut pictures = table.pictures.clone();
+        for picture in pictures.values_mut() {
+            picture.caption = unicode_math(&picture.caption);
+        }
         let table = TableBlock {
+            pictures,
             header: row(&table.header),
             rows: table.rows.iter().map(|cells| row(cells)).collect(),
             ..table.clone()
@@ -791,18 +797,29 @@ impl Composer<'_> {
 
     /// Reserve rows for a raster, or `None` when it can't be drawn.
     fn figure(&mut self, source: FigureSource, max_cols: usize) -> Option<Vec<Line>> {
-        let (cols, rows) = self.options.figures.cells(&source, max_cols)?;
-        let id = self.out.figures.len();
-        self.out.figures.push(Figure { source, cols, rows });
+        let id = self.reserve(source, max_cols)?;
         Some(
-            (0..rows)
+            (0..self.out.figures[id].rows)
                 .map(|row| Line {
                     runs: Vec::new(),
                     tag: Tag::Figure { id, row },
-                    glue: None,
+                    ..Line::default()
                 })
                 .collect(),
         )
+    }
+
+    /// Announce a raster at the size it will have, or `None` when it can't be
+    /// drawn. The caller leaves room for it.
+    pub(super) fn reserve(&mut self, source: FigureSource, max_cols: usize) -> Option<usize> {
+        let (cols, rows) = self.options.figures.cells(&source, max_cols)?;
+        self.out.figures.push(Figure { source, cols, rows });
+        Some(self.out.figures.len() - 1)
+    }
+
+    pub(super) fn cells_of(&self, id: usize) -> (usize, usize) {
+        let figure = &self.out.figures[id];
+        (usize::from(figure.cols), usize::from(figure.rows))
     }
 }
 

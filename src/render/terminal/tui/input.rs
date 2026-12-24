@@ -514,11 +514,12 @@ impl App {
                 // gets one hint.
                 if let Some(link) = run.link.filter(|link| previous != Some(*link)) {
                     let target = Target::Link(LinkRef::Text(link));
-                    let goes_on = match line.tag {
-                        Tag::Figure { row, .. } => row > 0,
-                        _ => line.glue.is_some(),
+                    let below_top = line.figures().any(|(_, row, _)| row > 0);
+                    let wrapped = if below_top {
+                        out.iter().any(|(seen, _)| *seen == target)
+                    } else {
+                        line.glue.is_some() && out.last().is_some_and(|(t, _)| *t == target)
                     };
-                    let wrapped = goes_on && out.last().is_some_and(|(t, _)| *t == target);
                     if !wrapped {
                         out.push((target, Point { line: idx, col }));
                     }

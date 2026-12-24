@@ -9,6 +9,8 @@
 //! styling attributes are ignored — content, links, and structure are what
 //! matter in a reader.
 
+use std::collections::BTreeMap;
+
 use ego_tree::NodeRef;
 use scraper::Html;
 use scraper::node::{Element, Node};
@@ -21,8 +23,8 @@ use crate::render::origin::DocumentOrigin;
 use crate::render::semantics::heading_slug;
 
 use super::model::{
-    Align, Block, DescriptionItem, ItemMarker, LinkTarget, ListBlock, ListItem, Mods, Role, Span,
-    TableBlock,
+    Align, Block, DescriptionItem, ItemMarker, LinkTarget, ListBlock, ListItem, Mods, Picture,
+    Role, Span, TableBlock,
 };
 
 /// Elements nested deeper than this flatten to their text.
@@ -202,7 +204,7 @@ impl Builder<'_> {
                 let size = PictureSize::declared(el.attr("width"), el.attr("height"));
                 // Logos and screenshots become pictures of their own. Badges
                 // are SVG and come in rows, so they stay text.
-                if (is_raster_src(&resolved_src) || is_large(size)) && !self.inline_only {
+                if (is_raster_src(&resolved_src) || size.is_large()) && !self.inline_only {
                     self.flush();
                     self.blocks.push(Block::Image {
                         src: resolved_src,
@@ -367,6 +369,8 @@ impl Builder<'_> {
         let is_mostly_gaps = grid.is_mostly_gaps();
         let mut aligns = vec![Align::None; grid.width];
         let mut rows: Vec<Vec<Vec<Span>>> = Vec::with_capacity(grid.rows.len());
+        let mut pictures = BTreeMap::new();
+        let first_row = usize::from(!grid.has_header);
         for (y, cells) in grid.rows.iter().enumerate() {
             let mut row: Vec<Vec<Span>> = Vec::new();
             for cell in cells {
@@ -376,6 +380,9 @@ impl Builder<'_> {
                 } else {
                     Mods::default()
                 };
+                if let Some(picture) = self.picture_in_cell(cell.node, mods) {
+                    pictures.insert((y + first_row, cell.column), picture);
+                }
                 let mut sub = self.nested(true);
                 sub.children(cell.node, mods, Role::Body, None);
                 sub.flush();
@@ -408,7 +415,23 @@ impl Builder<'_> {
             aligns,
             header,
             rows,
+            pictures,
         }));
+    }
+
+    /// The picture that a table cell opens with.
+    fn picture_in_cell(&mut self, cell: NodeRef<'_, Node>, mods: Mods) -> Option<Picture> {
+        if !opens_with_picture(cell) {
+            return None;
+        }
+        let mut sub = self.nested(false);
+        sub.children(cell, mods, Role::Body, None);
+        sub.flush();
+        let mut blocks = sub.blocks.into_iter();
+        let first = blocks.next()?;
+        let mut caption = Vec::new();
+        cell_lines(blocks.collect(), &mut caption);
+        Picture::new(&first, caption.join(&Span::body("\n")))
     }
 
     fn terms(&mut self, node: NodeRef<'_, Node>, items: &mut Vec<DescriptionItem>) {
@@ -493,6 +516,17 @@ fn cell_lines(blocks: Vec<Block>, out: &mut Vec<Vec<Span>>) {
     }
 }
 
+/// Whether a table cell has one image, with no text before it.
+fn opens_with_picture(cell: NodeRef<'_, Node>) -> bool {
+    let is_image = |node: &NodeRef<'_, Node>| element_name(*node) == "img";
+    let is_text = |node: &NodeRef<'_, Node>| {
+        let text = node.value().as_text();
+        text.is_some_and(|text| !text.trim().is_empty())
+    };
+    let first = cell.descendants().find(|it| is_image(it) || is_text(it));
+    first.is_some_and(|it| is_image(&it)) && cell.descendants().filter(is_image).count() == 1
+}
+
 fn spans_text(spans: &[Span]) -> String {
     spans.iter().map(|s| s.text.as_str()).collect()
 }
@@ -507,16 +541,6 @@ pub(super) fn is_raster_src(src: &str) -> bool {
         ext.to_ascii_lowercase().as_str(),
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "avif" | "ico"
     ) && path.contains('.')
-}
-
-/// Whether an image asks for more room than a badge would.
-fn is_large(size: PictureSize) -> bool {
-    match size {
-        PictureSize::Natural => false,
-        PictureSize::Width(px) => px >= 64,
-        PictureSize::Height(px) => px >= 48,
-        PictureSize::Share(_) => true,
-    }
 }
 
 fn collapse_whitespace(s: &str) -> String {
@@ -624,6 +648,33 @@ mod tests {
             cell.iter().any(|s| s.text.contains("[Shot]")),
             "table-cell image should stay a placeholder: {cell:?}"
         );
+    }
+
+    #[test]
+    fn a_table_cell_can_open_with_a_picture() {
+        let picture = |cell: &str| {
+            let html = format!("<table><tr><td>{cell}</td></tr></table>");
+            let blocks = to_blocks(&html, &mut Vec::new());
+            let Some(Block::Table(table)) = blocks.first() else {
+                panic!("no table: {blocks:?}");
+            };
+            let picture = table.pictures.get(&(1, 0));
+            picture.map(|it| (it.src.clone(), spans_text(&it.caption)))
+        };
+        let shot = |caption: &str| Some(("a.png".to_string(), caption.to_string()));
+        assert_eq!(picture(r#"<img src="a.png">"#), shot(""));
+        assert_eq!(
+            picture(r#" <p align="center"><img src="a.png"></p>"#),
+            shot("")
+        );
+        assert_eq!(
+            picture(r#"<a href="x"><img src="a.png"></a><br><sub>Below <b>it</b></sub>"#),
+            shot("Below it")
+        );
+        assert_eq!(picture(r#"text <img src="a.png">"#), None);
+        assert_eq!(picture(r#"<img src="a.png"><img src="b.png">"#), None);
+        assert_eq!(picture(r#"<img src="a.png" width="16"> Linux"#), None);
+        assert_eq!(picture(r#"<img src="badge">"#), None);
     }
 
     #[test]

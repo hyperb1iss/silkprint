@@ -35,6 +35,11 @@ fn piped() -> (std::sync::mpsc::Sender<Vec<u8>>, Reader) {
 }
 
 impl Reader {
+    fn with_pictures(path: &Path) -> Self {
+        let document = docs::Closed::file(path).open(None).expect("readable");
+        Self::with(document, settings(), Some(Picker::halfblocks()))
+    }
+
     fn shows(&mut self, [r, g, b]: [u8; 3]) -> bool {
         self.wait_until("the pictures", |reader| !reader.app.figures.busy());
         self.draw();
@@ -85,9 +90,7 @@ fn links_open_every_kind_of_document() {
 #[test]
 fn pictures_inside_a_document_are_drawn() {
     let dir = project(&[("page.html", &page())]);
-    let document = docs::Closed::file(&dir.path().join("page.html"));
-    let document = document.open(None).expect("readable");
-    let mut reader = Reader::with(document, settings(), Some(Picker::halfblocks()));
+    let mut reader = Reader::with_pictures(&dir.path().join("page.html"));
     assert!(reader.shows(RED));
 }
 
@@ -96,8 +99,7 @@ fn a_picture_is_drawn_again_when_it_changes() {
     let dir = project(&[]);
     let path = dir.path().join("a.png");
     std::fs::write(&path, picture(RED)).expect("write");
-    let document = docs::Closed::file(&path).open(None).expect("readable");
-    let mut reader = Reader::with(document, settings(), Some(Picker::halfblocks()));
+    let mut reader = Reader::with_pictures(&path);
     assert!(reader.shows(RED));
 
     let green = [40, 200, 90];
@@ -232,4 +234,44 @@ fn web_pages_lead_to_other_pages_of_the_same_site() {
     let readme = reader("https://example.com/o/r/README.md");
     assert!(readme.app.remote_target("demo").is_none());
     assert!(readme.app.remote_target("src/main.rs").is_some());
+}
+
+#[test]
+fn pictures_in_a_table_are_next_to_each_other() {
+    let green = [20, 220, 90];
+    let dir = project(&[(
+        "a.md",
+        "| ![one](red.png) | [![two](green.png)](https://x.io) |\n|:-:|:-:|\n| left | right |\n\nend\n",
+    )]);
+    std::fs::write(dir.path().join("red.png"), picture(RED)).expect("write");
+    std::fs::write(dir.path().join("green.png"), picture(green)).expect("write");
+    let mut reader = Reader::with_pictures(&dir.path().join("a.md"));
+    assert!(reader.shows(RED) && reader.shows(green));
+
+    let buffer = reader.terminal.backend().buffer().clone();
+    let start_of = |[r, g, b]: [u8; 3]| {
+        let color = Color::Rgb(r, g, b);
+        let found = buffer.content.iter().position(|cell| cell.fg == color);
+        buffer.pos_of(found.expect("a picture"))
+    };
+    let (red, other) = (start_of(RED), start_of(green));
+    assert!(red.1 == other.1 && red.0 < other.0, "{red:?} {other:?}");
+    assert!(!reader.screen().contains("[one]"));
+    assert!(reader.screen().contains("left"));
+
+    reader.press("f");
+    let hints = reader.app.hints.as_ref().expect("hints");
+    assert_eq!(hints.marks.len(), 1, "one for the whole picture");
+}
+
+#[test]
+fn a_picture_in_a_table_that_is_not_there_leaves_its_name() {
+    let dir = project(&[(
+        "a.md",
+        "| ![one](gone.png) | text |\n|---|---|\n| a | b |\n",
+    )]);
+    let mut reader = Reader::with_pictures(&dir.path().join("a.md"));
+    reader.wait_until("the pictures", |reader| !reader.app.figures.busy());
+    reader.draw();
+    assert!(reader.screen().contains("[one]"), "{}", reader.screen());
 }

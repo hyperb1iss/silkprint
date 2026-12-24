@@ -8,7 +8,7 @@
 //! theme-independent, so a live theme switch only re-resolves styles instead of
 //! re-walking the source.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 
 use crate::render::anchors;
@@ -191,6 +191,51 @@ pub struct TableBlock {
     pub aligns: Vec<Align>,
     pub header: Vec<Vec<Span>>,
     pub rows: Vec<Vec<Vec<Span>>>,
+    /// Cells that open with a picture, by row and column. The header is row 0.
+    /// The text of such a cell stands in for the picture and has it all, for
+    /// where the picture can't be drawn.
+    pub pictures: BTreeMap<(usize, usize), Picture>,
+}
+
+/// A picture in a table.
+#[derive(Debug, Clone, Hash)]
+pub struct Picture {
+    pub src: String,
+    pub size: PictureSize,
+    pub link: Option<LinkId>,
+    /// What else the cell says, for below the picture.
+    pub caption: Vec<Span>,
+}
+
+impl Picture {
+    /// `None` when there is no picture, or a tiny one that belongs into its
+    /// line of text.
+    pub fn new(block: &Block, mut caption: Vec<Span>) -> Option<Self> {
+        trim_start(&mut caption);
+        match block {
+            Block::Center(inner) if inner.len() == 1 => Self::new(&inner[0], caption),
+            Block::Image { src, alt, size } if caption.is_empty() || !size.is_tiny() => {
+                Some(Self {
+                    src: src.clone(),
+                    size: *size,
+                    link: alt.link,
+                    caption,
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Drop the space and the line breaks that text begins with.
+fn trim_start(spans: &mut Vec<Span>) {
+    while let Some(first) = spans.first_mut() {
+        first.text = first.text.trim_start().to_string();
+        if !first.text.is_empty() {
+            break;
+        }
+        spans.remove(0);
+    }
 }
 
 /// A block-level element.

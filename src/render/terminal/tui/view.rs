@@ -15,7 +15,7 @@ use crate::render::pages::{Highlight, Paper, Rect as PageRect};
 use crate::render::terminal::ansi::{rgb_to_16, rgb_to_256};
 use crate::render::terminal::caps::ColorTier;
 use crate::render::terminal::layout::{display_width, sanitize};
-use crate::render::terminal::lines::{FigureSource, Line, Tag};
+use crate::render::terminal::lines::{FigureSource, Line};
 use crate::render::terminal::model::{AlertKind, LinkTarget, Rgb};
 use crate::render::terminal::palette::readable;
 
@@ -232,38 +232,37 @@ impl App {
             let Some(line) = tab.layout.lines.get(idx) else {
                 break;
             };
-            let Tag::Figure { id, row } = line.tag else {
-                continue;
-            };
-            let figure = &tab.layout.figures[id];
-            let slot = Slot {
-                key: tab.figure_keys[id],
-                cols: figure.cols,
-                rows: figure.rows,
-                page: self.skin.palette.page,
-                part: Part::Whole,
-            };
-            if matches!(figure.source, FigureSource::Heading { .. }) {
-                let top = idx - usize::from(row);
-                if self.reads_as_text(top..top + usize::from(figure.rows)) {
-                    continue;
-                }
-                if self.figures.untouched(slot) {
-                    unloaded.push((slot.key, figure.source.clone()));
-                }
-            }
-            if !screen.contains(&idx) {
-                upcoming.push(slot);
-            } else if placed.last().is_none_or(|(_, last, ..)| *last != id) {
-                self.figures.want(slot);
-                let left = small(line.indent()).min(page.width);
-                let area = Rect {
-                    x: page.x + left,
-                    y: page.y + small(idx - tab.scroll),
-                    width: page.width - left,
-                    ..page
+            for (id, row, left) in line.figures() {
+                let figure = &tab.layout.figures[id];
+                let slot = Slot {
+                    key: tab.figure_keys[id],
+                    cols: figure.cols,
+                    rows: figure.rows,
+                    page: self.skin.palette.page,
+                    part: Part::Whole,
                 };
-                placed.push((slot, id, area, row));
+                if matches!(figure.source, FigureSource::Heading { .. }) {
+                    let top = idx - usize::from(row);
+                    if self.reads_as_text(top..top + usize::from(figure.rows)) {
+                        continue;
+                    }
+                    if self.figures.untouched(slot) {
+                        unloaded.push((slot.key, figure.source.clone()));
+                    }
+                }
+                if !screen.contains(&idx) {
+                    upcoming.push(slot);
+                } else if !placed.iter().any(|(_, seen, ..)| *seen == id) {
+                    self.figures.want(slot);
+                    let left = small(left).min(page.width);
+                    let area = Rect {
+                        x: page.x + left,
+                        y: page.y + small(idx - tab.scroll),
+                        width: page.width - left,
+                        ..page
+                    };
+                    placed.push((slot, id, area, row));
+                }
             }
         }
         for slot in upcoming {

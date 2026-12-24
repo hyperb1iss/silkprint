@@ -52,6 +52,23 @@ impl PictureSize {
             .or_else(|| height.and_then(pixels).map(Self::Height))
             .unwrap_or_default()
     }
+
+    /// Whether it asks for more room than a badge would.
+    #[cfg(feature = "terminal")]
+    pub(crate) fn is_large(self) -> bool {
+        match self {
+            Self::Natural => false,
+            Self::Width(px) => px >= 64,
+            Self::Height(px) => px >= 48,
+            Self::Share(_) => true,
+        }
+    }
+
+    /// Whether it asks for no more room than an icon in a line of text.
+    #[cfg(feature = "terminal")]
+    pub(crate) fn is_tiny(self) -> bool {
+        self != Self::Natural && !self.is_large()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

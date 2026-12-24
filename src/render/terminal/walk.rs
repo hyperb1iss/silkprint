@@ -6,7 +6,7 @@
 //! two walkers are kept honest by parity fixtures rather than a shared trait;
 //! see the terminal-reader plan §2.1.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use comrak::nodes::{AstNode, ListType, NodeValue, TableAlignment};
 
@@ -21,7 +21,7 @@ use super::containers::Containers;
 use super::highlight::plain_block;
 use super::model::{
     AlertKind, Align, Block, DescriptionItem, ItemMarker, LinkTarget, ListBlock, ListItem, Mods,
-    OutlineItem, RenderedDoc, Role, Span,
+    OutlineItem, Picture, RenderedDoc, Role, Span,
 };
 
 /// Walk the AST into a `RenderedDoc`.
@@ -400,13 +400,19 @@ impl<'a> Walker<'a, '_> {
         let mut header = Vec::new();
         let mut rows = Vec::new();
 
-        for row in node.children() {
+        let mut pictures = BTreeMap::new();
+
+        for (y, row) in node.children().enumerate() {
             let is_header =
                 matches!(&row.data.borrow().value, NodeValue::TableRow(row) if row.header);
-            let cells: Vec<Vec<Span>> = row
-                .children()
-                .map(|cell| self.inline_children(cell))
-                .collect();
+            let mut cells: Vec<Vec<Span>> = Vec::new();
+            for (x, cell) in row.children().enumerate() {
+                let nodes: Vec<_> = cell.children().collect();
+                if let Some(picture) = self.picture_in_cell(trimmed(&nodes)) {
+                    pictures.insert((y, x), picture);
+                }
+                cells.push(self.inlines_of(&nodes));
+            }
             if is_header {
                 if cells.iter().any(|c| !spans_to_text(c).trim().is_empty()) {
                     header = cells;
@@ -420,7 +426,19 @@ impl<'a> Walker<'a, '_> {
             aligns,
             header,
             rows,
+            pictures,
         })
+    }
+
+    /// The picture that a table cell opens with.
+    fn picture_in_cell(&mut self, nodes: &[&'a AstNode<'a>]) -> Option<Picture> {
+        let end = [nodes.len(), 1]
+            .into_iter()
+            .find(|end| self.is_picture(nodes.get(..*end).unwrap_or_default()))?;
+        let mut blocks = Vec::new();
+        self.paragraph_part(&nodes[..end], &mut blocks);
+        let [block] = &blocks[..] else { return None };
+        Picture::new(block, self.inlines_of(&nodes[end..]))
     }
 
     fn description_list(&mut self, node: &'a AstNode<'a>) -> Block {
@@ -829,6 +847,7 @@ fn csv_table_block(rows: Vec<Vec<String>>) -> Block {
         aligns,
         header,
         rows,
+        pictures: BTreeMap::new(),
     })
 }
 

@@ -68,11 +68,21 @@ pub enum Tag {
     Code { id: usize },
 }
 
+/// Row `row` of `LaidOut::figures[id]`, drawn from cell `col` of the line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Beside {
+    pub col: usize,
+    pub id: usize,
+    pub row: u16,
+}
+
 /// One terminal line.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Line {
     pub runs: Vec<Run>,
     pub tag: Tag,
+    /// Pictures next to each other, as in the row of a table.
+    pub beside: Vec<Beside>,
     /// Set when the line continues the previous one because it wrapped: the
     /// text the break replaced, so search and copy can rejoin the original.
     pub glue: Option<&'static str>,
@@ -90,6 +100,16 @@ impl Line {
             .take_while(|run| run.decor && run.link.is_none())
             .map(Run::width)
             .sum()
+    }
+
+    /// The pictures on this line: which one, its row, and the cell it starts at.
+    pub fn figures(&self) -> impl Iterator<Item = (usize, u16, usize)> + '_ {
+        let alone = match self.tag {
+            Tag::Figure { id, row } => Some((id, row, self.indent())),
+            _ => None,
+        };
+        let beside = self.beside.iter().map(|it| (it.id, it.row, it.col));
+        alone.into_iter().chain(beside)
     }
 
     pub fn of(runs: Vec<Run>) -> Self {
@@ -117,7 +137,37 @@ impl Line {
             .collect()
     }
 
+    /// Make blank `cells` of the line lead somewhere.
+    pub fn link_cells(&mut self, cells: &Range<usize>, link: LinkId) {
+        let mut col = 0;
+        for run in std::mem::take(&mut self.runs) {
+            let inside = |at: usize| at.saturating_sub(col).min(run.width());
+            let (start, end) = (inside(cells.start), inside(cells.end));
+            col += run.width();
+            if start == end || !run.text.bytes().all(|byte| byte == b' ') {
+                self.runs.push(run);
+                continue;
+            }
+            for (range, link) in [
+                (0..start, run.link),
+                (start..end, Some(link)),
+                (end..run.text.len(), run.link),
+            ] {
+                if !range.is_empty() {
+                    self.runs.push(Run {
+                        text: run.text[range].to_string(),
+                        link,
+                        ..run.clone()
+                    });
+                }
+            }
+        }
+    }
+
     pub fn prepend(&mut self, run: Run) {
+        for picture in &mut self.beside {
+            picture.col += run.width();
+        }
         self.runs.insert(0, run);
     }
 

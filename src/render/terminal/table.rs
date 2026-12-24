@@ -4,10 +4,12 @@
 //! instead of a cage of borders. Without usable fills they fall back to full
 //! box drawing so rows stay separable.
 
+use std::collections::BTreeMap;
+
 use super::caps::GlyphTier;
 use super::compose::{Composer, fg};
 use super::layout::{display_width, spans_width, wrap};
-use super::lines::{Line, Run};
+use super::lines::{Beside, FigureSource, Line, Run};
 use super::model::{Align, Role, Span, TableBlock};
 use super::palette::mix;
 use super::style::Style;
@@ -22,10 +24,13 @@ type Cell = Vec<Span>;
 
 /// Lay a table out in `width`. An open one always fills it, so that all blocks
 /// of a document end at the same edge.
-pub(super) fn render(c: &Composer, table: &TableBlock, width: usize) -> Vec<Line> {
+pub(super) fn render(c: &mut Composer, table: &TableBlock, width: usize) -> Vec<Line> {
     let mut cols = column_widths(table, cell_width);
     if cols.is_empty() {
         return Vec::new();
+    }
+    if let Some(lines) = gallery(c, table, width) {
+        return lines;
     }
     shrink_to_fit(&mut cols, width);
 
@@ -102,6 +107,148 @@ fn open_table(c: &Composer, table: &TableBlock, cols: &[usize], width: usize) ->
     }
     out.push(rule(c.glyphs().rule(), p.faint));
     out
+}
+
+/// Figures by the cell they are in.
+type Drawn = BTreeMap<(usize, usize), usize>;
+
+/// A table with pictures in it, next to each other like on a web page. `None`
+/// when there are none, or none that can be drawn yet.
+fn gallery(c: &mut Composer, table: &TableBlock, width: usize) -> Option<Vec<Line>> {
+    let ncols = column_widths(table, |_| 0).len();
+    // Three cells between two columns, and none at the edges.
+    let room = width.saturating_sub((ncols - 1) * 3);
+    let share = (room / ncols).max(MIN_COL);
+    let mut drawn = Drawn::new();
+    for (&at, picture) in &table.pictures {
+        let source = FigureSource::Image {
+            src: picture.src.clone(),
+            size: picture.size,
+        };
+        if let Some(id) = c.reserve(source, share) {
+            drawn.insert(at, id);
+        }
+    }
+    if drawn.is_empty() {
+        return None;
+    }
+
+    // A picture takes the place of its name, as many empty lines as it's high.
+    let mut under = TableBlock {
+        header: header_cells(table),
+        ..table.clone()
+    };
+    for (&(y, x), id) in &drawn {
+        let row = match y {
+            0 => Some(&mut under.header),
+            _ => under.rows.get_mut(y - 1),
+        };
+        if let Some(cell) = row.and_then(|row| row.get_mut(x)) {
+            *cell = vec![Span::body("\n".repeat(c.cells_of(*id).1))];
+            cell.extend(table.pictures[&(y, x)].caption.iter().cloned());
+        }
+    }
+    let cols = gallery_columns(c, &under, &drawn, room, share);
+
+    let p = *c.palette();
+    let mut out = Vec::new();
+    if !under.header.is_empty() {
+        out.extend(gallery_row(c, &under, 0, &cols, &drawn));
+        let rule = c.glyphs().heavy_rule().repeat(width);
+        let color = mix(p.page, p.accent, 0.6);
+        out.push(Line::of(vec![Run::decor(rule, fg(color))]));
+    }
+    for y in 1..=under.rows.len() {
+        if y > 1 && drawn.range((y, 0)..(y + 1, 0)).next().is_some() {
+            out.push(Line::blank());
+        }
+        out.extend(gallery_row(c, &under, y, &cols, &drawn));
+    }
+    Some(out)
+}
+
+/// Pictures get what they need, and the other columns share the rest. With
+/// pictures in all of them, columns are equal and reach both edges.
+fn gallery_columns(
+    c: &Composer,
+    under: &TableBlock,
+    drawn: &Drawn,
+    room: usize,
+    share: usize,
+) -> Vec<usize> {
+    let mut cols = column_widths(under, cell_width);
+    let widest_picture = |x: usize| {
+        let pictures = drawn.iter().filter(|((_, column), _)| *column == x);
+        pictures.map(|(_, id)| c.cells_of(*id).0).max()
+    };
+    let pictures: Vec<Option<usize>> = (0..cols.len()).map(widest_picture).collect();
+    if pictures.iter().all(Option::is_some) {
+        let left_over = room.saturating_sub(share * cols.len());
+        return (0..cols.len())
+            .map(|x| share + usize::from(x < left_over))
+            .collect();
+    }
+
+    let mut texts = Vec::new();
+    let mut taken = 0;
+    for (col, picture) in cols.iter_mut().zip(pictures) {
+        match picture {
+            Some(picture) => {
+                *col = picture.max((*col).min(share));
+                taken += *col;
+            }
+            None => texts.push(col),
+        }
+    }
+    narrow(&mut texts, room.saturating_sub(taken));
+    cols
+}
+
+/// Row `y` of a gallery: pictures, and the text below or beside them.
+fn gallery_row(
+    c: &Composer,
+    under: &TableBlock,
+    y: usize,
+    cols: &[usize],
+    drawn: &Drawn,
+) -> Vec<Line> {
+    let cells = match y {
+        0 => &under.header,
+        _ => &under.rows[y - 1],
+    };
+    let gap = Run::decor(" ", Style::default());
+    let mut lines = row_lines(c, cells, cols, &under.aligns, &gap);
+    for line in &mut lines {
+        // A picture needs no space around it to stand out from the page.
+        for edge in [0, line.runs.len() - 1] {
+            line.runs[edge].text.pop();
+        }
+    }
+    let mut left = 0;
+    for (x, col) in cols.iter().enumerate() {
+        if let Some(&id) = drawn.get(&(y, x)) {
+            let (wide, high) = c.cells_of(id);
+            let start = left
+                + match under.aligns.get(x) {
+                    Some(Align::Center) => col.saturating_sub(wide) / 2,
+                    Some(Align::Right) => col.saturating_sub(wide),
+                    _ => 0,
+                };
+            let link = under.pictures.get(&(y, x)).and_then(|it| it.link);
+            for (row, line) in (0..).zip(lines.iter_mut().take(high)) {
+                line.beside.push(Beside {
+                    col: start,
+                    id,
+                    row,
+                });
+                if let Some(link) = link {
+                    line.link_cells(&(start..start + wide), link);
+                }
+            }
+        }
+        left += col + 3;
+    }
+    lines
 }
 
 fn boxed_table(c: &Composer, table: &TableBlock, cols: &[usize]) -> Vec<Line> {
@@ -274,6 +421,7 @@ mod tests {
             header: Vec::new(),
             rows: vec![cells.iter().map(|text| vec![Span::body(*text)]).collect()],
             aligns: vec![Align::None; cells.len()],
+            pictures: BTreeMap::new(),
         };
         let prose = "a long sentence that can wrap wherever it likes ".repeat(4);
         assert!(wraps_well(&table(&["Name", &prose]), 60));
