@@ -79,6 +79,8 @@ const MEASURES: [usize; 4] = [72, DEFAULT_MEASURE, 120, usize::MAX];
 /// How long a page jump takes to settle. Long enough to see which way the text
 /// went, short enough to never wait for.
 const GLIDE: Duration = Duration::from_millis(110);
+/// How long events may keep the page from being drawn.
+const FRAME: Duration = Duration::from_millis(16);
 const TOAST: Duration = Duration::from_secs(4);
 /// How long opening a document waits for its images before showing it anyway.
 const FIGURE_PATIENCE: Duration = Duration::from_millis(120);
@@ -570,6 +572,7 @@ impl App {
     fn run_loop(&mut self, terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
         let keyboard = Keyboard::open();
         let mut stale = true;
+        let mut has_more = false;
         while !self.quit && !self.signals.as_ref().is_some_and(Signals::stop) {
             stale |= self.tick(Instant::now());
             if std::mem::take(&mut self.repaint) {
@@ -584,8 +587,13 @@ impl App {
                 stale = false;
             }
             // Take every waiting event before drawing again, so a fast wheel
-            // never builds a backlog of frames.
+            // never builds a backlog of frames. One that doesn't pause still has
+            // to move the page.
             let mut wait = self.patience(Instant::now());
+            if std::mem::take(&mut has_more) {
+                wait = Duration::ZERO;
+            }
+            let mut due = None;
             while !self.quit {
                 if !keyboard.wait(wait) {
                     return Ok(());
@@ -595,6 +603,11 @@ impl App {
                 }
                 stale |= self.on_event(&event::read()?);
                 wait = Duration::ZERO;
+                let now = Instant::now();
+                if now > *due.get_or_insert(now + FRAME) {
+                    has_more = true;
+                    break;
+                }
             }
         }
         Ok(())
