@@ -205,6 +205,9 @@ for [the others](../themes).
 
 The built-in themes set all of it, so any of them shows the names of the keys.
 [Silk Light](../themes/signature/silk-light.toml) has them in a good order.
+A few of those keys don't do anything in PDFs yet: columns, line numbers and
+language labels of code, the line below a table's header, indented first lines,
+and the weights in `[fonts]`.
 
 ### Fonts
 
