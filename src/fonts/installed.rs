@@ -8,6 +8,8 @@ use std::sync::LazyLock;
 use fontdb::{Database, FaceInfo, ID, Source, Stretch, Style};
 use unicode_script::{Script, UnicodeScript};
 
+use crate::render::typst::is_in_formulas;
+
 /// Looking through every font takes a moment, and few documents need it.
 static INSTALLED: LazyLock<Database> = LazyLock::new(|| {
     let mut fonts = Database::new();
@@ -125,7 +127,11 @@ fn families_with(letters: &BTreeSet<char>) -> Vec<Family<'static>> {
             let regular = closest(&faces, 400)?;
             let letters = INSTALLED.with_face_data(regular.id, |data, index| {
                 let face = ttf_parser::Face::parse(data, index).ok()?;
-                let has = |letter: &char| face.glyph_index(*letter).is_some();
+                let is_for_formulas = face.tables().math.is_some();
+                let has = |letter: &char| {
+                    face.glyph_index(*letter).is_some()
+                        && (!is_for_formulas || is_in_formulas(*letter))
+                };
                 Some(letters.iter().copied().filter(has).collect::<BTreeSet<_>>())
             })??;
             (!letters.is_empty()).then_some(Family {

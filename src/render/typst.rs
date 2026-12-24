@@ -5,20 +5,23 @@
 //! without depending on a third-party wrapper.
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use typst::diag::{FileError, FileResult, SourceDiagnostic};
 use typst::foundations::{Bytes, Datetime, Duration};
+use typst::layout::{Frame, FrameItem};
 use typst::syntax::{FileId, Source, VirtualPath};
-use typst::text::{Font, FontBook, is_default_ignorable};
+use typst::text::{Coverage, Font, FontBook, FontFlags, FontInfo, is_default_ignorable};
 use typst::utils::LazyHash;
 use typst::{Library, LibraryExt, World};
 use typst_layout::PagedDocument;
+use unicode_script::{Script, UnicodeScript};
 
 use crate::PdfOutput;
 use crate::error::SilkprintError;
 use crate::theme::ResolvedTheme;
+use crate::warnings::{SilkprintWarning, WarningCollector};
 
 use super::panics::contain;
 
@@ -52,8 +55,9 @@ impl Fonts {
     }
 
     fn from_fonts(fonts: Vec<Font>) -> Self {
+        let infos = fonts.iter().map(|font| info_among(font.info(), &fonts));
         Self(Arc::new(FontSet {
-            book: LazyHash::new(FontBook::from_fonts(&fonts)),
+            book: LazyHash::new(FontBook::from_infos(infos)),
             fonts,
         }))
     }
@@ -80,7 +84,9 @@ impl Fonts {
         texts: impl IntoIterator<Item = &'a str>,
         language: Option<&str>,
     ) -> Self {
-        let letters = self.missing_letters(texts);
+        let letters = self.letters_without(texts, |info, letter| {
+            !info.flags.contains(FontFlags::MATH) || is_in_formulas(letter)
+        });
         if letters.is_empty() {
             return self.clone();
         }
@@ -99,21 +105,31 @@ impl Fonts {
         }
     }
 
-    /// What would be an empty box in these fonts.
+    /// The letters of `texts` that no font has.
     pub(crate) fn missing_letters<'a>(
         &self,
         texts: impl IntoIterator<Item = &'a str>,
     ) -> BTreeSet<char> {
+        self.letters_without(texts, |_, _| true)
+    }
+
+    /// The letters of `texts` that no font has, of those that `counts` for the
+    /// letter.
+    fn letters_without<'a>(
+        &self,
+        texts: impl IntoIterator<Item = &'a str>,
+        counts: impl Fn(&FontInfo, char) -> bool,
+    ) -> BTreeSet<char> {
         let mut letters: BTreeSet<char> = texts
             .into_iter()
             .flat_map(str::chars)
-            .filter(|c| {
-                !c.is_ascii() && !c.is_whitespace() && !c.is_control() && !is_default_ignorable(*c)
-            })
+            .filter(|letter| !letter.is_ascii() && is_drawn(*letter))
             .collect();
         letters.retain(|letter| {
-            let has = |font: &Font| font.info().coverage.contains(u32::from(*letter));
-            !self.0.fonts.iter().any(has)
+            let has = |info: &FontInfo| {
+                info.coverage.contains(u32::from(*letter)) && counts(info, *letter)
+            };
+            !self.0.fonts.iter().map(Font::info).any(has)
         });
         letters
     }
@@ -122,6 +138,65 @@ impl Fonts {
     /// not registered its fonts yet.
     pub(crate) fn is_empty(&self) -> bool {
         self.0.fonts.is_empty()
+    }
+}
+
+/// What Typst should know of a font in this company.
+///
+/// It may take any font that has a letter. Those for formulas have some of
+/// Arabic and Hindi as symbols, which don't join into words, so they leave
+/// them to the others.
+fn info_among(info: &FontInfo, fonts: &[Font]) -> FontInfo {
+    let mut info = info.clone();
+    if info.flags.contains(FontFlags::MATH) {
+        let others = fonts.iter().map(Font::info);
+        let others: Vec<_> = others
+            .filter(|other| !other.flags.contains(FontFlags::MATH))
+            .collect();
+        let keeps = |letter: &u32| {
+            char::from_u32(*letter).is_none_or(is_in_formulas)
+                || !others.iter().any(|other| other.coverage.contains(*letter))
+        };
+        info.coverage = Coverage::from_vec(info.coverage.iter().filter(keeps).collect());
+    }
+    info
+}
+
+/// Whether fonts for formulas have this letter for formulas.
+pub(crate) fn is_in_formulas(letter: char) -> bool {
+    matches!(
+        letter.script(),
+        Script::Common | Script::Inherited | Script::Latin | Script::Greek | Script::Unknown
+    )
+}
+
+fn is_drawn(letter: char) -> bool {
+    !letter.is_whitespace() && !letter.is_control() && !is_default_ignorable(letter)
+}
+
+/// The SVG files among those of a document.
+pub(crate) fn drawings<'a>(
+    files: impl IntoIterator<Item = &'a HashMap<String, Vec<u8>>>,
+) -> impl Iterator<Item = &'a str> {
+    files
+        .into_iter()
+        .flatten()
+        .filter(|(path, _)| Path::new(path).extension().is_some_and(|ext| ext == "svg"))
+        .filter_map(|(_, data)| std::str::from_utf8(data).ok())
+}
+
+/// The letters that came out as boxes on a page.
+fn boxes(frame: &Frame, out: &mut BTreeSet<char>) {
+    for (_, item) in frame.items() {
+        match item {
+            FrameItem::Group(group) => boxes(&group.frame, out),
+            FrameItem::Text(text) => {
+                let missing = text.glyphs.iter().filter(|glyph| glyph.id == 0);
+                let letters = missing.filter_map(|glyph| text.text.get(glyph.range()));
+                out.extend(letters.flat_map(str::chars).filter(|it| is_drawn(*it)));
+            }
+            _ => {}
+        }
     }
 }
 
@@ -389,7 +464,7 @@ fn load_font_data(font_dirs: &[PathBuf]) -> Vec<Vec<u8>> {
 /// Compile Typst source to PDF bytes.
 ///
 /// `mermaid_svgs` and `images` are the only files the source can refer to,
-/// apart from the theme's own.
+/// apart from the theme's own. Letters that no font has end up in `warnings`.
 #[allow(clippy::implicit_hasher)]
 pub fn compile_to_pdf(
     typst_source: &str,
@@ -397,9 +472,21 @@ pub fn compile_to_pdf(
     fonts: &Fonts,
     mermaid_svgs: &HashMap<String, Vec<u8>>,
     images: &HashMap<String, Vec<u8>>,
+    warnings: &mut WarningCollector,
 ) -> Result<PdfOutput, SilkprintError> {
     let world = document_world(typst_source, theme, fonts, mermaid_svgs, images)?;
     let document = compile_paged(&world)?;
+
+    let texts = drawings([images, mermaid_svgs])
+        .flat_map(|svg| svg.split('<').filter_map(|part| part.split_once('>')))
+        .map(|(_, text)| text);
+    let mut missing = fonts.missing_letters(texts);
+    for page in document.pages() {
+        boxes(&page.frame, &mut missing);
+    }
+    if let Some(warning) = SilkprintWarning::letters_without_font(&missing) {
+        warnings.push(warning);
+    }
 
     // Build PDF options — only set timestamp, everything else default.
     // Title/author come from #set document() in the Typst source, NOT PdfOptions.
@@ -493,5 +580,19 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn fonts_for_formulas_leave_words_to_the_others() {
+        let fonts = Fonts::load(&[]);
+        let for_formulas = |letter: char| {
+            let infos = (0..).map_while(|index| fonts.0.book.info(index));
+            let mut infos = infos.filter(|info| info.flags.contains(FontFlags::MATH));
+            infos.any(|info| info.coverage.contains(u32::from(letter)))
+        };
+        assert!("x\u{3b1}\u{2211}\u{1d44e}".chars().all(for_formulas));
+        // Cyrillic is in the fonts for text as well, and Hindi isn't.
+        assert!(!for_formulas('\u{436}'));
+        assert!(for_formulas('\u{915}'));
     }
 }

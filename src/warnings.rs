@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 
 /// Non-fatal warnings collected during rendering.
@@ -67,6 +67,18 @@ pub enum SilkprintWarning {
         target: String,
         message: String,
     },
+}
+
+impl SilkprintWarning {
+    pub(crate) fn letters_without_font(missing: &BTreeSet<char>) -> Option<Self> {
+        const SHOWN: usize = 12;
+        let mut letters: Vec<String> = missing.iter().take(SHOWN).map(char::to_string).collect();
+        if missing.len() > SHOWN {
+            letters.push(format!("and {} more", missing.len() - SHOWN));
+        }
+        let letters = letters.join(" ");
+        (!missing.is_empty()).then_some(Self::LettersWithoutFont { letters })
+    }
 }
 
 impl fmt::Display for SilkprintWarning {

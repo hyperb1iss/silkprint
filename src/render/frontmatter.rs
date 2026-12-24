@@ -44,7 +44,10 @@ impl Language {
             .next()
             .filter(|code| matches!(code.len(), 2 | 3) && is_word(code))?;
         // There can be a script in between, as in `zh-Hant-TW`.
-        let region = parts.find(|part| part.len() == 2 && is_word(part));
+        let region = parts.clone().find(|part| part.len() == 2 && is_word(part));
+        // Typst has no names for scripts, only for countries that use them.
+        let is_traditional = parts.any(|part| part.eq_ignore_ascii_case("hant"));
+        let region = region.or(is_traditional.then_some("tw"));
         Some(Self {
             code: code.to_ascii_lowercase(),
             region: region.map(str::to_ascii_uppercase),
@@ -313,6 +316,11 @@ mod tests {
         };
         assert_eq!(language("de"), Some(("de".into(), None)));
         assert_eq!(language("en-US"), Some(("en".into(), Some("US".into()))));
+        assert_eq!(language("zh-Hant"), Some(("zh".into(), Some("TW".into()))));
+        assert_eq!(
+            language("zh-Hant-HK"),
+            Some(("zh".into(), Some("HK".into())))
+        );
         assert_eq!(
             language("zh_Hant_tw"),
             Some(("zh".into(), Some("TW".into())))

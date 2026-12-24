@@ -74,14 +74,13 @@ pub fn render_pipeline(
         markdown::emit_typst(root, theme, &prepared_images, &fonts, warnings);
 
     // 4. Combine preamble + content
-    let direction = typefaces::direction(body, front_matter);
+    let direction = typefaces::direction(root, front_matter);
     let typst_source = format!("{direction}{preamble}\n\n{content}");
     let fonts = typefaces::of_document(
         &typst_source,
         front_matter,
         &fonts,
-        &[&mermaid_svgs, prepared_images.embedded()],
-        warnings,
+        [&mermaid_svgs, prepared_images.embedded()],
     );
 
     // 5. Compile to PDF
@@ -91,6 +90,7 @@ pub fn render_pipeline(
         &fonts,
         &mermaid_svgs,
         prepared_images.embedded(),
+        warnings,
     )
 }
 
@@ -139,7 +139,7 @@ pub fn render_to_typst_source(
     let preamble = preamble::generate(theme, front_matter, options);
     let (content, _mermaid_svgs) =
         markdown::emit_typst(root, theme, &prepared_images, &fonts, warnings);
-    let direction = typefaces::direction(body, front_matter);
+    let direction = typefaces::direction(root, front_matter);
     Ok(format!("{direction}{preamble}\n\n{content}"))
 }
 

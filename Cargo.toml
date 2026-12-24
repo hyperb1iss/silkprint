@@ -122,6 +122,7 @@ typst = "0.15.1"
 typst-layout = "0.15.1"
 typst-pdf = "0.15.1"
 typst-svg = { version = "0.15.1", optional = true }
+unicode-script = "0.5"
 scraper = { version = "0.29.0", default-features = false }
 ego-tree = "0.11.1"
 url = "2.5.8"
@@ -181,7 +182,6 @@ silkprint-emoji = { path = "fonts/emoji", version = "0.1.0" }
 # The fonts of the computer, in the versions that typst uses.
 fontdb = "0.23"
 ttf-parser = "0.25"
-unicode-script = "0.5"
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 ureq = "3.6.0"
 
