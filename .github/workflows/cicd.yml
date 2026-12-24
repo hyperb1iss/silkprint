@@ -62,6 +62,27 @@ jobs:
       pull-requests: read
     secrets: inherit
 
+  # ── macOS ─────────────────────────────────────────────────────
+  # Its terminals have their own ways, which no test on Linux finds.
+  macos:
+    name: macOS
+    needs: changes
+    if: >-
+      startsWith(github.ref, 'refs/tags/') ||
+      needs.changes.outputs.rust == 'true' ||
+      needs.changes.outputs.ci == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: just test --no-fail-fast
+
   # ── WASM Build ────────────────────────────────────────────────
   wasm:
     name: WASM
@@ -199,7 +220,7 @@ jobs:
           retention-days: 7
 
   release:
-    needs: [packages, notes]
+    needs: [macos, packages, notes]
     uses: hyperb1iss/shared-workflows/.github/workflows/github-release.yml@main
     with:
       attach-artifacts: true
