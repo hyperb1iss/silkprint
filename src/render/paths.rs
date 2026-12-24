@@ -100,15 +100,17 @@ mod tests {
     #[test]
     fn without_a_repository_the_directory_is_the_limit() {
         let home = tempfile::tempdir().expect("tempdir");
-        let docs = home.path().join("notes/docs");
+        let home = &home.path().canonicalize().expect("real path");
+        let docs = home.join("notes/docs");
         std::fs::create_dir_all(&docs).expect("mkdir");
-        assert_eq!(project_root(&docs, Some(home.path())), docs);
+        assert_eq!(project_root(&docs, Some(home)), docs);
     }
 
     #[test]
     fn a_repository_at_home_does_not_open_up_everything() {
         let home = tempfile::tempdir().expect("tempdir");
-        let home = home.path();
+        // On macOS, this is behind a symlink.
+        let home = &home.path().canonicalize().expect("real path");
         let docs = home.join("dev/project/docs");
         std::fs::create_dir_all(&docs).expect("mkdir");
         std::fs::create_dir(home.join(".git")).expect("mkdir");
