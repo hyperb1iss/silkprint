@@ -320,7 +320,3 @@ lto = false
 codegen-units = 16
 incremental = true
 strip = false
-
-[profile.release.package.silkprint-wasm]
-opt-level = "s"
-codegen-units = 1
