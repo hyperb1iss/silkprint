@@ -4,8 +4,10 @@ use std::io;
 use std::path::PathBuf;
 
 use clap::Parser;
+use miette::IntoDiagnostic;
 
 mod cli_ui;
+mod completions;
 mod pdf_mode;
 #[cfg(feature = "terminal")]
 mod reader_mode;
@@ -62,6 +64,14 @@ fn main() -> miette::Result<()> {
         #[cfg(feature = "terminal")]
         Some(silkprint::cli::Command::Read { .. }) => {
             return reader_mode::run_reader(&cli, cli.effective_input());
+        }
+        Some(silkprint::cli::Command::Completions { shell }) => {
+            print!("{}", completions::script(*shell));
+            return Ok(());
+        }
+        Some(silkprint::cli::Command::Man) => {
+            print!("{}", completions::man_page().into_diagnostic()?);
+            return Ok(());
         }
         None => {}
     }

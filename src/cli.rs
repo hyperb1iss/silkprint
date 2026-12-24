@@ -35,12 +35,14 @@ pub struct Cli {
     /// subcommand make a PDF of it instead.
     pub input: Option<PathBuf>,
 
-    /// Theme name or path to .toml file.
+    /// Theme name or path to .toml file [default: silkcircuit-dawn for PDFs, and
+    /// silk-light or silk-dark in the terminal, to match its background]
     #[arg(
         short,
         long,
         global = true,
         default_value = "silkcircuit-dawn",
+        hide_default_value = true,
         value_name = "NAME"
     )]
     pub theme: String,
@@ -157,6 +159,13 @@ pub enum Command {
         /// Path to the document to read.
         input: Option<PathBuf>,
     },
+
+    /// Print completions for a shell, for `silkprint` and `sp`.
+    Completions { shell: clap_complete::Shell },
+
+    /// Print the manual page.
+    #[command(hide = true)]
+    Man,
 }
 
 impl Cli {
@@ -227,7 +236,7 @@ impl Cli {
             Some(Command::Pdf { input }) => input.clone(),
             #[cfg(feature = "terminal")]
             Some(Command::Read { input }) => input.clone(),
-            None => None,
+            Some(Command::Completions { .. } | Command::Man) | None => None,
         };
         from_command.or_else(|| self.input.clone())
     }

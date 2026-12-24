@@ -430,3 +430,27 @@ fn test_names_can_be_any_bytes() {
     let made = std::ffi::OsStr::from_bytes(b"caf\xe9.pdf");
     assert!(dir.path().join(made).is_file());
 }
+
+#[test]
+fn completions_know_both_names() {
+    for (shell, short_name) in [
+        ("bash", " silkprint sp\n"),
+        ("zsh", "#compdef silkprint sp\n"),
+        ("fish", "complete -c sp --wraps silkprint\n"),
+    ] {
+        silkprint()
+            .args(["completions", shell])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(short_name).and(predicate::str::contains("theme")));
+    }
+}
+
+#[test]
+fn the_manual_page_lists_the_options() {
+    silkprint()
+        .arg("man")
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with(".ie").and(predicate::str::contains("\\-\\-theme")));
+}
