@@ -70,7 +70,8 @@ it shows the pages that `-o` would write, and they follow as you edit.
 Click a link, or press `f` and the letter that appears next to it. Links to
 headings, pages, and other documents open right here, and `b` and `F` go back
 and forward. Links to websites open in your browser, unless you're already
-reading a page from that site.
+reading a page from that site. Over SSH, the browser would open on the
+other computer, so a click copies the link instead.
 
 Point at a footnote, or at a reference in a PDF, to see what it says without
 going there.

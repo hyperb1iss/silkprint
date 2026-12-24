@@ -126,6 +126,19 @@ impl Capabilities {
     }
 }
 
+/// Whether a browser started here would show up in front of whoever is reading.
+/// Over SSH it's on the wrong computer, unless windows are forwarded or
+/// `BROWSER` knows better, as in the terminal of an editor.
+pub fn shows_windows() -> bool {
+    windows_show(|name| env::var_os(name).is_some_and(|value| !value.is_empty()))
+}
+
+fn windows_show(is_set: impl Fn(&str) -> bool) -> bool {
+    let shown = ["DISPLAY", "WAYLAND_DISPLAY", "BROWSER"];
+    let away = ["SSH_CONNECTION", "SSH_TTY"];
+    shown.into_iter().any(&is_set) || !away.into_iter().any(&is_set)
+}
+
 /// Query the terminal background and classify it as light or dark.
 pub fn detect_background_tone() -> Option<BackgroundTone> {
     query_osc11_background().or_else(detect_colorfgbg_background)
@@ -348,6 +361,16 @@ mod tests {
         assert_eq!(GlyphTier::parse("UNICODE"), Some(GlyphTier::Unicode));
         assert_eq!(GlyphTier::parse("ascii"), Some(GlyphTier::Ascii));
         assert_eq!(GlyphTier::parse("bogus"), None);
+    }
+
+    #[test]
+    fn browsers_show_up_here_unless_the_reader_is_far_away() {
+        let with = |set: &[&str]| windows_show(|name| set.contains(&name));
+        assert!(with(&[]));
+        assert!(with(&["DISPLAY"]));
+        assert!(!with(&["SSH_CONNECTION", "SSH_TTY"]));
+        assert!(with(&["SSH_CONNECTION", "DISPLAY"]), "forwarded windows");
+        assert!(with(&["SSH_CONNECTION", "BROWSER"]), "an editor's terminal");
     }
 
     #[test]

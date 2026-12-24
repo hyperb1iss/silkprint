@@ -1,6 +1,7 @@
 //! The reader driven the way a person drives it: keys and mouse in, screen
 //! out.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::mpsc::channel;
@@ -688,6 +689,24 @@ fn long_names_and_titles_stay_in_the_column() {
             assert!(said == 2 || body.starts_with("```"), "{body}: {text:?}");
         }
     }
+}
+
+/// A browser would open in front of nobody, and saying that it did is worse.
+#[test]
+fn links_are_copied_where_no_browser_would_be_seen() {
+    thread_local!(static COPIED: RefCell<String> = const { RefCell::new(String::new()) });
+    let mut reader = Reader::body("[site](<https://example.com/a&#10;rm b>)\n");
+    reader.app.shows_windows = false;
+    reader.app.clipboard = |text| {
+        COPIED.set(text.to_string());
+        Ok(())
+    };
+    let link = reader.find("site");
+    reader.click(link);
+    let copied = COPIED.take();
+    assert!(copied.starts_with("https://example.com/a"), "{copied:?}");
+    assert!(!copied.contains('\n'), "{copied:?}");
+    assert!(reader.screen().contains("copied the link"));
 }
 
 #[test]

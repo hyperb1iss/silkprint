@@ -461,6 +461,8 @@ struct App {
     clicks: Clicks,
     /// Puts text on the system clipboard.
     clipboard: fn(&str) -> io::Result<()>,
+    /// Whether what a link opens can be seen from here.
+    shows_windows: bool,
     toast: Option<Toast>,
     glide: Option<Glide>,
 
@@ -539,6 +541,7 @@ impl App {
             drag: None,
             clicks: Clicks::default(),
             clipboard: text::copy_osc52,
+            shows_windows: caps::shows_windows(),
             toast: None,
             glide: None,
             bookmarks: bookmarks_from_config(&settings.user.bookmarks),

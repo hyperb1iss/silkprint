@@ -251,7 +251,7 @@ impl App {
         });
     }
 
-    fn copy(&mut self, text: &str, what: &str) {
+    pub(super) fn copy(&mut self, text: &str, what: &str) {
         match (self.clipboard)(text) {
             Ok(()) => self.say(format!("copied {what}")),
             Err(_) => self.complain("the terminal refused the clipboard"),

@@ -542,6 +542,18 @@ impl App {
     fn open_externally(&mut self, url: &str) {
         let label = truncate_plain(&sanitize(url), 60);
         match open_target(url, self.tab().base_dir.as_deref()) {
+            Ok(target) if !self.shows_windows => {
+                // Whatever it gets pasted into must not take it for more lines.
+                let target: String = target
+                    .to_string_lossy()
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .collect();
+                self.copy(
+                    &target,
+                    "the link, since a browser would open on the other end of SSH",
+                );
+            }
             Ok(target) => match open::that_detached(&target) {
                 Ok(()) => self.say(format!("opened {label}")),
                 Err(_) => self.complain(format!("nothing here opens {label}")),
