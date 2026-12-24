@@ -256,16 +256,12 @@ struct Cut {
 fn paragraphs<'a>(lines: &'a [&'a Line]) -> impl Iterator<Item = &'a [&'a Line]> {
     lines.chunk_by(|a, b| {
         let is_verbatim = |line: &Line| line.mono || line.tabular;
-        if a.join != Join::Break {
-            true
-        } else if is_verbatim(a) || is_verbatim(b) {
-            a.mono == b.mono
+        a.join != Join::Break
+            || (is_verbatim(a) || is_verbatim(b))
+                && a.mono == b.mono
                 && a.tabular == b.tabular
                 && a.region == b.region
                 && b.base - a.base < a.size.max(b.size) * 3.5
-        } else {
-            false
-        }
     })
 }
 
