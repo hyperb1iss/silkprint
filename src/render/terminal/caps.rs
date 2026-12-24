@@ -207,7 +207,7 @@ fn detect_glyphs_from_env() -> Option<GlyphTier> {
 fn query_osc11_background() -> Option<BackgroundTone> {
     use nix::poll::{PollFd, PollFlags, poll};
 
-    let mut tty = super::tty::open().ok()?;
+    let mut tty = super::tty::open()?;
     let _raw_mode = RawMode::enable()?;
     tty.write_all(b"\x1b]11;?\x07").ok()?;
     tty.flush().ok()?;

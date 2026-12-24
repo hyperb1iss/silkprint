@@ -4,7 +4,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal as _};
 #[cfg(unix)]
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(unix)]
 use std::sync::{Arc, OnceLock};
@@ -92,19 +92,33 @@ impl Drop for Signals {
     }
 }
 
-/// The terminal, whatever is piped in and out. macOS can't wait for something to
-/// read from `/dev/tty`: it says at once that there is an error. Under its own
-/// name, it's a terminal like any other. After `su`, that one can be closed to us.
+/// The terminal, whatever is piped in and out, if one can wait for what it says.
+/// On macOS, that isn't so for `/dev/tty`, only for the same terminal under its
+/// own name. After `su`, that one can be closed to us.
 #[cfg(unix)]
-pub(super) fn open() -> io::Result<File> {
+pub(super) fn open() -> Option<File> {
     use nix::unistd::ttyname;
-    let open = |path: &Path| OpenOptions::new().read(true).write(true).open(path);
-    ttyname(io::stdin())
-        .or_else(|_| ttyname(io::stdout()))
-        .or_else(|_| ttyname(io::stderr()))
-        .map_err(io::Error::from)
-        .and_then(|name| open(&name))
-        .or_else(|_| open(Path::new("/dev/tty")))
+    [
+        ttyname(io::stdin()),
+        ttyname(io::stdout()),
+        ttyname(io::stderr()),
+    ]
+    .into_iter()
+    .flatten()
+    .chain([PathBuf::from("/dev/tty")])
+    .filter_map(|name| OpenOptions::new().read(true).write(true).open(name).ok())
+    .find(can_wait)
+}
+
+#[cfg(unix)]
+fn can_wait(tty: &File) -> bool {
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+    use std::os::fd::AsFd as _;
+
+    let mut fds = [PollFd::new(tty.as_fd(), PollFlags::POLLIN)];
+    let is_asked = poll(&mut fds, PollTimeout::ZERO).is_ok();
+    let state = fds[0].revents().unwrap_or(PollFlags::empty());
+    is_asked && !state.contains(PollFlags::POLLNVAL)
 }
 
 /// How long to let crossterm look for a key. With `use-dev-tty`, it doesn't look
@@ -128,7 +142,7 @@ impl Keyboard {
                 if stdin.is_terminal() {
                     stdin.as_fd().try_clone_to_owned().map(Into::into).ok()
                 } else {
-                    open().ok()
+                    open()
                 }
             },
         }
