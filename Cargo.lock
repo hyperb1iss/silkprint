@@ -4534,7 +4534,7 @@ dependencies = [
 
 [[package]]
 name = "silkprint"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "ab_glyph",
  "assert_cmd",
@@ -4608,7 +4608,7 @@ version = "0.1.0"
 
 [[package]]
 name = "silkprint-wasm"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde-wasm-bindgen",
