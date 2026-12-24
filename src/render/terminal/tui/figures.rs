@@ -874,12 +874,16 @@ fn card(image: &DynamicImage, page: Rgb) -> Option<Rgb> {
         return None;
     }
     let every = pixel_count(image).div_ceil(SAMPLES).max(1);
-    let ink: Vec<Rgb> = image
-        .pixels()
-        .step_by(every)
+    let samples = image.pixels().step_by(every);
+    let seen = pixel_count(image).div_ceil(every);
+    let ink: Vec<Rgb> = samples
         .filter(|(_, _, Rgba([.., alpha]))| *alpha > 127)
         .map(|(_, _, Rgba([r, g, b, _]))| Rgb(r, g, b))
         .collect();
+    // Only the corners are clear, as in a picture of a window.
+    if (seen - ink.len()) * 20 < seen {
+        return None;
+    }
     let lost = |paper: Rgb| {
         ink.iter()
             .filter(|ink| contrast(**ink, paper) < 1.5)
@@ -1156,6 +1160,8 @@ mod tests {
         assert_eq!(card(&logo("none"), DARK), None, "nothing to see at all");
         let photo = DynamicImage::from(image::RgbImage::new(9, 9));
         assert_eq!(card(&photo, DARK), None, "it has a background");
+        let window = RgbaImage::from_fn(40, 40, |x, y| Rgba([0, 0, 0, u8::from(x + y > 2) * 255]));
+        assert_eq!(card(&window.into(), DARK), None, "round corners stay dark");
     }
 
     #[test]
