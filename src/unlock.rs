@@ -58,11 +58,15 @@ fn ask_password(name: &str, again: bool) -> Option<String> {
     let _ = write!(out, "  {} {name}: ", purple(label));
     let _ = out.flush();
     let mut typed = String::new();
+    let mut has_more = false;
     let answer = loop {
-        if signals.stop() || !keyboard.wait(Duration::from_millis(100)) {
+        let patience = Duration::from_millis(if has_more { 0 } else { 100 });
+        if signals.stop() || !keyboard.wait(patience) {
             break None;
         }
-        if !keyboard.ready().unwrap_or(false) {
+        // The rest of what was pasted has left the terminal by now.
+        has_more = keyboard.ready().unwrap_or(false);
+        if !has_more {
             continue;
         }
         let Ok(event) = read() else { break None };
