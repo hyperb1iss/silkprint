@@ -1,340 +1,203 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ThemeInfo } from '@/lib/silkprint';
+import { type ChangeEvent, useEffect, useRef, useState } from 'react';
+import { SAMPLE } from '@/lib/sample';
+import type { Theme } from '@/lib/themes';
 import { PdfPreview } from './pdf-preview';
-import { ThemeSelector } from './theme-selector';
 
-const SAMPLE_MARKDOWN = `# Welcome to SilkPrint
+type Engine = typeof import('@/lib/silkprint');
 
-Transform your **Markdown** into _stunning_ PDFs with beautiful themes.
+const PANE = 'h-[26rem] md:h-[34rem] lg:h-[44rem]';
+const BAR = 'flex h-12 items-center justify-between gap-3 border-b border-sc-line px-4 text-sm';
 
-## Features
+/** Loads the engine once the editor is less than a screen away. */
+function useEngine() {
+  const [near, setNear] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [engine, setEngine] = useState<Engine | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const placeRef = useRef<HTMLDivElement>(null);
 
-- 40+ gorgeous built-in themes
-- Print-safe color validation
-- Syntax highlighting with custom palettes
-- Math, tables, alerts, and more
-
-## Code Example
-
-\`\`\`rust
-fn main() {
-    println!("Hello, SilkPrint!");
-}
-\`\`\`
-
-## Table
-
-| Theme | Variant | Print Safe |
-|-------|---------|------------|
-| Silk Light | Light | Yes |
-| SilkCircuit Neon | Dark | No |
-| Manuscript | Light | Yes |
-| Nord | Dark | No |
-
-> SilkPrint uses Typst under the hood for
-> pixel-perfect PDF rendering.
-
----
-
-*Beautiful documents, effortlessly.*
-`;
-
-type EngineState =
-  | { status: 'loading' }
-  | { status: 'ready' }
-  | { status: 'rendering' }
-  | { status: 'error'; message: string };
-
-export function Editor() {
-  const [markdown, setMarkdown] = useState(SAMPLE_MARKDOWN);
-  const [activeTheme, setActiveTheme] = useState('silkcircuit-dawn');
-  const [engineState, setEngineState] = useState<EngineState>({ status: 'loading' });
-  const [pdfBytes, setPdfBytes] = useState<Uint8Array | null>(null);
-  const [renderError, setRenderError] = useState<string | null>(null);
-  const [engineReady, setEngineReady] = useState(false);
-  const [loadAttempt, setLoadAttempt] = useState(0);
-  const [themes, setThemes] = useState<ThemeInfo[]>([]);
-
-  const silkprintRef = useRef<typeof import('@/lib/silkprint') | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const renderGenRef = useRef(0);
-  const hasRendered = useRef(false);
-  // Latest pdfBytes synced from effect — event handlers read from this ref
-  // to avoid stale closures from React's async rendering pipeline.
-  const pdfBytesRef = useRef<Uint8Array | null>(null);
-
-  // Keep ref in sync with state (useEffect captures committed state correctly)
   useEffect(() => {
-    pdfBytesRef.current = pdfBytes;
-  }, [pdfBytes]);
+    if (!placeRef.current) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) setNear(true);
+      },
+      { rootMargin: '100% 0px' }
+    );
+    observer.observe(placeRef.current);
+    return () => observer.disconnect();
+  }, []);
 
-  // Auto-load engine on mount (re-runs on retry via loadAttempt)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: loadAttempt triggers retry
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another attempt starts over
   useEffect(() => {
+    if (!near) return;
     let cancelled = false;
-    setEngineReady(false);
-    hasRendered.current = false;
-
-    setEngineState({ status: 'loading' });
-
+    setFailure(null);
     (async () => {
-      try {
-        const silkprint = await import('@/lib/silkprint');
-
-        const [themes] = await Promise.all([
-          silkprint.listThemesDetailed(),
-          silkprint.preloadEngine(),
-        ]);
-        if (cancelled) return;
-
-        setThemes(themes);
-
-        silkprintRef.current = silkprint;
-        setEngineState({ status: 'ready' });
-        setEngineReady(true);
-      } catch (err) {
-        if (cancelled) return;
-        const msg = err instanceof Error ? err.message : 'Failed to load engine';
-        setEngineState({ status: 'error', message: msg });
-      }
-    })();
-
+      const silkprint = await import('@/lib/silkprint');
+      await silkprint.preloadEngine();
+      if (!cancelled) setEngine(silkprint);
+    })().catch(error => {
+      if (!cancelled) setFailure(String(error?.message ?? error));
+    });
     return () => {
       cancelled = true;
     };
-  }, [loadAttempt]);
+  }, [near, attempt]);
 
-  // Render effect — fires on engine ready and input changes.
-  // Uses a generation counter to discard stale results from superseded renders.
-  useEffect(() => {
-    if (!engineReady) return;
-
-    const gen = ++renderGenRef.current;
-    const delay = hasRendered.current ? 500 : 0;
-    hasRendered.current = true;
-
-    const timeout = setTimeout(async () => {
-      const silkprint = silkprintRef.current;
-      if (!silkprint) return;
-
-      setEngineState({ status: 'rendering' });
-      setRenderError(null);
-
-      try {
-        const bytes = await silkprint.renderPdf(markdown, activeTheme);
-        if (renderGenRef.current !== gen) return;
-        setPdfBytes(new Uint8Array(bytes));
-      } catch (err) {
-        if (renderGenRef.current !== gen) return;
-        const msg = err instanceof Error ? err.message : 'Render failed';
-        setRenderError(msg);
-      }
-
-      if (renderGenRef.current === gen) {
-        setEngineState({ status: 'ready' });
-      }
-    }, delay);
-
-    return () => {
-      clearTimeout(timeout);
-    };
-  }, [engineReady, markdown, activeTheme]);
-
-  // Download reads from ref (synced via useEffect) to dodge stale closures
-  const handleDownload = useCallback(() => {
-    const bytes = pdfBytesRef.current;
-    if (!bytes || bytes.length === 0) return;
-    const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'silkprint-document.pdf';
-    a.style.display = 'none';
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(() => {
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    }, 1000);
-  }, []);
-
-  // File upload handler
-  const handleFileUpload = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setMarkdown(reader.result);
-      }
-    };
-    reader.readAsText(file);
-    e.target.value = '';
-  }, []);
-
-  return (
-    <section id="editor" className="mx-auto max-w-[1600px] px-3 py-8 sm:px-4 lg:py-16 2xl:px-6">
-      <div className="mb-6 text-center lg:mb-8">
-        <h2 className="mb-2 text-2xl font-bold tracking-tight sm:text-3xl md:text-4xl lg:mb-3">
-          <span className="gradient-text">Live Editor</span>
-        </h2>
-        <p className="text-sc-fg-muted">
-          Paste your Markdown, pick a theme, get a real PDF — rendered entirely in your browser.
-        </p>
-      </div>
-
-      {/* Theme selector */}
-      <ThemeSelector
-        activeTheme={activeTheme}
-        disabled={!engineReady || themes.length === 0}
-        onSelect={setActiveTheme}
-        themes={themes}
-      />
-
-      {/* Editor / Preview split */}
-      <div className="glow-border grid grid-cols-1 overflow-hidden rounded-xl bg-sc-bg-dark sm:rounded-2xl lg:grid-cols-2">
-        {/* Markdown input */}
-        <div className="flex min-w-0 flex-col border-b border-sc-cyan/10 lg:border-b-0 lg:border-r">
-          <div className="flex items-center justify-between border-b border-sc-cyan/10 px-3 py-2 sm:px-4 sm:py-2.5">
-            <div className="flex items-center gap-2">
-              <div className="hidden gap-1.5 sm:flex">
-                <span className="h-3 w-3 rounded-full bg-sc-error/60" />
-                <span className="h-3 w-3 rounded-full bg-sc-warning/60" />
-                <span className="h-3 w-3 rounded-full bg-sc-success/60" />
-              </div>
-              <span className="text-xs font-medium text-sc-fg-dim">document.md</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="flex items-center gap-1 rounded-md bg-sc-bg-highlight px-2 py-1 text-xs text-sc-fg-muted transition-colors hover:bg-sc-bg-surface hover:text-sc-fg"
-              >
-                <svg
-                  aria-hidden="true"
-                  className="h-3 w-3"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
-                  strokeWidth={2}
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"
-                  />
-                </svg>
-                Upload
-              </button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".md,.markdown,.txt,.mdx"
-                onChange={handleFileUpload}
-                className="hidden"
-              />
-              <span className="hidden font-mono text-xs text-sc-fg-dim sm:inline">Markdown</span>
-            </div>
-          </div>
-          <textarea
-            value={markdown}
-            onChange={e => setMarkdown(e.target.value)}
-            className="editor-scrollbar h-[40vh] w-full resize-none bg-transparent p-3 font-mono text-sm leading-relaxed text-sc-fg placeholder:text-sc-fg-dim focus:outline-none sm:p-4 md:h-[50vh] lg:h-[70vh]"
-            placeholder="Paste your Markdown here..."
-            spellCheck={false}
-          />
-        </div>
-
-        {/* Preview panel */}
-        <div className="flex min-w-0 flex-col overflow-hidden">
-          <div className="flex items-center justify-between border-b border-sc-cyan/10 px-3 py-2 sm:px-4 sm:py-2.5">
-            <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
-              <span className="shrink-0 text-xs font-medium text-sc-fg-dim">Preview</span>
-              <span className="truncate rounded bg-sc-purple/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-sc-purple sm:px-2">
-                {activeTheme}
-              </span>
-              {engineState.status === 'rendering' && (
-                <span className="hidden animate-pulse rounded bg-sc-cyan/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-sc-cyan sm:inline">
-                  Rendering...
-                </span>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={handleDownload}
-              disabled={!pdfBytes || pdfBytes.length === 0}
-              className="group flex shrink-0 items-center gap-1 rounded-lg bg-gradient-to-r from-sc-purple to-sc-coral px-2.5 py-1.5 text-xs font-semibold text-white transition-all hover:-translate-y-0.5 hover:shadow-[0_4px_15px_rgba(225,53,255,0.3)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:translate-y-0 disabled:hover:shadow-none sm:gap-1.5 sm:px-3"
-            >
-              <svg
-                aria-hidden="true"
-                className="h-3.5 w-3.5"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                strokeWidth={2}
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
-                />
-              </svg>
-              Download PDF
-            </button>
-          </div>
-
-          {/* Preview content */}
-          <div className="editor-scrollbar h-[40vh] overflow-x-hidden overflow-y-auto md:h-[50vh] lg:h-[70vh]">
-            {engineState.status === 'loading' && (
-              <div className="flex h-full flex-col items-center justify-center gap-4 p-8">
-                <LoadingSpinner />
-                <p className="text-sm text-sc-fg-muted">Downloading SilkPrint engine...</p>
-              </div>
-            )}
-
-            {engineState.status === 'error' && (
-              <div className="flex h-full flex-col items-center justify-center gap-4 p-8">
-                <p className="text-sm text-sc-error">Failed to load engine</p>
-                <p className="max-w-sm text-center text-xs text-sc-fg-dim">{engineState.message}</p>
-                <button
-                  type="button"
-                  onClick={() => setLoadAttempt(n => n + 1)}
-                  className="rounded-lg bg-sc-bg-highlight px-4 py-2 text-xs text-sc-fg-muted hover:text-sc-fg"
-                >
-                  Retry
-                </button>
-              </div>
-            )}
-
-            {(engineState.status === 'ready' || engineState.status === 'rendering') && (
-              <>
-                {renderError && (
-                  <div className="border-b border-sc-error/20 bg-sc-error/10 px-4 py-2 text-xs text-sc-error">
-                    {renderError}
-                  </div>
-                )}
-                {pdfBytes && pdfBytes.length > 0 ? (
-                  <PdfPreview pdfBytes={pdfBytes} className="p-2 sm:p-4" />
-                ) : (
-                  <div className="flex h-full items-center justify-center p-8">
-                    <LoadingSpinner />
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-        </div>
-      </div>
-    </section>
-  );
+  return { placeRef, engine, failure, retry: () => setAttempt(n => n + 1) };
 }
 
-function LoadingSpinner() {
+export function Editor({
+  theme,
+  themes,
+  onTheme,
+}: {
+  theme: string;
+  themes: Theme[];
+  onTheme: (name: string) => void;
+}) {
+  const { placeRef, engine, failure, retry } = useEngine();
+  const [name, setName] = useState('tea.md');
+  const [markdown, setMarkdown] = useState(SAMPLE);
+  const [pdf, setPdf] = useState<Uint8Array | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!engine) return;
+    let cancelled = false;
+    const timeout = setTimeout(async () => {
+      try {
+        const bytes = await engine.renderPdf(markdown, theme);
+        if (cancelled) return;
+        setPdf(bytes);
+        setProblem(null);
+      } catch (error) {
+        if (!cancelled) setProblem(error instanceof Error ? error.message : String(error));
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timeout);
+    };
+  }, [engine, markdown, theme]);
+
+  const open = async (event: ChangeEvent<HTMLInputElement>) => {
+    const input = event.target;
+    const file = input.files?.[0];
+    if (!file) return;
+    setName(file.name);
+    setMarkdown(await file.text());
+    input.value = '';
+  };
+
+  const download = () => {
+    if (!pdf) return;
+    const url = URL.createObjectURL(new Blob([pdf.slice()], { type: 'application/pdf' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${name.replace(/\.\w+$/, '')}.pdf`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const families = [...new Set(themes.map(({ family }) => family))];
+
   return (
-    <div className="relative h-8 w-8">
-      <div className="absolute inset-0 animate-spin rounded-full border-2 border-sc-purple/20 border-t-sc-purple" />
+    <div
+      id="editor"
+      ref={placeRef}
+      className="grid overflow-hidden rounded-lg bg-sc-bg-dark ring-1 ring-sc-line sm:rounded-xl lg:grid-cols-2"
+    >
+      <div className="flex min-w-0 flex-col border-b border-sc-line lg:border-r lg:border-b-0">
+        <div className={BAR}>
+          <span className="truncate font-mono text-sc-fg-muted">{name}</span>
+          <button
+            type="button"
+            onClick={() => fileRef.current?.click()}
+            className="shrink-0 text-sc-cyan hover:text-sc-fg"
+          >
+            Open a file
+          </button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".md,.markdown,.txt"
+            onChange={open}
+            className="hidden"
+          />
+        </div>
+        <textarea
+          value={markdown}
+          onChange={event => setMarkdown(event.target.value)}
+          aria-label="Markdown"
+          spellCheck={false}
+          className={`${PANE} scrollbar resize-none bg-transparent p-4 font-mono text-base leading-relaxed text-sc-fg focus:outline-none sm:text-sm`}
+        />
+      </div>
+
+      <div className="flex min-w-0 flex-col">
+        <div className={BAR}>
+          <select
+            value={theme}
+            onChange={event => onTheme(event.target.value)}
+            aria-label="Theme"
+            className="min-w-0 rounded bg-sc-bg-highlight px-2 py-1 font-mono text-sc-fg"
+          >
+            {families.map(family => (
+              <optgroup key={family} label={family}>
+                {themes
+                  .filter(option => option.family === family)
+                  .map(option => (
+                    <option key={option.name}>{option.name}</option>
+                  ))}
+              </optgroup>
+            ))}
+          </select>
+          <span className="mr-auto hidden text-sc-fg-dim sm:block">
+            {themes.find(option => option.name === theme)?.printSafe && 'safe to print'}
+          </span>
+          <button
+            type="button"
+            onClick={download}
+            disabled={!pdf}
+            className="shrink-0 rounded bg-sc-purple px-3 py-1 font-semibold text-sc-bg transition-colors hover:bg-sc-cyan disabled:opacity-40"
+          >
+            Download PDF
+          </button>
+        </div>
+        {problem && (
+          <p role="alert" className="border-b border-sc-line px-4 py-2 text-sm text-sc-error">
+            {problem}
+          </p>
+        )}
+        <div className={`${PANE} scrollbar overflow-y-scroll p-3`}>
+          {pdf ? (
+            <PdfPreview pdf={pdf} onError={setProblem} />
+          ) : (
+            <div className="grid h-full place-content-center justify-items-center gap-4 text-center text-sm text-sc-fg-muted">
+              {failure ? (
+                <>
+                  <p>The engine didn't load.</p>
+                  <p className="max-w-sm text-sc-fg-dim">{failure}</p>
+                  <button
+                    type="button"
+                    onClick={retry}
+                    className="rounded bg-sc-bg-highlight px-4 py-2 text-sc-cyan hover:text-sc-fg"
+                  >
+                    Retry
+                  </button>
+                </>
+              ) : (
+                <p>Loading the engine, about 14 MB</p>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

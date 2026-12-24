@@ -19,53 +19,32 @@ const jetbrainsMono = JetBrains_Mono({
 export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
-  maximumScale: 1,
-  viewportFit: 'cover',
 };
 
 const SITE = 'https://hyperb1iss.github.io';
-const TITLE = 'SilkPrint — Read Markdown in Your Terminal, or Render a Stunning PDF';
+const TITLE = 'silkprint: every document, beautifully, in your terminal';
 const DESCRIPTION =
-  'A rich terminal reader and publication-ready PDFs from one themed engine. Inline images, mermaid diagrams, live theme switching, and 40 gorgeous themes that drive both.';
+  'Read Markdown, PDFs, books, web pages, Word files, notebooks, and code in your terminal, in 40 themes. When you need paper, the same document becomes a typeset PDF.';
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE),
   title: TITLE,
   description: DESCRIPTION,
-  keywords: [
-    'markdown terminal reader',
-    'terminal markdown viewer',
-    'markdown TUI',
-    'markdown to pdf',
-    'terminal images kitty sixel',
-    'mermaid terminal',
-    'markdown themes',
-    'typst',
-    'ratatui',
-    'syntax highlighting terminal',
-  ],
   authors: [{ name: 'Hyperbliss Technologies', url: 'https://hyperbliss.tech' }],
   openGraph: {
     title: TITLE,
     description: DESCRIPTION,
     url: asset('/'),
-    siteName: 'SilkPrint',
+    siteName: 'silkprint',
     type: 'website',
     locale: 'en_US',
-    images: [
-      {
-        url: asset('/reader/hero.png'),
-        width: 1904,
-        height: 1360,
-        alt: 'SilkPrint terminal reader',
-      },
-    ],
+    images: [{ url: asset('/card.png'), width: 1200, height: 630, alt: TITLE }],
   },
   twitter: {
     card: 'summary_large_image',
     title: TITLE,
     description: DESCRIPTION,
-    images: [asset('/reader/hero.png')],
+    images: [asset('/card.png')],
   },
   robots: {
     index: true,
@@ -79,12 +58,15 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className="dark">
+    <html
+      lang="en"
+      className={`${inter.variable} ${jetbrainsMono.variable} scheme-dark antialiased`}
+    >
       <head>
         {/* biome-ignore lint/security/noDangerouslySetInnerHtml: a constant of ours */}
         <script dangerouslySetInnerHTML={{ __html: RELOAD_STALE_PAGE }} />
       </head>
-      <body className={`${inter.variable} ${jetbrainsMono.variable} antialiased`}>{children}</body>
+      <body>{children}</body>
     </html>
   );
 }

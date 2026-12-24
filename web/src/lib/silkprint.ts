@@ -1,15 +1,6 @@
 import { asset } from './assets';
 import { reportStalePage } from './stale-page';
 
-export interface ThemeInfo {
-  name: string;
-  variant: 'light' | 'dark';
-  description: string;
-  family: string;
-  printSafe: boolean;
-  colors: { bg: string; fg: string; accent: string };
-}
-
 const ENGINE = asset(`/wasm/silkprint_wasm_bg.wasm?v=${process.env.NEXT_PUBLIC_ENGINE_VERSION}`);
 
 const FONTS = [
@@ -101,9 +92,4 @@ export async function renderPdf(markdown: string, theme: string): Promise<Uint8A
     await emojiFont().catch(error => console.warn(error));
   }
   return wasm.render_pdf(markdown, theme);
-}
-
-export async function listThemesDetailed(): Promise<ThemeInfo[]> {
-  const wasm = await engine();
-  return wasm.list_themes_structured() as ThemeInfo[];
 }

@@ -15,10 +15,10 @@ import { chromium } from 'playwright-core';
 const OUT = join(import.meta.dirname, '../out');
 const TYPES = {
   '.css': 'text/css',
-  '.gif': 'image/gif',
   '.html': 'text/html',
   '.js': 'text/javascript',
   '.mjs': 'text/javascript',
+  '.mp4': 'video/mp4',
   '.png': 'image/png',
   '.svg': 'image/svg+xml',
   '.wasm': 'application/wasm',
@@ -36,7 +36,15 @@ const server = createServer(async (request, response) => {
     assert.ok(pathname.startsWith('/silkprint/'));
     const body = await readFile(join(OUT, file));
     response.setHeader('content-type', TYPES[extname(file)] ?? 'application/octet-stream');
-    response.end(body);
+    // GitHub Pages answers ranges too, and a video can't skip ahead without them.
+    const [, from, to] = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? '') ?? [];
+    if (from === undefined) {
+      response.end(body);
+      return;
+    }
+    const last = to ? Number(to) : body.length - 1;
+    response.writeHead(206, { 'content-range': `bytes ${from}-${last}/${body.length}` });
+    response.end(body.subarray(Number(from), last + 1));
   } catch {
     response.writeHead(404).end();
   }
@@ -72,6 +80,9 @@ beforeEach(async () => {
   });
 });
 
+/** The editor loads the engine when it is close, so this goes right to it. */
+const openEditor = () => page.goto(`${site}#paper`);
+
 const preview = () => page.locator('#editor canvas').first();
 
 /** The first page of the preview as a picture, once it is no longer `before`. */
@@ -103,12 +114,46 @@ test('every picture on the page loads', async () => {
   assert.deepEqual(problems, []);
 });
 
+test('the film plays, and its chapters lead into it', async () => {
+  await page.goto(site);
+  const time = () => page.locator('video').evaluate(video => video.currentTime);
+  await page.waitForFunction(() => document.querySelector('video').currentTime > 0.5);
+  await page.getByRole('button', { name: /^paper/ }).click();
+  assert.ok((await time()) > 40);
+  await page.getByRole('button', { name: 'Pause the film' }).click();
+  await page.getByRole('button', { name: 'Play the film' }).waitFor();
+  assert.deepEqual(problems, []);
+});
+
+test('the install command can be copied', async () => {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.goto(site);
+  const command = page.locator('#install li').first();
+  await command.getByRole('button').click();
+  await command.getByText('copied').waitFor();
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  assert.ok((await command.locator('code').innerText()).includes(copied));
+  assert.match(copied, /silkprint/);
+});
+
+test('nothing sticks out of a phone', async () => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(site);
+  const wide = await page.evaluate(() =>
+    [...document.querySelectorAll('main *, header *, footer *')]
+      .filter(element => element.getBoundingClientRect().right > innerWidth + 1)
+      .filter(element => !element.closest('pre, code, textarea, select'))
+      .map(element => element.outerHTML.slice(0, 100))
+  );
+  assert.deepEqual(wide, []);
+});
+
 test('the preview follows the text and the theme', async () => {
   const fonts = [];
   page.on('request', request => {
     if (request.url().includes('/fonts/')) fonts.push(request.url());
   });
-  await page.goto(site);
+  await openEditor();
   const sample = await shown();
   assert.ok(!fonts.some(url => url.includes('Emoji')), 'the emoji font waits until it is needed');
 
@@ -117,9 +162,11 @@ test('the preview follows the text and the theme', async () => {
   const edited = await shown(sample);
   assert.ok(fonts.some(url => url.includes('Emoji')));
 
-  await page.getByText('Browse all 40 themes').click();
-  await page.locator('#editor button', { hasText: 'Dracula' }).last().click();
-  await shown(edited);
+  await page.getByLabel('Theme', { exact: true }).selectOption('dracula');
+  const dark = await shown(edited);
+  await page.getByRole('button', { name: 'sakura' }).click();
+  await shown(dark);
+  assert.equal(await page.getByLabel('Theme', { exact: true }).inputValue(), 'sakura');
 
   const [download] = await Promise.all([
     page.waitForEvent('download'),
@@ -132,7 +179,7 @@ test('the preview follows the text and the theme', async () => {
 
 test('a failed download can be tried again', async () => {
   await page.route('**/*.wasm*', route => route.abort(), { times: 1 });
-  await page.goto(site);
+  await openEditor();
   await page.getByText('Retry').click();
   await shown();
 });
@@ -162,7 +209,7 @@ for (const [what, stale] of [
         return route.fulfill({ status: 404 });
       });
     }
-    await page.goto(site);
+    await openEditor();
     await shown();
   });
 }

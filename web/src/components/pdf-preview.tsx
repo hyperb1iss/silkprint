@@ -1,144 +1,75 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
-interface PdfPreviewProps {
-  pdfBytes: Uint8Array | null;
-  className?: string;
+/** Draws the pages of `pdf` into `host`, one after the other, until `stopped`. */
+async function draw(pdf: Uint8Array, host: HTMLElement, stopped: () => boolean) {
+  const pdfjs = await import('pdfjs-dist');
+  pdfjs.GlobalWorkerOptions.workerSrc = new URL(
+    'pdfjs-dist/build/pdf.worker.min.mjs',
+    import.meta.url
+  ).toString();
+
+  // A copy, because pdf.js hands the bytes to its worker and leaves nothing behind.
+  const loading = pdfjs.getDocument({ data: pdf.slice() });
+  try {
+    const document_ = await loading.promise;
+    for (let number = 1; number <= document_.numPages; number++) {
+      const page = await document_.getPage(number);
+      const { width } = page.getViewport({ scale: 1 });
+      const density = Math.max(devicePixelRatio, 1.5);
+      const viewport = page.getViewport({ scale: (host.clientWidth / width) * density });
+      const canvas = document.createElement('canvas');
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      canvas.className = 'w-full rounded-sm';
+      const canvasContext = canvas.getContext('2d');
+      if (!canvasContext) throw new Error("This browser can't draw on a canvas");
+      await page.render({ canvasContext, viewport }).promise;
+      if (stopped()) return;
+
+      // Pages change places one by one, so nothing disappears while typing.
+      const before = host.children[number - 1];
+      if (before) before.replaceWith(canvas);
+      else host.append(canvas);
+    }
+    while (host.children.length > document_.numPages) host.lastElementChild?.remove();
+  } finally {
+    await loading.destroy();
+  }
 }
 
-/**
- * Renders PDF bytes to canvas elements using pdf.js.
- *
- * Shows all pages stacked vertically with a subtle gap between them,
- * scaled to fit the container width.
- */
-export function PdfPreview({ pdfBytes, className = '' }: PdfPreviewProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [pageCanvases, setPageCanvases] = useState<HTMLCanvasElement[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const pdfBytesRef = useRef<Uint8Array | null>(null);
-
-  const renderPdf = useCallback(async (bytes: Uint8Array) => {
-    try {
-      const pdfjsLib = await import('pdfjs-dist');
-
-      // Use the bundled worker
-      pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-        'pdfjs-dist/build/pdf.worker.min.mjs',
-        import.meta.url
-      ).toString();
-
-      // Pass a copy — pdf.js transfers the buffer to its worker, which
-      // detaches the original ArrayBuffer and zeroes out .length.
-      const doc = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
-      const canvases: HTMLCanvasElement[] = [];
-
-      const containerWidth = containerRef.current?.clientWidth ?? 0;
-      if (containerWidth === 0) return;
-      // Tighter padding on small containers (mobile)
-      const padding = containerWidth < 480 ? 16 : 32;
-      const targetWidth = containerWidth - padding;
-
-      for (let i = 1; i <= doc.numPages; i++) {
-        const page = await doc.getPage(i);
-        const viewport = page.getViewport({ scale: 1 });
-
-        // Scale to fit container width
-        const scale = targetWidth / viewport.width;
-        const scaledViewport = page.getViewport({ scale });
-
-        const canvas = document.createElement('canvas');
-        canvas.width = scaledViewport.width * 2; // 2x for retina
-        canvas.height = scaledViewport.height * 2;
-        canvas.style.width = '100%';
-        canvas.style.height = 'auto';
-
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.scale(2, 2);
-          await page.render({
-            canvasContext: ctx,
-            viewport: scaledViewport,
-          }).promise;
-        }
-
-        canvases.push(canvas);
-      }
-
-      setPageCanvases(canvases);
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to render PDF');
-      setPageCanvases([]);
-    }
-  }, []);
-
-  // Keep a ref to latest bytes for resize re-renders
-  useEffect(() => {
-    pdfBytesRef.current = pdfBytes;
-  }, [pdfBytes]);
+export function PdfPreview({ pdf, onError }: { pdf: Uint8Array; onError: (why: string) => void }) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
 
   useEffect(() => {
-    if (pdfBytes && pdfBytes.length > 0) {
-      renderPdf(pdfBytes);
-    } else {
-      setPageCanvases([]);
-    }
-  }, [pdfBytes, renderPdf]);
-
-  // Re-render on container resize (orientation change, viewport resize)
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-
-    let debounceTimer: ReturnType<typeof setTimeout>;
+    const host = hostRef.current;
+    if (!host) return;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     const observer = new ResizeObserver(() => {
-      clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(() => {
-        const bytes = pdfBytesRef.current;
-        if (bytes && bytes.length > 0) {
-          renderPdf(bytes);
-        }
-      }, 200);
+      clearTimeout(timeout);
+      timeout = setTimeout(() => setWidth(host.clientWidth), 150);
     });
-    observer.observe(el);
-
+    setWidth(host.clientWidth);
+    observer.observe(host);
     return () => {
-      clearTimeout(debounceTimer);
+      clearTimeout(timeout);
       observer.disconnect();
     };
-  }, [renderPdf]);
+  }, []);
 
-  if (error) {
-    return (
-      <div className={`flex items-center justify-center p-8 ${className}`}>
-        <div className="text-center">
-          <div className="mb-2 text-sc-error">Render Error</div>
-          <div className="max-w-sm text-xs text-sc-fg-dim">{error}</div>
-        </div>
-      </div>
-    );
-  }
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host || width === 0) return;
+    let stopped = false;
+    draw(pdf, host, () => stopped).catch(error => {
+      if (!stopped) onError(String(error?.message ?? error));
+    });
+    return () => {
+      stopped = true;
+    };
+  }, [pdf, width, onError]);
 
-  if (pageCanvases.length === 0) {
-    return <div ref={containerRef} className={className} />;
-  }
-
-  return (
-    <div ref={containerRef} className={`flex w-full flex-col items-center gap-4 ${className}`}>
-      {pageCanvases.map((canvas, i) => (
-        <div
-          key={i}
-          className="w-full max-w-full overflow-hidden rounded shadow-xl"
-          ref={el => {
-            if (el && !el.contains(canvas)) {
-              el.innerHTML = '';
-              el.appendChild(canvas);
-            }
-          }}
-        />
-      ))}
-    </div>
-  );
+  return <div ref={hostRef} className="flex flex-col gap-3" />;
 }
