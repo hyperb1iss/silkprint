@@ -216,15 +216,23 @@ fn log_lines_stay_off_the_page() {
     let path = dir.path().join("a.md");
     std::fs::write(&path, "# Hello\n\nSome text.\n").expect("write");
     // Everything that is logged anywhere, while making a print preview.
-    let mut session = Session::start(&path, &[("RUST_LOG", "trace")]);
+    let envs = [("RUST_LOG", "trace")];
+    let made = assert_cmd::Command::new(assert_cmd::cargo::cargo_bin!("silkprint"))
+        .arg(&path)
+        .args(["-o", "-"])
+        .envs(envs)
+        .assert()
+        .success();
+    let logged = String::from_utf8_lossy(&made.get_output().stderr).into_owned();
+    assert!(logged.contains("PDF export complete"), "{logged:?}");
+    let mut session = Session::start(&path, &envs);
     session.wait_for("Some");
     session.press("p");
     session.wait_for("page");
     session.press("q");
     session.wait_for_end();
     let taken = "\u{1b}[?1049h";
-    let (before, page) = session.seen.split_once(taken).expect("the reader opened");
-    assert!(before.contains("TRACE"), "nothing was logged at all");
+    let (_, page) = session.seen.split_once(taken).expect("the reader opened");
     let (page, _) = page.split_once("\u{1b}[?1049l").expect("the reader closed");
     for level in ["TRACE", "DEBUG", " INFO", " WARN"] {
         assert!(!page.contains(level), "{level} in {page:?}");
