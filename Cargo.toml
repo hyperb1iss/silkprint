@@ -15,7 +15,7 @@ default-run = "silkprint"
 keywords = ["markdown", "pdf", "tui", "reader", "epub"]
 categories = ["command-line-utilities", "text-processing", "visualization"]
 # Pictures and films for the web page of the project.
-exclude = ["/docs/img", "/docs/screenshots", "/web"]
+exclude = ["/.github", "/docs/img", "/packaging", "/web"]
 
 [lib]
 name = "silkprint"

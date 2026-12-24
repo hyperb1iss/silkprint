@@ -1,6 +1,6 @@
 //! Theme engine — loading, inheritance, color resolution, and validation.
 //!
-//! Implements the full theme pipeline from SPEC Section 5.5:
+//! The whole way from a name to a finished theme:
 //! TOML source -> parse -> inheritance chain -> merge -> color resolve ->
 //! syntax fallback -> WCAG checks -> tmTheme generation -> `ResolvedTheme`.
 
@@ -226,7 +226,7 @@ fn unknown_color(theme: &toml::Value) -> Option<(&str, String)> {
 
 /// Build the inheritance chain and merge themes bottom-up.
 ///
-/// Steps 1-5 from SPEC Section 5.5:
+/// Steps 1 to 5 above:
 /// - Build chain via `extends` field
 /// - Detect cycles
 /// - Cap depth at 5
@@ -348,8 +348,8 @@ fn resolve_color_ref(value: &str, colors: &HashMap<String, String>) -> String {
 
 /// Apply base syntax fallback if no syntax tokens were defined in the chain.
 ///
-/// Per SPEC 5.5 step 7: if the final merged theme has no syntax definitions,
-/// inherit from `_base-syntax-light` or `_base-syntax-dark` based on variant.
+/// If the final merged theme has no syntax definitions, inherit from
+/// `_base-syntax-light` or `_base-syntax-dark` based on variant.
 fn apply_syntax_fallback(mut tokens: ThemeTokens) -> Result<ThemeTokens, SilkprintError> {
     if has_syntax_tokens(&tokens.syntax) {
         return Ok(tokens);
@@ -385,7 +385,7 @@ fn has_syntax_tokens(syntax: &SyntaxTokens) -> bool {
 
 /// Run WCAG contrast checks and emit warnings.
 ///
-/// Per SPEC 5.5 step 10: checks ~12 foreground/background pairs.
+/// Checks about 12 pairs of text and background.
 #[allow(clippy::too_many_lines)]
 fn run_contrast_checks(tokens: &ThemeTokens, warnings: &mut WarningCollector) {
     let page_bg = &tokens.page.background;

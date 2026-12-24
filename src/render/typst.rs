@@ -1,6 +1,6 @@
 //! Typst compilation engine — World trait implementation and PDF export.
 //!
-//! Implements SPEC Section 10.1: direct `World` trait impl against typst 0.15,
+//! A direct `World` trait impl against typst 0.15,
 //! giving full control over font loading, file resolution, and compilation
 //! without depending on a third-party wrapper.
 

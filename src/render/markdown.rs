@@ -19,7 +19,7 @@ use super::mermaid::Diagrams;
 use super::semantics::{code_fence_language, is_known_code_fence_language, wikilink_target};
 use super::typst::{Fonts, check_snippet};
 
-/// Configure comrak with all extensions enabled per SPEC Section 8.2.
+/// Configure comrak with all extensions enabled.
 pub fn comrak_options() -> Options<'static> {
     let mut options = Options::default();
 
