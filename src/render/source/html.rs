@@ -1172,6 +1172,18 @@ fn callout_title(callout: NodeOf<'_>) -> Option<ElementRef<'_>> {
 
 /// Elements that never show text, whatever the page is about.
 pub fn is_invisible(node: NodeOf<'_>, element: &Element) -> bool {
+    // Buttons do something, but the one in a heading opens what it names.
+    let is_button = element.name() == "button"
+        && node
+            .ancestors()
+            .find(|it| is_title(*it))
+            .is_none_or(|it| is_extra(node, it))
+        && !node.descendants().any(is_title);
+    is_button || shows_no_text(node, element)
+}
+
+/// The same without a look at buttons.
+fn shows_no_text(node: NodeOf<'_>, element: &Element) -> bool {
     let name = element.name();
     let dead = matches!(
         name,
@@ -1200,15 +1212,7 @@ pub fn is_invisible(node: NodeOf<'_>, element: &Element) -> bool {
         || matches!(name, "nobr" | "img") && element.attr("aria-hidden") == Some("true")
         // Doxygen's search results, before anyone has searched.
         || element.id() == Some("MSearchResultsWindow");
-    // Buttons do something, but the one in a heading opens what it names.
-    let is_button = name == "button"
-        && node
-            .ancestors()
-            .find(|it| is_title(*it))
-            .is_none_or(|it| is_extra(node, it))
-        && !node.descendants().any(is_title);
     dead || is_script
-        || is_button
         || is_closed
         || is_drawn
         || element.classes().any(|class| {
@@ -1411,15 +1415,31 @@ fn is_extra(button: NodeOf<'_>, title: NodeOf<'_>) -> bool {
     /// Letters in "Copy link to section", and a few more.
     const LITTLE: usize = 24;
     /// Nodes to look at, in case there are thousands and no letters.
-    const ENOUGH: usize = 500;
+    const ENOUGH: usize = 1000;
     let letters = |node: NodeOf<'_>| {
-        let nodes = node.descendants().take(ENOUGH);
-        let texts = nodes.filter_map(|node| node.value().as_text());
-        let letters = texts.flat_map(|text| text.chars());
-        letters
-            .filter(|ch| ch.is_alphanumeric())
-            .take(LITTLE * 2)
-            .count()
+        let mut count = 0;
+        let mut hidden: Option<NodeId> = None;
+        for edge in node.traverse().take(ENOUGH) {
+            match edge {
+                Edge::Close(it) if hidden == Some(it.id()) => hidden = None,
+                Edge::Open(it) if hidden.is_none() => match it.value() {
+                    Node::Text(text) => {
+                        count += text.chars().filter(|ch| ch.is_alphanumeric()).count();
+                    }
+                    Node::Element(element)
+                        if shows_no_text(it, element) || element.attr("hidden").is_some() =>
+                    {
+                        hidden = Some(it.id());
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+            if count >= LITTLE * 2 {
+                break;
+            }
+        }
+        count
     };
     let own = letters(button);
     own < LITTLE && own * 2 < letters(title)
@@ -2547,6 +2567,17 @@ mod tests {
         assert!(page.contains("### Who?"), "{page}");
         assert!(page.contains("Why?") && page.contains("How?"), "{page}");
         assert!(page.contains("### Install\n"), "{page}");
+        // What nobody sees doesn't make a title any longer.
+        for hidden in [
+            "<svg><title>chevron down icon</title></svg>",
+            "<span class=sr-only>opens in place</span>",
+            "<span hidden>all about it</span>",
+        ] {
+            let page = body(&format!(
+                "<h3><button>Shipping</button>{hidden}</h3><p>Two days."
+            ));
+            assert!(page.starts_with("### Shipping"), "{page}");
+        }
     }
 
     #[test]
