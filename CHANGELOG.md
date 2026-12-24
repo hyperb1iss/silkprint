@@ -6,6 +6,34 @@ What changed for people who use silkprint. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-23
+
+### Added
+
+- The reader shows pictures in tables, next to each other and with their
+  captions, like the screenshots in many a README.
+
+### Changed
+
+- Tables in the reader have the same left and right edge as the text around
+  them, and wrap to fit. Only a table with too many columns uses the whole
+  width.
+
+### Fixed
+
+- PDFs of text in Hebrew, Arabic, Chinese, Japanese, Korean, and other scripts
+  had empty boxes for letters. They now take what the included fonts lack from
+  the fonts on your computer, and say so when no font has a letter. Hebrew and
+  Arabic run from right to left.
+- Themes can use fonts that are installed on your computer, as the guide says.
+  You hear about it when one is missing.
+- PDFs of long source files are made in seconds: 10,000 lines took 13, and now
+  take 2.
+- Dark screenshots with round corners no longer get white specks in the reader.
+- Short titles on web pages no longer go missing when they are buttons.
+- Asking for a PDF of a PDF gets you a clear answer.
+- The AUR package no longer brings an empty debug package.
+
 ## [0.1.0] - 2026-12-23
 
 The first release. silkprint opens a document in your terminal, or makes a
@@ -48,5 +76,6 @@ typeset PDF of it.
   then, a formula in a document made for the purpose could read files on your
   computer into the PDF. No release was affected.
 
-[Unreleased]: https://github.com/hyperb1iss/silkprint/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/hyperb1iss/silkprint/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/hyperb1iss/silkprint/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/hyperb1iss/silkprint/releases/tag/v0.1.0
