@@ -791,6 +791,18 @@ fn tabs_switch_close_and_stay_unique() {
     assert_eq!(reader.app.tabs.len(), 1, "the last tab stays");
 }
 
+#[cfg(unix)]
+#[test]
+fn the_file_sidebar_starts_at_the_open_file_behind_a_symlink() {
+    let dir = project(&[("real/a.md", "# A\n"), ("real/b.md", "# B\n")]);
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(dir.path().join("real"), &link).expect("symlink");
+    let mut reader = Reader::file(&link.join("b.md"));
+    reader.press("e");
+    let files = &reader.app.files;
+    assert_eq!(files.entries[files.selected].name, "b.md");
+}
+
 #[test]
 fn the_file_sidebar_walks_directories_and_opens_files() {
     let dir = project(&[("a.md", "# A\n"), ("docs/deep.md", "# Deep\n")]);

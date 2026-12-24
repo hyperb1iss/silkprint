@@ -19,7 +19,7 @@ use crate::render::terminal::config::{ReaderSession, SavedPosition};
 use crate::render::terminal::layout::sanitize;
 use crate::render::terminal::model::LinkTarget;
 
-use super::files::{can_open, is_markdown, list_dir};
+use super::files::{Entry, can_open, is_markdown, list_dir};
 use super::finder::Finder;
 use super::links::{open_target, resolve_link};
 use super::tab::{Jump, Opened, Position, TabState};
@@ -815,10 +815,15 @@ impl App {
 
     pub(super) fn browse(&mut self, root: PathBuf) {
         let entries = list_dir(&root);
-        let current = self.tab().path.as_deref();
-        let selected = entries
-            .iter()
-            .position(|entry| Some(entry.path.as_path()) == current)
+        // A symlink can give the same directory two names.
+        let is_here = |path: &&Path| path.parent().is_some_and(|dir| same_file(dir, &root));
+        let current = self.tab().path.as_deref().filter(is_here);
+        let selected = current
+            .and_then(Path::file_name)
+            .and_then(|name| {
+                let named = |entry: &Entry| entry.path.file_name() == Some(name);
+                entries.iter().position(named)
+            })
             .unwrap_or(0);
         self.files = FileList {
             root,
