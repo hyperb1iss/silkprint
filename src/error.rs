@@ -26,6 +26,7 @@ pub(crate) fn printable_source(text: &str) -> String {
 
 /// All errors that can occur during `SilkPrint` operation.
 #[derive(Debug, thiserror::Error, miette::Diagnostic)]
+#[non_exhaustive]
 pub enum SilkprintError {
     #[error("Failed to read input file: {path}")]
     #[diagnostic(help("Check that the file exists and is readable"))]
@@ -43,6 +44,13 @@ pub enum SilkprintError {
         what: String,
         hint: String,
     },
+
+    #[error("{name} is a PDF already")]
+    #[diagnostic(
+        code(silkprint::input::pdf),
+        help("Open it in the reader, without the options for making a PDF.")
+    )]
+    AlreadyPdf { name: String },
 
     #[error("{name} can't be read as {format}")]
     #[diagnostic(code(silkprint::input::malformed), help("{message}"))]

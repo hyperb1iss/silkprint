@@ -137,7 +137,6 @@ pub fn hint(what: &str) -> &'static str {
         SLIDES => "Export it as a PDF or as Markdown.",
         OPEN_DOCUMENT | RTF => "Save it as .docx from LibreOffice and open that.",
         "a Kindle book" => "Convert it to EPUB, for example with Calibre.",
-        "a PDF" => "PDF pages can't be converted to Markdown.",
         _ => {
             "Silkprint opens Markdown, HTML, EPUB, Word (.docx), Jupyter notebooks, CSV, JSON, source code, plain text, and images."
         }

@@ -454,3 +454,17 @@ fn the_manual_page_lists_the_options() {
         .success()
         .stdout(predicate::str::starts_with(".ie").and(predicate::str::contains("\\-\\-theme")));
 }
+
+#[test]
+fn a_pdf_cannot_be_made_from_a_pdf() {
+    let dir = tempdir().expect("tempdir");
+    let input = dir.path().join("paper.pdf");
+    std::fs::write(&input, "%PDF-1.7\n%%EOF\n").expect("write");
+    silkprint()
+        .arg(&input)
+        .arg("-o")
+        .arg(dir.path().join("out.pdf"))
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("paper.pdf is a PDF already"));
+}

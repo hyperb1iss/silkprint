@@ -284,9 +284,10 @@ fn display_name(name: Option<&str>) -> String {
 }
 
 fn unsupported(name: &str, kind: &SourceKind) -> SilkprintError {
-    let what = match kind {
-        SourceKind::Unsupported(what) => *what,
-        _ => "a PDF",
+    let SourceKind::Unsupported(what) = kind else {
+        return SilkprintError::AlreadyPdf {
+            name: name.to_string(),
+        };
     };
     SilkprintError::UnsupportedInput {
         name: name.to_string(),
