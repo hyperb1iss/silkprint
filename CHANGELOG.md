@@ -6,7 +6,7 @@ What changed for people who use silkprint. The format follows
 
 ## [Unreleased]
 
-## [0.1.1] - 2026-12-23
+## [0.1.1] - 2026-12-24
 
 ### Added
 
@@ -17,14 +17,17 @@ What changed for people who use silkprint. The format follows
 
 - Tables in the reader have the same left and right edge as the text around
   them, and wrap to fit. Only a table with too many columns uses the whole
-  width.
+  width. Long names stay in one piece if there is room for them.
+- For users of the library: the errors and warnings can get new variants, so a
+  `match` on them needs a `_` arm. `render::typst::compile_to_pdf` takes a
+  collector for warnings.
 
 ### Fixed
 
 - PDFs of text in Hebrew, Arabic, Chinese, Japanese, Korean, and other scripts
   had empty boxes for letters. They now take what the included fonts lack from
   the fonts on your computer, and say so when no font has a letter. Hebrew and
-  Arabic run from right to left.
+  Arabic run from right to left, and code in them from left to right.
 - Themes can use fonts that are installed on your computer, as the guide says.
   You hear about it when one is missing.
 - `toc_depth` in the front matter works as the guide says. Only `toc-depth` did.
