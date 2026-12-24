@@ -380,7 +380,11 @@ impl Builder<'_> {
                 } else {
                     Mods::default()
                 };
-                if let Some(picture) = self.picture_in_cell(cell.node, mods) {
+                // A table within a cell becomes lines of text. Looking for pictures
+                // there too would double the work with every level.
+                if !self.inline_only
+                    && let Some(picture) = self.picture_in_cell(cell.node, mods)
+                {
                     pictures.insert((y + first_row, cell.column), picture);
                 }
                 let mut sub = self.nested(true);

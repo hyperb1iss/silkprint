@@ -432,7 +432,8 @@ impl<'a> Walker<'a, '_> {
 
     /// The picture that a table cell opens with.
     fn picture_in_cell(&mut self, nodes: &[&'a AstNode<'a>]) -> Option<Picture> {
-        let end = [nodes.len(), 1]
+        // In HTML, a picture with a link is three nodes.
+        let end = [nodes.len(), 1, 3]
             .into_iter()
             .find(|end| self.is_picture(nodes.get(..*end).unwrap_or_default()))?;
         let mut blocks = Vec::new();
@@ -1297,5 +1298,37 @@ mod tests {
         assert_eq!(walked(r#"x <a id="here"></a> y"#).1, 0);
         assert_eq!(walked("a <kbd>**b**</kbd> c").1, 0);
         assert_eq!(walked(r#"x <video src="a.mp4"></video> y"#).1, 1);
+    }
+
+    fn table_in(markdown: &str) -> super::super::model::TableBlock {
+        let arena = Arena::new();
+        let root = crate::render::markdown::parse(&arena, markdown);
+        let doc = walk_with_origin(root, &mut WarningCollector::new(), None);
+        let table = doc.blocks.into_iter().find_map(|block| match block {
+            Block::Table(table) => Some(table),
+            _ => None,
+        });
+        table.expect("a table")
+    }
+
+    #[test]
+    fn a_picture_in_a_cell_can_have_a_link_and_a_caption() {
+        let table = table_in(
+            "| a |\n|---|\n| <a href=\"https://x.io\"><img src=\"p.png\"></a><br>Caption |\n",
+        );
+        let picture = &table.pictures[&(1, 0)];
+        assert_eq!(picture.src, "p.png");
+        assert!(picture.link.is_some());
+        assert_eq!(spans_to_text(&picture.caption), "Caption");
+    }
+
+    /// The time doubled with every level once, so this would never end.
+    #[test]
+    fn a_picture_deep_in_tables_takes_no_time() {
+        let open = "<table><tr><td>".repeat(60);
+        let close = "</td></tr></table>".repeat(60);
+        let html = format!("{open}<img src=\"p.png\">{close}");
+        table_in(&format!("| a |\n|---|\n| {html} |\n"));
+        table_in(&format!("{html}\n"));
     }
 }
