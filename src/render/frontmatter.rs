@@ -78,7 +78,8 @@ impl From<Mapping> for FrontMatter {
                     )
                 }
                 "toc" => set(&mut out.toc, switch(&value)),
-                "toc-depth" => set(&mut out.toc_depth, depth(&value)),
+                // Pandoc writes it with a hyphen, and most others with a line.
+                "toc_depth" | "toc-depth" => set(&mut out.toc_depth, depth(&value)),
                 _ => {
                     out.unknown.push(name);
                     continue;
@@ -364,5 +365,15 @@ mod tests {
         assert!(fm.is_none());
         assert_eq!(body, "# Heading\n");
         assert_eq!(warnings.into_warnings().len(), 1);
+    }
+
+    #[test]
+    fn the_depth_of_the_contents_has_two_spellings() {
+        for name in ["toc_depth", "toc-depth"] {
+            let fields = serde_yaml_ng::from_str::<Mapping>(&format!("{name}: 2")).expect("yaml");
+            let fields = FrontMatter::from(fields);
+            assert_eq!(fields.toc_depth, Some(2), "{name}");
+            assert!(fields.unknown.is_empty(), "{name}");
+        }
     }
 }

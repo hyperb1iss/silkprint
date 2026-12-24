@@ -27,6 +27,7 @@ What changed for people who use silkprint. The format follows
   Arabic run from right to left.
 - Themes can use fonts that are installed on your computer, as the guide says.
   You hear about it when one is missing.
+- `toc_depth` in the front matter works as the guide says. Only `toc-depth` did.
 - PDFs of long source files are made in seconds: 10,000 lines took 13, and now
   take 2.
 - Dark screenshots with round corners no longer get white specks in the reader.
