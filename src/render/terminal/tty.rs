@@ -137,4 +137,11 @@ impl Keyboard {
         let _ = event::poll(patience);
         true
     }
+
+    /// Whether [`event::read`] has something right away.
+    #[allow(clippy::unused_self)]
+    pub fn ready(&self) -> io::Result<bool> {
+        // Without any time, crossterm on macOS says no and never looks.
+        event::poll(Duration::from_millis(1))
+    }
 }

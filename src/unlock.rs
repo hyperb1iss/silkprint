@@ -3,7 +3,7 @@
 use std::io::{self, IsTerminal, Write};
 use std::time::Duration;
 
-use ratatui::crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, poll, read};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, read};
 use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use silkprint::error::SilkprintError;
 use silkprint::render::document::Document;
@@ -62,7 +62,7 @@ fn ask_password(name: &str, again: bool) -> Option<String> {
         if signals.stop() || !keyboard.wait(Duration::from_millis(100)) {
             break None;
         }
-        if !poll(Duration::ZERO).unwrap_or(false) {
+        if !keyboard.ready().unwrap_or(false) {
             continue;
         }
         let Ok(event) = read() else { break None };

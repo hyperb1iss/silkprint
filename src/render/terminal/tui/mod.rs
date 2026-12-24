@@ -587,7 +587,7 @@ impl App {
                 if !keyboard.wait(wait) {
                     return Ok(());
                 }
-                if !event::poll(Duration::ZERO)? {
+                if !keyboard.ready()? {
                     break;
                 }
                 stale |= self.on_event(&event::read()?);
