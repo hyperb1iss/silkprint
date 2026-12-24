@@ -25,11 +25,15 @@ pub(super) fn of_theme(
     }
     let mut settle = |name: &mut String, others: &[String], last: &str| {
         // The names of the theme's own fonts work as well.
-        if matches!(name.as_str(), "" | "heading" | "body" | "mono") || fonts.add_family(name) {
+        if matches!(name.as_str(), "" | "heading" | "body" | "mono") {
             return;
         }
-        let other = others.iter().find(|other| fonts.add_family(other));
-        let fallback = other.map_or(last, String::as_str).to_string();
+        if let Some(found) = fonts.add_family(name) {
+            *name = found;
+            return;
+        }
+        let other = others.iter().find_map(|other| fonts.add_family(other));
+        let fallback = other.unwrap_or_else(|| last.to_string());
         let name = std::mem::replace(name, fallback.clone());
         warnings.push(SilkprintWarning::FontNotAvailable { name, fallback });
     };
@@ -77,12 +81,20 @@ pub(super) fn direction<'a>(
     }
     let is_rtl = |c: char| matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefe}');
     let (mut rtl, mut all) = (0_usize, 0_usize);
+    let mut count = |text: &str| {
+        for letter in text.chars().filter(|c| c.is_alphabetic()) {
+            rtl += usize::from(is_rtl(letter));
+            all += 1;
+        }
+    };
     for node in root.descendants() {
-        if let NodeValue::Text(text) = &node.data.borrow().value {
-            for letter in text.chars().filter(|c| c.is_alphabetic()) {
-                rtl += usize::from(is_rtl(letter));
-                all += 1;
+        match &node.data.borrow().value {
+            NodeValue::Text(text) => count(text),
+            NodeValue::HtmlBlock(html) => {
+                let texts = html.literal.split('<').filter_map(|it| it.split_once('>'));
+                texts.for_each(|(_, text)| count(text));
             }
+            _ => {}
         }
     }
     if rtl * 2 > all {
@@ -108,7 +120,7 @@ mod tests {
         let (theme, _) = of_theme(&theme, &[], &mut warnings);
 
         assert_eq!(theme.tokens.fonts.heading, "Inter");
-        assert_eq!(theme.tokens.fonts.mono, "inter");
+        assert_eq!(theme.tokens.fonts.mono, "Inter");
         assert_eq!(theme.tokens.table.header_font, "Inter");
         assert_eq!(theme.tokens.title_page.title_font, "heading");
         let said: Vec<String> = warnings
@@ -133,6 +145,7 @@ mod tests {
         let code = "```js\nlet long = \"example\";\n```\n\n`more of it`\n\n".repeat(4);
         let address = "https://example.com/a/long/address/in/latin/letters";
         assert_ne!(direction(&format!("# שלום\n\n{code}[עולם]({address})")), "");
+        assert_ne!(direction("<div align=\"right\"><p>שלום</p></div>"), "");
         assert_eq!(direction("The word שלום means hello, and peace."), "");
         assert_eq!(direction(&code), "");
     }

@@ -46,15 +46,25 @@ const BLANK: &[&str] = &["LastResort", "Last Resort", "Adobe Blank", "NotDef"];
 /// More than one is needed when no font has all the letters of a script.
 const FONTS_PER_SCRIPT: usize = 3;
 
-/// The font files of a family.
+/// The font files of a family. The database only knows "Lato" and not "Lato
+/// Light", so without such a family these are those with a shorter name, for
+/// the caller to choose from.
 pub fn files_of(family: &str) -> Vec<Vec<u8>> {
+    let files = files_with(|known| known.eq_ignore_ascii_case(family));
+    if !files.is_empty() {
+        return files;
+    }
+    files_with(|known| {
+        let start = family.get(..known.len());
+        start.is_some_and(|start| start.eq_ignore_ascii_case(known))
+    })
+}
+
+fn files_with(is_name: impl Fn(&str) -> bool) -> Vec<Vec<u8>> {
     let mut seen = BTreeSet::new();
     INSTALLED
         .faces()
-        .filter(|face| {
-            let mut names = face.families.iter().map(|(name, _)| name);
-            names.any(|name| name.eq_ignore_ascii_case(family))
-        })
+        .filter(|face| face.families.iter().any(|(name, _)| is_name(name)))
         // One file can have several faces.
         .filter(|face| match &face.source {
             Source::File(path) | Source::SharedFile(path, _) => seen.insert(path.clone()),
@@ -174,7 +184,7 @@ fn best<'a>(
         .min_by_key(|family| {
             let good = GOOD.iter().position(|good| family.name.starts_with(good));
             (
-                !region.has(family.name),
+                region.rank(family.name),
                 family.name.contains("Mono"),
                 good.unwrap_or(GOOD.len()),
                 Reverse(count(family)),
@@ -189,6 +199,7 @@ enum EastAsia {
     Japan,
     Korea,
     Taiwan,
+    HongKong,
     China,
 }
 
@@ -199,9 +210,8 @@ impl EastAsia {
         match language.split('-').next() {
             Some("ja") => Self::Japan,
             Some("ko") => Self::Korea,
-            Some("zh") if ["-tw", "-hk", "-mo"].iter().any(|r| language.ends_with(r)) => {
-                Self::Taiwan
-            }
+            Some("zh") if language.ends_with("-tw") => Self::Taiwan,
+            Some("zh") if language.ends_with("-hk") || language.ends_with("-mo") => Self::HongKong,
             Some("zh") => Self::China,
             _ if has(&[Script::Hiragana, Script::Katakana]) => Self::Japan,
             _ if has(&[Script::Hangul]) => Self::Korea,
@@ -210,14 +220,17 @@ impl EastAsia {
         }
     }
 
-    fn has(self, family: &str) -> bool {
+    /// How far from the best a family is.
+    fn rank(self, family: &str) -> usize {
         let names: &[&str] = match self {
             Self::Japan => &[" JP", "Hiragino Sans", "Yu Gothic", "Meiryo"],
             Self::Korea => &[" KR", "Malgun Gothic", "Apple SD Gothic Neo", "Nanum"],
-            Self::Taiwan => &[" TC", " HK", "Microsoft JhengHei"],
+            Self::Taiwan => &[" TC", "Microsoft JhengHei", " HK"],
+            Self::HongKong => &[" HK", " TC", "Microsoft JhengHei"],
             Self::China => &[" SC", "Microsoft YaHei", "Hiragino Sans GB"],
         };
-        names.iter().any(|name| family.contains(name))
+        let place = names.iter().position(|name| family.contains(name));
+        place.unwrap_or(names.len())
     }
 }
 
@@ -274,7 +287,7 @@ mod tests {
 
     #[test]
     fn chinese_characters_look_like_those_of_their_country() {
-        let fonts = ["SC", "TC", "JP", "KR"].map(|region| {
+        let fonts = ["SC", "HK", "TC", "JP", "KR"].map(|region| {
             let name = format!("Noto Sans CJK {region}");
             family(Box::leak(name.into_boxed_str()), "直漢字テ한")
         });
@@ -282,6 +295,14 @@ mod tests {
         assert_eq!(pick(&fonts, "直漢テ").as_deref(), Some("Noto Sans CJK JP"));
         assert_eq!(pick(&fonts, "漢한").as_deref(), Some("Noto Sans CJK KR"));
         let letters = BTreeSet::from(['直']);
+        for (language, name) in [("zh-TW", "TC"), ("zh-HK", "HK"), ("ko", "KR")] {
+            let family = best(&fonts, &letters, EastAsia::of(&letters, Some(language)));
+            let family = family.map(|family| family.name);
+            assert!(
+                family.is_some_and(|it| it.ends_with(name)),
+                "{language}: {family:?}"
+            );
+        }
         assert_eq!(EastAsia::of(&letters, Some("zh-TW")), EastAsia::Taiwan);
         assert_eq!(EastAsia::of(&letters, Some("ja")), EastAsia::Japan);
     }
