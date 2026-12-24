@@ -33,7 +33,7 @@ And when you need paper, the same document becomes a typeset PDF.
 | **Arch Linux** | `yay -S silkprint-bin` |
 | **Debian, Fedora** | the `.deb` or `.rpm` from the [latest release](https://github.com/hyperb1iss/silkprint/releases/latest) |
 | **Windows** | `irm https://raw.githubusercontent.com/hyperb1iss/silkprint/main/install.ps1 \| iex` |
-| **With Rust 1.94** | `cargo install --locked --git https://github.com/hyperb1iss/silkprint` |
+| **With Rust** | `cargo install --locked silkprint` |
 | **Without any of these** | `curl -fsSL https://raw.githubusercontent.com/hyperb1iss/silkprint/main/install.sh \| sh` |
 
 ```bash

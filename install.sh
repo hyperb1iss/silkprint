@@ -36,15 +36,15 @@ main() {
     case $(uname -s) in
         Linux) os=linux ;;
         Darwin) os=macos ;;
-        *) fail "There is no build for $(uname -s). Try: cargo install --locked --git https://github.com/hyperb1iss/silkprint" ;;
+        *) fail "There is no build for $(uname -s). Try: cargo install --locked silkprint" ;;
     esac
     case $(uname -m) in
         x86_64 | amd64) arch=amd64 ;;
         aarch64 | arm64) arch=arm64 ;;
-        *) fail "There is no build for $(uname -m). Try: cargo install --locked --git https://github.com/hyperb1iss/silkprint" ;;
+        *) fail "There is no build for $(uname -m). Try: cargo install --locked silkprint" ;;
     esac
     if [ "$os" = linux ] && ldd --version 2>&1 | grep -qi musl; then
-        fail "There is no build for musl yet. Try: cargo install --locked --git https://github.com/hyperb1iss/silkprint"
+        fail "There is no build for musl yet. Try: cargo install --locked silkprint"
     fi
 
     name=silkprint-$os-$arch

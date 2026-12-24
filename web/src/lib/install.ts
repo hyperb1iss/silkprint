@@ -16,9 +16,5 @@ export const INSTALLERS: Installer[] = [
   { name: 'Arch Linux', command: 'yay -S silkprint-bin', note: 'from the AUR' },
   { name: 'Script', command: `curl -fsSL ${RAW}/install.sh | sh`, note: 'macOS and Linux' },
   { name: 'Windows', command: `irm ${RAW}/install.ps1 | iex`, note: 'in PowerShell' },
-  {
-    name: 'Cargo',
-    command: 'cargo install --locked --git https://github.com/hyperb1iss/silkprint',
-    note: 'Rust 1.94 or newer',
-  },
+  { name: 'Cargo', command: 'cargo install --locked silkprint', note: 'Rust 1.94 or newer' },
 ];
