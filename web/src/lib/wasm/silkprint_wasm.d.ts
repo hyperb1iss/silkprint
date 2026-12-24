@@ -31,7 +31,7 @@ export function list_themes_structured(): any;
  * Call once per font file after WASM init, before the first render.
  * Accepts raw TTF/OTF bytes.
  */
-export function register_font(data: Uint8Array): void;
+export function register_font(data: Uint8Array | number[]): void;
 
 /**
  * Render markdown to PDF bytes using a built-in theme.
@@ -72,19 +72,6 @@ export interface InitOutput {
     readonly render_pdf_with_options: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly render_to_typst: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly reset_fonts: () => void;
-    readonly qcms_profile_precache_output_transform: (a: number) => void;
-    readonly lut_inverse_interp16: (a: number, b: number, c: number) => number;
-    readonly qcms_transform_data_bgra_out_lut_precache: (a: number, b: number, c: number, d: number) => void;
-    readonly qcms_transform_data_rgba_out_lut_precache: (a: number, b: number, c: number, d: number) => void;
-    readonly qcms_transform_data_bgra_out_lut: (a: number, b: number, c: number, d: number) => void;
-    readonly qcms_transform_data_rgba_out_lut: (a: number, b: number, c: number, d: number) => void;
-    readonly qcms_transform_data_rgb_out_lut_precache: (a: number, b: number, c: number, d: number) => void;
-    readonly qcms_transform_data_rgb_out_lut: (a: number, b: number, c: number, d: number) => void;
-    readonly lut_interp_linear16: (a: number, b: number, c: number) => number;
-    readonly qcms_profile_is_bogus: (a: number) => number;
-    readonly qcms_transform_release: (a: number) => void;
-    readonly qcms_white_point_sRGB: (a: number) => void;
-    readonly qcms_enable_iccv4: () => void;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __externref_table_dealloc: (a: number) => void;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

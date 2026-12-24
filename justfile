@@ -1,113 +1,124 @@
-# SilkPrint — Development Tasks
-# Install just: cargo install just
+# silkprint, for people who work on it. `just setup` once, `just check` often,
+# `just ci` before a pull request.
 
-set dotenv-load := false
+set shell := ["bash", "-euo", "pipefail", "-c"]
+# "$@" keeps names with spaces in one piece.
+set positional-arguments
 
-# Show available recipes
+wasm_bindgen := env("WASM_BINDGEN", "target/tools/bin/wasm-bindgen")
+
+# Show the recipes
 default:
     @just --list --unsorted
 
-# ── Rust ──────────────────────────────────────────────────────
+# ── Every day ─────────────────────────────────────────────────
 
-# Run format check + clippy
+# Install what the other recipes need, and tell what is missing
+setup:
+    command -v cargo-deny >/dev/null || cargo install --locked cargo-deny
+    command -v pnpm >/dev/null || echo "The website needs pnpm: https://pnpm.io/installation"
+    @echo "Ready. Try: just run docs/demo.md"
+
+# Run silkprint, like `just run docs/demo.md`
+run *ARGS:
+    cargo run -- "$@"
+
+# Run a build with optimizations, minutes sooner than a release build
+fast *ARGS:
+    cargo run --profile fast -- "$@"
+
+# Install `silkprint` and `sp` from this folder
+install:
+    cargo install --path . --locked
+
+# ── Checks ────────────────────────────────────────────────────
+
+# Check formatting, lints, and the build that only makes PDFs
 check:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features -- -D warnings
+    cargo clippy -p silkprint --no-default-features --lib -- -D warnings
 
-# Format all Rust code
-fmt:
+# Format and apply what clippy suggests
+fix:
+    cargo clippy --workspace --all-targets --all-features --fix --allow-dirty --allow-staged
     cargo fmt --all
 
-# Run tests with cargo-nextest
-test:
-    cargo nextest run --workspace
+# Run the tests, or some of them: `just test tables`
+test *ARGS:
+    cargo test --workspace --all-features "$@"
 
-# Run doc tests
-test-doc:
-    cargo test --doc --workspace
+# Accept what changed in the snapshots, then show it
+snapshots:
+    INSTA_UPDATE=always cargo test --all-features
+    git diff --stat -- tests/snapshots
 
-# Run all tests (nextest + doc)
-test-all: test test-doc
-
-# Build CLI in release mode
-build:
-    cargo build --release --locked
-
-# Run the CLI with arguments
-run *ARGS:
-    cargo run -- {{ ARGS }}
-
-# ── WASM ──────────────────────────────────────────────────────
-
-wasm_bindgen_version := "0.2.130"
-
-# Install wasm-bindgen locally when the CLI is not already available.
-wasm-bindgen-tool:
-    @if ! command -v wasm-bindgen >/dev/null 2>&1 && [ ! -x target/tools/bin/wasm-bindgen ]; then \
-        cargo install wasm-bindgen-cli --version {{ wasm_bindgen_version }} --root target/tools --locked; \
-    fi
-
-# Build WASM module and install bindings into web/
-wasm: wasm-bindgen-tool
-    cargo build --release --locked -p silkprint-wasm --target wasm32-unknown-unknown
-    mkdir -p web/src/lib/wasm web/public/wasm web/public/fonts
-    if command -v wasm-bindgen >/dev/null 2>&1; then \
-        wasm_bindgen=wasm-bindgen; \
-    else \
-        wasm_bindgen=target/tools/bin/wasm-bindgen; \
-    fi; \
-    "$wasm_bindgen" --out-dir web/src/lib/wasm --target web \
-        target/wasm32-unknown-unknown/release/silkprint_wasm.wasm
-    # Patch import.meta.url reference so Turbopack doesn't try to resolve it statically
-    sed -i "s|new URL('silkprint_wasm_bg.wasm', import.meta.url)|'/wasm/silkprint_wasm_bg.wasm'|" \
-        web/src/lib/wasm/silkprint_wasm.js
-    # Optimize WASM binary if wasm-opt is available, otherwise just move it
-    if command -v wasm-opt >/dev/null 2>&1; then \
-        wasm-opt -Oz \
-            --enable-sign-ext --enable-mutable-globals --enable-bulk-memory \
-            --enable-nontrapping-float-to-int --enable-multivalue --enable-reference-types \
-            web/src/lib/wasm/silkprint_wasm_bg.wasm \
-            -o web/public/wasm/silkprint_wasm_bg.wasm && \
-        rm web/src/lib/wasm/silkprint_wasm_bg.wasm; \
-    else \
-        mv web/src/lib/wasm/silkprint_wasm_bg.wasm web/public/wasm/; \
-    fi
-    # Copy core fonts for parallel loading (no emoji — browser handles that)
-    cp -r fonts/core/* web/public/fonts/
-
-# ── Web ───────────────────────────────────────────────────────
-
-# Install web dependencies
-web-install:
-    cd web && pnpm install
-
-# Start the web dev server (port 7455)
-web-dev:
-    cd web && pnpm dev
-
-# Build the web app for production
-web-build:
-    cd web && pnpm build
-
-# Lint web app (Biome)
-web-lint:
-    cd web && pnpm lint
-
-# Fix web lint issues
-web-fix:
-    cd web && pnpm lint:fix
-
-# Typecheck web app
-web-typecheck:
-    cd web && pnpm typecheck
-
-# ── Security ──────────────────────────────────────────────────
-
-# Run cargo-deny supply-chain audit
+# Check licenses and advisories of the dependencies
 deny:
     cargo deny check
 
-# ── Full Pipeline ─────────────────────────────────────────────
+# Everything that CI runs
+ci: check test deny wasm web-check
 
-# Run the full CI pipeline locally
-ci: check test-all deny wasm web-typecheck web-lint web-build
+# ── Website ───────────────────────────────────────────────────
+
+# Build the engine for the browser and put it into web/
+wasm:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # It has to be the exact version of the library.
+    version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/version = "\(.*\)"/\1/p;}' Cargo.lock)
+    if [[ $({{ wasm_bindgen }} --version 2>/dev/null) != "wasm-bindgen $version" ]]; then
+        cargo install --locked --force --root target/tools wasm-bindgen-cli --version "$version"
+    fi
+    cargo build --release --locked -p silkprint-wasm --target wasm32-unknown-unknown
+    out=target/wasm-out
+    mkdir -p "$out"
+    {{ wasm_bindgen }} --out-dir "$out" --target web \
+        target/wasm32-unknown-unknown/release/silkprint_wasm.wasm
+    if command -v wasm-opt >/dev/null; then
+        # Only what every current browser can run.
+        wasm-opt -Oz \
+            --enable-sign-ext --enable-mutable-globals --enable-bulk-memory \
+            --enable-nontrapping-float-to-int --enable-multivalue --enable-reference-types \
+            "$out/silkprint_wasm_bg.wasm" -o "$out/silkprint_wasm_bg.wasm"
+    fi
+    node silkprint-wasm/tests/smoke.mjs "$out"
+    just web-engine "$out"
+
+# Copy a built engine and the fonts into web/
+web-engine FROM:
+    # The bundler would look for the file next to the script otherwise.
+    sed "s|new URL('silkprint_wasm_bg.wasm', import.meta.url)|'/wasm/silkprint_wasm_bg.wasm'|" \
+        "{{ FROM }}/silkprint_wasm.js" > web/src/lib/wasm/silkprint_wasm.js
+    mkdir -p web/public/wasm web/public/fonts
+    cp "{{ FROM }}/silkprint_wasm.d.ts" web/src/lib/wasm/
+    cp "{{ FROM }}/silkprint_wasm_bg.wasm" web/public/wasm/
+    cp -R fonts/core/. fonts/emoji/noto-emoji web/public/fonts/
+
+# Serve the website on port 7455 (run `just wasm` once before)
+web:
+    cd web && pnpm install && pnpm dev
+
+# Check the website and open its build in Chrome (CHROME=path for another one)
+web-check:
+    cd web && pnpm install --frozen-lockfile && pnpm typecheck && pnpm lint
+    cd web && GITHUB_PAGES=true pnpm build && pnpm test
+
+# ── Releases ──────────────────────────────────────────────────
+
+# Build the archive for this machine into dist/ and try it
+package TARGET=`rustc -vV | sed -n 's/^host: //p'`:
+    cargo build --release --locked --bins --target {{ TARGET }}
+    packaging/pack.sh {{ TARGET }} {{ TARGET }}
+    packaging/smoke.sh target/silkprint-{{ TARGET }}
+
+# Rehearse a release on GitHub: build and test, publish nothing
+release-dry-run VERSION:
+    gh workflow run release.yml -f version={{ VERSION }} -f dry_run=true
+
+# Release what is on main: tag it, build it, publish it everywhere
+[confirm("This publishes to GitHub, crates.io, AUR, and Homebrew. Go?")]
+release VERSION:
+    grep -qF '## [{{ VERSION }}]' CHANGELOG.md || { echo "CHANGELOG.md says nothing about {{ VERSION }} yet"; exit 1; }
+    gh workflow run release.yml -f version={{ VERSION }}

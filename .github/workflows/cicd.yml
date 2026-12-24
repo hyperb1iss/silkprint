@@ -87,59 +87,39 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: taiki-e/install-action@v2
         with:
-          tool: wasm-bindgen-cli@${{ steps.wb-version.outputs.version }}
-      - name: Build WASM
-        run: cargo build --release --locked -p silkprint-wasm --target wasm32-unknown-unknown
-      - name: Generate bindings
+          tool: just,wasm-bindgen-cli@${{ steps.wb-version.outputs.version }}
+      - name: Install wasm-opt
         run: |
-          mkdir -p wasm-out
-          wasm-bindgen --out-dir wasm-out --target web \
-            target/wasm32-unknown-unknown/release/silkprint_wasm.wasm
-          # Patch import.meta.url so Turbopack doesn't resolve it statically
-          sed -i "s|new URL('silkprint_wasm_bg.wasm', import.meta.url)|'/wasm/silkprint_wasm_bg.wasm'|" \
-            wasm-out/silkprint_wasm.js
-      - name: Optimize WASM
-        run: |
-          curl -sL https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz \
+          curl -fsSL https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz \
             | tar xz --strip-components=2 -C /usr/local/bin binaryen-version_133/bin/wasm-opt
-          wasm-opt -Oz \
-            --enable-sign-ext --enable-mutable-globals --enable-bulk-memory \
-            --enable-nontrapping-float-to-int --enable-multivalue --enable-reference-types \
-            wasm-out/silkprint_wasm_bg.wasm -o wasm-out/silkprint_wasm_bg.wasm
-      - name: Render through the module
-        run: node silkprint-wasm/tests/smoke.mjs wasm-out
+      - name: Build the engine and render with it
+        env:
+          WASM_BINDGEN: wasm-bindgen
+        run: just wasm
       - uses: actions/upload-artifact@v7
         with:
           name: wasm
-          path: wasm-out/
+          path: target/wasm-out/
           retention-days: 1
 
   # ── Web App ───────────────────────────────────────────────────
   web:
-    name: Web
+    name: Website
     needs: [changes, wasm]
     if: >-
       needs.changes.outputs.rust == 'true' ||
       needs.changes.outputs.web == 'true' ||
       needs.changes.outputs.ci == 'true'
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: web
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: wasm
-          path: wasm-out/
-      - name: Install WASM artifacts and fonts
-        working-directory: .
-        run: |
-          mkdir -p web/src/lib/wasm web/public/wasm web/public/fonts
-          cp wasm-out/silkprint_wasm.js wasm-out/silkprint_wasm.d.ts web/src/lib/wasm/
-          cp wasm-out/silkprint_wasm_bg.wasm web/public/wasm/
-          cp -r fonts/core/* web/public/fonts/
-          cp -r fonts/emoji/* web/public/fonts/
+          path: target/wasm-out/
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
       - uses: pnpm/action-setup@v6
         with:
           package_json_file: web/package.json
@@ -148,17 +128,9 @@ jobs:
           node-version: 26
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
-      - name: Typecheck
-        run: pnpm typecheck
-      - name: Lint
-        run: pnpm lint
-      - name: Build for Pages
-        env:
-          GITHUB_PAGES: 'true'
-        run: pnpm build
-      - name: Open the site in Chrome
-        run: pnpm test
+      - run: just web-engine target/wasm-out
+      - name: Build the site and open it in Chrome
+        run: just web-check
       - uses: actions/upload-pages-artifact@v5
         if: github.ref == 'refs/heads/main'
         with:
