@@ -109,14 +109,14 @@ expression: "render_fixture(\"full-features.md\")"
   [1mTable[0m
   ----------------------------------------------------------------------------
 
-  +------------+---------+------------+---------------------------+
-  | [1mTheme[0m      | [1mVariant[0m | [1mPrint-Safe[0m | [1mDescription[0m               |
-  +------------+---------+------------+---------------------------+
-  | silk-light | light   |    Yes     | Clean, warm, professional |
-  | silk-dark  | dark    |     No     | Deep navy-black elegance  |
-  | manuscript | light   |    Yes     | Old-world serif feel      |
-  | monochrome | light   |    Yes     | Pure black on white       |
-  +------------+---------+------------+---------------------------+
+  +------------+---------+------------+--------------------------------------+
+  | [1mTheme[0m      | [1mVariant[0m | [1mPrint-Safe[0m | [1mDescription[0m                          |
+  +------------+---------+------------+--------------------------------------+
+  | silk-light | light   |    Yes     | Clean, warm, professional            |
+  | silk-dark  | dark    |     No     | Deep navy-black elegance             |
+  | manuscript | light   |    Yes     | Old-world serif feel                 |
+  | monochrome | light   |    Yes     | Pure black on white                  |
+  +------------+---------+------------+--------------------------------------+
 
 
   [1mHorizontal Rule[0m

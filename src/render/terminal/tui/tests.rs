@@ -1484,3 +1484,13 @@ fn tables_have_the_edges_of_the_text() {
     let wide = rule_of(&format!("{columns}|\n{}|\n{columns}|", "|---".repeat(9)));
     assert!(wide.0 < left && wide.1 > short.1, "{wide:?}");
 }
+
+#[test]
+fn a_long_name_in_a_table_stays_in_one_piece() {
+    let prose = "words that go on until they reach the edge ".repeat(8);
+    let name = "SOME_RATHER_LONG_VARIABLE_NAME";
+    let table = format!("| a | b | c |\n|---|---|---|\n| {name} | {prose} | {prose} |\n");
+    let reader = Reader::body(&format!("{prose}\n\n{table}")).resize(200, 60);
+    let lines = &reader.app.tab().layout.lines;
+    assert!(lines.iter().any(|line| line.plain().contains(name)));
+}

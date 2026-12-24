@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use super::caps::GlyphTier;
 use super::compose::{Composer, fg};
-use super::layout::{display_width, spans_width, wrap};
+use super::layout::{display_width, spans_width, widest_piece, wrap};
 use super::lines::{Beside, FigureSource, Line, Run};
 use super::model::{Align, Role, Span, TableBlock};
 use super::palette::mix;
@@ -16,14 +16,14 @@ use super::style::Style;
 
 const MIN_COL: usize = 3;
 
-/// Words up to this long stay in one piece where a table can choose its width.
-/// Longer ones are mostly addresses, which nobody reads letter by letter.
-const WORD: usize = 20;
+/// Words up to this long stay in one piece if there is room. Longer ones are
+/// mostly keys and checksums, which nobody reads letter by letter.
+const WORD: usize = 40;
 
 type Cell = Vec<Span>;
 
-/// Lay a table out in `width`. An open one always fills it, so that all blocks
-/// of a document end at the same edge.
+/// Lay a table out in `width`. It always fills it, so that all blocks of a
+/// document end at the same edge.
 pub(super) fn render(c: &mut Composer, table: &TableBlock, width: usize) -> Vec<Line> {
     let mut cols = column_widths(table, cell_width);
     if cols.is_empty() {
@@ -32,24 +32,27 @@ pub(super) fn render(c: &mut Composer, table: &TableBlock, width: usize) -> Vec<
     if let Some(lines) = gallery(c, table, width) {
         return lines;
     }
-    shrink_to_fit(&mut cols, width);
+    let words = column_widths(table, longest_word);
+    let budget = width.saturating_sub(overhead(cols.len()));
+    narrow(&mut cols.iter_mut().collect::<Vec<_>>(), &words, budget);
 
     if c.fills() {
         open_table(c, table, &cols, width)
     } else {
-        boxed_table(c, table, &cols)
+        boxed_table(c, table, &cols, width)
     }
 }
 
 /// Whether every column still has room for its words in `width`.
 pub(super) fn wraps_well(table: &TableBlock, width: usize) -> bool {
-    let longest_word = |cell: &Cell| {
-        let text: String = cell.iter().map(|span| span.text.as_str()).collect();
-        let words = text.split_whitespace().map(display_width);
-        words.max().unwrap_or(0).min(WORD)
-    };
     let cols = column_widths(table, longest_word);
     cols.iter().sum::<usize>() + overhead(cols.len()) <= width
+}
+
+fn longest_word(cell: &Cell) -> usize {
+    let text: String = cell.iter().map(|span| span.text.as_str()).collect();
+    let words = text.split_whitespace().map(widest_piece);
+    words.max().unwrap_or(0).min(WORD)
 }
 
 /// Whether nothing has to wrap in `width`.
@@ -190,17 +193,19 @@ fn gallery_columns(
     }
 
     let mut texts = Vec::new();
+    let mut words = Vec::new();
     let mut taken = 0;
-    for (col, picture) in cols.iter_mut().zip(pictures) {
-        match picture {
-            Some(picture) => {
-                *col = picture.max((*col).min(share));
-                taken += *col;
-            }
-            None => texts.push(col),
+    let longest = column_widths(under, longest_word);
+    for ((col, picture), word) in cols.iter_mut().zip(pictures).zip(longest) {
+        if let Some(picture) = picture {
+            *col = picture.max((*col).min(share));
+            taken += *col;
+        } else {
+            texts.push(col);
+            words.push(word);
         }
     }
-    narrow(&mut texts, room.saturating_sub(taken));
+    narrow(&mut texts, &words, room.saturating_sub(taken));
     cols
 }
 
@@ -251,7 +256,9 @@ fn gallery_row(
     lines
 }
 
-fn boxed_table(c: &Composer, table: &TableBlock, cols: &[usize]) -> Vec<Line> {
+fn boxed_table(c: &Composer, table: &TableBlock, cols: &[usize], width: usize) -> Vec<Line> {
+    // Goes to the end of each row, so that numbers stay next to their names.
+    let slack = width.saturating_sub(cols.iter().sum::<usize>() + overhead(cols.len()));
     let ascii = c.glyphs().tier() == GlyphTier::Ascii;
     let [h, v] = if ascii {
         ["-", "|"]
@@ -263,7 +270,13 @@ fn boxed_table(c: &Composer, table: &TableBlock, cols: &[usize]) -> Vec<Line> {
         let segments: Vec<String> = cols.iter().map(|w| h.repeat(w + 2)).collect();
         let joints = if ascii { ["+"; 3] } else { [left, mid, right] };
         Line::of(vec![Run::decor(
-            format!("{}{}{}", joints[0], segments.join(joints[1]), joints[2]),
+            format!(
+                "{}{}{}{}",
+                joints[0],
+                segments.join(joints[1]),
+                h.repeat(slack),
+                joints[2]
+            ),
             border,
         )])
     };
@@ -272,6 +285,8 @@ fn boxed_table(c: &Composer, table: &TableBlock, cols: &[usize]) -> Vec<Line> {
         let mut lines = row_lines(c, cells, cols, &table.aligns, &bar);
         for line in &mut lines {
             line.prepend(bar.clone());
+            line.runs
+                .push(Run::decor(" ".repeat(slack), Style::default()));
             line.runs.push(bar.clone());
         }
         lines
@@ -353,21 +368,41 @@ fn row_lines(
         .collect()
 }
 
-/// Narrow the widest columns first until the table fits `width`.
-fn shrink_to_fit(cols: &mut [usize], width: usize) {
-    let budget = width.saturating_sub(overhead(cols.len()));
-    narrow(&mut cols.iter_mut().collect::<Vec<_>>(), budget);
-}
-
-/// Take from the widest columns until all of them fit into `budget`.
-fn narrow(cols: &mut [&mut usize], budget: usize) {
-    let mut total: usize = cols.iter().map(|col| **col).sum();
-    while total > budget.max(cols.len() * MIN_COL) {
-        let Some(widest) = cols.iter_mut().filter(|col| ***col > MIN_COL).max() else {
-            break;
-        };
-        **widest -= 1;
-        total -= 1;
+/// Take from the widest columns until all of them fit into `budget`. None gets
+/// narrower than its longest word, as given in `words`, unless they don't fit.
+fn narrow(cols: &mut [&mut usize], words: &[usize], budget: usize) {
+    if cols.iter().map(|col| **col).sum::<usize>() <= budget {
+        return;
+    }
+    let mut least = words.to_vec();
+    if words.iter().sum::<usize>() > budget {
+        for (col, word) in cols.iter_mut().zip(words) {
+            **col = *word;
+        }
+        least = vec![MIN_COL; cols.len()];
+    }
+    // The width that nothing but a long word goes beyond.
+    let at = |limit: usize, col: usize, least: usize| col.min(limit).max(least);
+    let total = |limit: usize| {
+        let widths = cols.iter().zip(&least);
+        widths.map(|(col, least)| at(limit, **col, *least)).sum()
+    };
+    let (mut limit, mut too_wide) = (0, budget + 1);
+    while limit + 1 < too_wide {
+        let middle = limit.midpoint(too_wide);
+        let total: usize = total(middle);
+        if total <= budget {
+            limit = middle;
+        } else {
+            too_wide = middle;
+        }
+    }
+    let mut rest = budget.saturating_sub(total(limit));
+    for (col, least) in cols.iter_mut().zip(least) {
+        let width = at(limit, **col, least);
+        let one_more = usize::from(rest > 0 && width < **col && width == limit);
+        **col = width + one_more;
+        rest -= one_more;
     }
 }
 
@@ -391,18 +426,25 @@ fn cell_width(cell: &Cell) -> usize {
 mod tests {
     use super::*;
 
-    #[test]
-    fn shrink_keeps_minimum() {
-        let mut cols = vec![30, 30, 30];
-        shrink_to_fit(&mut cols, 20);
-        assert!(cols.iter().all(|&w| w >= MIN_COL));
+    fn narrowed(cols: &[usize], words: &[usize], budget: usize) -> Vec<usize> {
+        let mut cols = cols.to_vec();
+        narrow(&mut cols.iter_mut().collect::<Vec<_>>(), words, budget);
+        cols
     }
 
     #[test]
-    fn no_shrink_when_fits() {
-        let mut cols = vec![5, 5];
-        shrink_to_fit(&mut cols, 80);
-        assert_eq!(cols, vec![5, 5]);
+    fn columns_are_narrowed_from_the_widest() {
+        assert_eq!(narrowed(&[5, 5], &[3, 3], 80), [5, 5]);
+        assert_eq!(narrowed(&[10, 60], &[3, 3], 40), [10, 30]);
+        assert_eq!(narrowed(&[30, 30, 30], &[3; 3], 20), [7, 7, 6]);
+        assert_eq!(narrowed(&[30, 30, 30], &[3; 3], 2), [3; 3]);
+    }
+
+    #[test]
+    fn a_column_keeps_its_longest_word_if_it_can() {
+        assert_eq!(narrowed(&[28, 90, 90], &[28, 9, 9], 60), [28, 16, 16]);
+        assert_eq!(narrowed(&[28, 90, 90], &[28, 9, 9], 46), [28, 9, 9]);
+        assert_eq!(narrowed(&[28, 90, 90], &[28, 9, 9], 40), [22, 9, 9]);
     }
 
     #[test]
@@ -429,12 +471,9 @@ mod tests {
         let address = format!("https://example.com/{}", "path/".repeat(20));
         assert!(wraps_well(&table(&["Name", &address]), 60));
         assert!(!wraps_well(&table(&["somewhat-long-words"; 5]), 60));
-    }
-
-    #[test]
-    fn shrink_takes_from_the_widest_column_first() {
-        let mut cols = vec![10, 60];
-        shrink_to_fit(&mut cols, 47);
-        assert_eq!(cols, vec![10, 30]);
+        assert!(!wraps_well(
+            &table(&["SOME_RATHER_LONG_VARIABLE_NAME"; 2]),
+            60
+        ));
     }
 }

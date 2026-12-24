@@ -230,6 +230,29 @@ pub fn split_wide(spans: &[Span], width: usize) -> Vec<Vec<Span>> {
     }
 }
 
+/// Whether an address can go on in the next line after `ch`.
+fn splits_after(previous: Option<char>, ch: char, next: Option<char>) -> bool {
+    ch == '/' && next.is_some_and(|next| next != '/') && previous != Some('/')
+}
+
+/// The widest part of a word that stays in one piece.
+pub(super) fn widest_piece(word: &str) -> usize {
+    let mut widest = 0;
+    let mut start = 0;
+    let mut previous = None;
+    let mut chars = word.char_indices().peekable();
+    while let Some((at, ch)) = chars.next() {
+        let next = chars.peek().map(|(_, next)| *next);
+        if next.is_none() || splits_after(previous, ch, next) {
+            let end = at + ch.len_utf8();
+            widest = widest.max(display_width(&word[start..end]));
+            start = end;
+        }
+        previous = Some(ch);
+    }
+    widest
+}
+
 /// The part of an address that fits in `room`, up to one of its slashes, and
 /// the rest. Not when only the `https://` would fit.
 fn split_address(word: &[Span], room: usize) -> Option<(Vec<Span>, Vec<Span>)> {
@@ -246,7 +269,7 @@ fn split_address(word: &[Span], room: usize) -> Option<(Vec<Span>, Vec<Span>)> {
         }
         let next = chars.get(idx + 1).map(|next| next.0);
         let previous = idx.checked_sub(1).map(|idx| chars[idx].0);
-        if *ch == '/' && next.is_some_and(|next| next != '/') && previous != Some('/') {
+        if splits_after(previous, *ch, next) {
             at = Some(idx + 1);
         }
     }
