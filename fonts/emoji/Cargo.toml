@@ -1,0 +1,12 @@
+[package]
+name = "silkprint-emoji"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+authors = ["Stefanie Jane <stef@hyperbliss.tech>"]
+description = "The Noto Color Emoji font, for silkprint"
+readme = "README.md"
+repository = "https://github.com/hyperb1iss/silkprint"
+license = "OFL-1.1"
+categories = ["text-processing"]
+include = ["/src", "/noto-emoji", "/LICENSE", "/README.md"]

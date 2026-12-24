@@ -1,5 +1,5 @@
 [workspace]
-members = ["silkprint-wasm"]
+members = ["fonts/emoji", "silkprint-wasm"]
 
 [package]
 name = "silkprint"
@@ -177,6 +177,7 @@ mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 ureq = "3.6.0"
 
 # Later releases read the system clock during layout, which panics in browsers.
+silkprint-emoji = { path = "fonts/emoji", version = "0.1.0" }
 # Drop this once one of them runs on wasm32.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 mermaid-wasm = { package = "mermaid-rs-renderer", version = "0.2.0", git = "https://github.com/1jehuang/mermaid-rs-renderer", tag = "v0.2.0", default-features = false }

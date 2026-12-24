@@ -42,6 +42,8 @@ allow = [
 exceptions = [
     # Mozilla's CA list, for HTTPS image fetches. A permissive data license.
     { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
+    # A font, bundled whole and unchanged.
+    { allow = ["OFL-1.1"], crate = "silkprint-emoji" },
 ]
 confidence-threshold = 0.8
 

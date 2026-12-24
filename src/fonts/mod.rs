@@ -8,11 +8,6 @@ mod native {
     #[folder = "fonts/core/"]
     struct CoreFonts;
 
-    /// Emoji font (Noto Color Emoji) — only bundled for native CLI.
-    #[derive(RustEmbed)]
-    #[folder = "fonts/emoji/"]
-    struct EmojiFonts;
-
     pub fn load_bundled_fonts() -> Vec<Vec<u8>> {
         let mut fonts = Vec::new();
         for filename in CoreFonts::iter() {
@@ -20,11 +15,7 @@ mod native {
                 fonts.push(file.data.to_vec());
             }
         }
-        for filename in EmojiFonts::iter() {
-            if let Some(file) = EmojiFonts::get(&filename) {
-                fonts.push(file.data.to_vec());
-            }
-        }
+        fonts.push(silkprint_emoji::NOTO_COLOR_EMOJI.to_vec());
         fonts
     }
 
